@@ -86,7 +86,7 @@ defmodule HobDev.MixProject do
       },
       # The launcher file by file: cargo's target/ may be beside its source.
       files:
-        ~w(lib .formatter.exs mix.exs README.md CHANGELOG.md LICENSE) ++
+        ~w(lib docs .formatter.exs mix.exs README.md CHANGELOG.md LICENSE) ++
           ~w(priv/windows_launcher/src priv/windows_launcher/build.rs) ++
           ~w(priv/windows_launcher/Cargo.toml priv/windows_launcher/Cargo.lock)
     ]

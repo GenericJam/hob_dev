@@ -16,6 +16,7 @@ flows, so this repository now depends on hob, and hob isn't on Hex.
   that the files sit at the root, and merged as an unrelated history. Authors, dates and messages are
   untouched, so a number such as #96 in them is an issue of GenericJam/gpui, although GitHub links it to
   this repository.
+- **It is merged with a merge commit.** A squash or a rebase would lose the imported history.
 - **The modules keep their names**, `Hob.DevServer.*`, next to `HobDev.*` for what was written here. The
   import could then be compared with its source byte for byte. Renaming them is a change of its own.
 - **`hob` is a git dependency on one commit**, with `sparse: "apps/hob"`. A branch would let a push to hob
