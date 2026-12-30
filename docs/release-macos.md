@@ -3,10 +3,12 @@
 `HobDev.Release.MacOS` turns a finished `mix release` into an app bundle, signs it, wraps it in a
 disk image or zip, and has Apple notarize it.
 
-**None of this has run on a Mac.** On Linux, a small real release was packaged and its launcher
-started it; its programs were Linux ones. The signing order was checked on programs from a macOS
-build of Erlang, with a script standing in for `codesign`. `codesign`, `notarytool`, `stapler`,
-`hdiutil` and `ditto` have never been run from here, and no bundle has been opened from Finder.
+**Checked on a Mac** (Apple silicon, macOS 27.2.1, 30 December 2026), with a one-window hob app and an
+ad-hoc signature: packaging, signing, the `.dmg` and the `.zip`; starting it with `open`; opening a
+document with it.
+
+**Not checked:** a Developer ID signature, notarizing and stapling, another Mac, an Intel Mac, and
+the camera and microphone prompts.
 
 ## Making one
 
@@ -48,9 +50,14 @@ identity = "Developer ID Application: Example (TEAMID)"
 My Notes.app/Contents/
   Info.plist
   MacOS/My Notes            shell script that starts the release
+  MacOS/beam.smp            Erlang's emulator, with epmd, erl_child_setup and inet_gethost
   Resources/icon.icns
   Resources/release/        a copy of the release, less its tmp/ and what `unshipped/1` lists
 ```
+
+The emulator is in `Contents/MacOS` because macOS decides which app a process belongs to by the path
+of the program it runs. `package/3` changes one line of the release's `erl` script to start it there.
+The release has to have its own Erlang, which is what `mix release` does unless `include_erts` is off.
 
 The script turns Erlang distribution off, so no `epmd` starts, unless the release's `env.sh` turns
 it on. It keeps the release's temporary files and a crash dump in
@@ -58,7 +65,7 @@ it on. It keeps the release's temporary files and a crash dump in
 
 ## The launcher is a script
 
-This is the weakest part. Apple's developer support
+Apple's developer support
 [advises against](https://developer.apple.com/forums/thread/761342) an app whose main program is a
 script, and says that the privacy settings
 [expect a native one](https://developer.apple.com/forums/thread/678819). What we know:
@@ -66,17 +73,16 @@ script, and says that the privacy settings
 - **Rosetta.** macOS runs script-only apps translated on Apple silicon
   ([Apple](https://developer.apple.com/documentation/apple-silicon/building-a-universal-macos-binary)).
   `package/3` reads the emulator's processors and writes `LSArchitecturePriority`, as Apple says.
-- **One process.** Every step is an `exec`, so the BEAM keeps the process macOS started. Seen on
-  Linux.
-- **The BEAM doesn't know its app.** Apple's published CoreFoundation finds an app's `Info.plist`
-  from the running program's path, and only if that is in `Contents/MacOS`. The emulator is in the
-  release. So `NSBundle.mainBundle` should have no identifier, and what depends on it, such as
-  notifications and URL schemes, should fail. This follows from the source; it wasn't seen.
-- **Not known:** whether the Dock and menu bar show the app's name, whether a document opened in
-  Finder reaches the app, and which program a camera or microphone prompt names.
+  On a Mac with Rosetta the app ran as arm64.
+- **One process.** Every step is an `exec`, so the BEAM keeps the process macOS started.
+- **The app has its name.** The menu bar shows it, and `NSBundle.mainBundle` has the app's
+  identifier. Lists of processes say `beam.smp`.
+- **Documents.** Opening one starts the app, and opening another starts no second copy. hob has no
+  way yet to tell the app which document it was.
+- **Not known:** which program a camera or microphone prompt names.
 
-A small native launcher that `exec`s the release would settle Rosetta, but not the third point: the
-emulator itself would have to run from `Contents/MacOS`. Settle this on a Mac before shipping.
+The [decision record](../decisions/2026-12-30-the-emulator-runs-from-contents-macos.md) has what was
+tried.
 
 ## Signing
 
