@@ -64,8 +64,18 @@ defmodule HobDev.Push.BeamFileTest do
     size = byte_size(name)
     length = <<div(size, 256)::3, 1::2, 0::3, rem(size, 256)>>
     atoms = <<-1::signed-32, length::binary, name::binary>>
-    {:ok, beam} = :beam_lib.build_module([{~c"AtU8", atoms}, {~c"ImpT", <<0::32>>}])
+    rest = [{~c"Code", ""}, {~c"ImpT", <<0::32>>}, {~c"ExpT", ""}, {~c"StrT", ""}]
+    {:ok, beam} = :beam_lib.build_module([{~c"AtU8", atoms} | rest])
     beam
+  end
+
+  test "a module without one of the parts every module has is an error" do
+    {:ok, _module, chunks} = :beam_lib.all_chunks(fixture("defmodule PartProbe do\nend"))
+
+    for id <- [~c"AtU8", ~c"Code", ~c"ImpT", ~c"ExpT", ~c"StrT"] do
+      {:ok, without} = :beam_lib.build_module(List.keydelete(chunks, id, 0))
+      assert BeamFile.read(without) == {:error, :not_a_module}
+    end
   end
 
   # `:beam_lib.all_chunks/1` raises on this one, which a property found.

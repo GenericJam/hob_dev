@@ -13,6 +13,14 @@ defmodule HobDev.Host.Loader do
   - A module with an `@on_load` function, which the VM only loads one at a time. These follow the
     others. If its function fails, that module isn't loaded and the answer says so.
 
+  ## What the check of the hashes is worth
+
+  The VM believes what it loads. A module with a single byte of its code changed can make it end, or take
+  memory without limit, already while loading. So no byte of a push reaches the VM's loader before the
+  SHA-256 of every module in it is right. That protects against damage on the way and tampering. It
+  doesn't protect against the sender: one that is trusted can send a broken module with the right hash,
+  and that takes this program down.
+
   ## Atoms
 
   A module can't be loaded without making atoms of its name and of the names in it. The VM never frees

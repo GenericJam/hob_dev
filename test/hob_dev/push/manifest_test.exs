@@ -44,26 +44,25 @@ defmodule HobDev.Push.ManifestTest do
       end
     end
 
-    # The claim the hash rests on. The VM is asked, not the documentation.
-    property "leaves out only chunks the VM doesn't read" do
+    # The claim the hash rests on. The VM is asked, not the documentation. Modules without these parts are
+    # what releases are made of. One with anything else changed must never be loaded in a test: the VM
+    # doesn't check, and has taken all of a machine's memory.
+    test "leaves out only chunks the VM does without" do
       name = BeamFixture.unique_name("Unread")
-
-      {^name, beam} =
-        BeamFixture.compile(
-          "defmodule #{name} do\ndef f(x), do: g(x) + 1\ndefp g(x), do: x * 2\nend"
-        )
-
+      source = "defmodule #{name} do\ndef f(x), do: g(x) + 1\ndefp g(x), do: x * 2\nend"
+      {^name, beam} = BeamFixture.compile(source)
       {:ok, module, chunks} = :beam_lib.all_chunks(beam)
       {:module, ^module} = :code.load_binary(module, ~c"fixture", beam)
       seen = {module.module_info(), module.f(20)}
 
-      check all(id <- member_of(Manifest.unread_chunks()), garbage <- binary()) do
+      for id <- Manifest.unread_chunks() do
         id = String.to_charlist(id)
-        {:ok, changed} = :beam_lib.build_module(List.keystore(chunks, id, 0, {id, garbage}))
-        assert hash(changed) == hash(beam)
+        assert List.keymember?(chunks, id, 0)
+        {:ok, without} = :beam_lib.build_module(List.keydelete(chunks, id, 0))
+        assert hash(without) == hash(beam)
 
         :code.purge(module)
-        assert {:module, ^module} = :code.load_binary(module, ~c"fixture", changed)
+        assert {:module, ^module} = :code.load_binary(module, ~c"fixture", without)
         assert {module.module_info(), module.f(20)} == seen
       end
 

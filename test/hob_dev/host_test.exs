@@ -395,6 +395,9 @@ defmodule HobDev.HostTest do
 
             {:ok, tls} = Wire.connect(port, Identity.generate())
             :ssl.send(tls, bytes)
+
+            # Half a message would be waited for otherwise. An error if the host has hung up already.
+            :ssl.shutdown(tls, :write)
             assert until_closed(:ssl, tls) != :timeout
             :ssl.close(tls)
           end

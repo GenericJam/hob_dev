@@ -5,7 +5,13 @@ defmodule HobDev.Push.BeamFile do
   `:beam_lib` does this too, but not for bytes from another machine. It raises on some damaged
   modules, and to list what a module imports it makes an atom of every name in it, which the VM never
   frees. This makes no atoms, and gives an error for anything that isn't a whole module.
+
+  It can't tell whether the code in a module is sound. Nothing can but the compiler that wrote it: see
+  `HobDev.Host.Loader`.
   """
+
+  # With the two that are read here, the chunks every module has.
+  @also_needed ["Code", "ExpT", "StrT"]
 
   # In characters. The VM raises when asked for a longer one.
   @longest_atom 255
@@ -26,6 +32,7 @@ defmodule HobDev.Push.BeamFile do
   def read(<<"FOR1", size::32, "BEAM", rest::binary>>) when size == byte_size(rest) + 4 do
     with {:ok, chunks} <- chunks(rest, %{}),
          %{"AtU8" => <<count::signed-32, table::binary>>, "ImpT" => imports} <- chunks,
+         true <- Enum.all?(@also_needed, &is_map_key(chunks, &1)),
          {:ok, [name | _names] = atoms} <- atoms(table, count, []),
          {:ok, native?} <- calls_load_nif(imports, atoms) do
       {:ok, %{name: name, chunks: chunks, atoms: length(atoms), native?: native?}}

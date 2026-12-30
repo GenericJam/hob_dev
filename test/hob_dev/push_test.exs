@@ -225,10 +225,14 @@ defmodule HobDev.PushTest do
 
     test "when a module isn't what was announced", context do
       {name, beam} = BeamFixture.compile(BeamFixture.value(BeamFixture.unique_name("Bad"), 1))
+
+      # The module is sound and its hash is wrong, not the other way round: without the check, a damaged
+      # one would be loaded here, and could take the machine's memory.
       damaged = %{BeamFixture.sent({name, beam}) | sha256: :crypto.hash(:sha256, "other")}
 
       assert [{^name, text}] = refused(context, [damaged])
       assert text =~ "SHA-256"
+      refute Target.loaded?(context.vm, name)
     end
 
     test "when a module has another name inside", context do
@@ -239,16 +243,10 @@ defmodule HobDev.PushTest do
       assert text =~ name
     end
 
-    test "when something isn't a module, or only looks like one", context do
-      {name, beam} = BeamFixture.compile(BeamFixture.value(BeamFixture.unique_name("Broken"), 1))
+    test "when something isn't a module", context do
+      name = BeamFixture.unique_name("Text")
       assert [{^name, text}] = refused(context, [BeamFixture.sent({name, "text"})])
       assert text =~ "isn't a compiled module"
-
-      # Whole on the outside, so that only the VM's loader notices.
-      {:ok, _module, chunks} = :beam_lib.all_chunks(beam)
-      {:ok, beam} = :beam_lib.build_module(List.keystore(chunks, ~c"Code", 0, {~c"Code", "x"}))
-      assert [{^name, text}] = refused(context, [BeamFixture.sent({name, beam})])
-      assert text =~ "badfile"
     end
 
     test "when a module is there twice, or both sent and deleted", context do
