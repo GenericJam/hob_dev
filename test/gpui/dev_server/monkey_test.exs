@@ -230,10 +230,14 @@ defmodule GPUI.DevServer.MonkeyTest do
   test "actions fit the element: text goes into text boxes, every step names the window" do
     plan = Monkey.plan(3, @nodes, 300, window: 2)
 
-    for %{"cmd" => cmd, "args" => args} <- plan, cmd in ~w(fill type) do
-      assert (args["target"] || args["into"]) == "display-name"
-      assert is_binary(args["text"])
-    end
+    typed =
+      for %{"cmd" => cmd, "args" => args} <- plan, cmd in ~w(fill type) do
+        assert (args["target"] || args["into"]) == "display-name"
+        args["text"]
+      end
+
+    # Texts people forget to try, such as other scripts and markup.
+    assert ["日本語のテキスト", "<script>alert(1)</script>"] -- typed == []
 
     assert Enum.all?(plan, &(&1["args"]["window"] == 2))
 

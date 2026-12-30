@@ -277,7 +277,7 @@ defmodule GPUI.DevServer.Monkey do
         {dy, rng} = :rand.uniform_s(601, rng)
         {step("scroll", %{"target" => element.target, "dx" => 0, "dy" => dy - 301}), rng}
 
-      roll <= 85 and length(elements) > 1 ->
+      roll <= 85 and match?([_, _ | _], elements) ->
         {from, rng} = pick(rng, elements)
         {to, rng} = pick(rng, elements)
         {step("drag", %{"from" => from.target, "to" => to.target}), rng}
