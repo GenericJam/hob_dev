@@ -1,0 +1,12 @@
+# Mix's build output, fetched dependencies, coverage and generated docs.
+/_build/
+/deps/
+/cover/
+/doc/
+
+/tmp/
+erl_crash.dump
+
+# Packages from `mix hex.build` and `mix archive.build`.
+*.tar
+*.ez
