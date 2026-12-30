@@ -1,4 +1,4 @@
-# Hob Dev
+# The development server
 
 A development server for [Hob](https://github.com/GenericJam/hob) applications.
 It lets an agent (or a person) launch your app, drive its windows with real input,
@@ -46,23 +46,25 @@ Add it as a development dependency next to your hob dependencies (see
 
 ```elixir
 {:hob_dev,
- git: "https://github.com/GenericJam/hob.git",
+ git: "https://github.com/GenericJam/hob_dev.git",
  branch: "main",
- subdir: "apps/hob_dev",
  only: :dev,
  runtime: false},
 # Only for `mix hob.server` (its HTTP server); smoke, monkey and record need none.
 {:bandit, "~> 1.5", only: :dev}
 ```
 
+`hob_dev` depends on `hob` too, so the app's own `:hob` needs `override: true`, as in hob's
+README.
+
 Bandit is an optional dependency of `hob_dev`, so adding `hob_dev` brings no HTTP
 server into your app; `mix hob.server` says so when it's missing.
 
-With Hob from a local checkout, depend on its `hob_dev` the same way:
-`{:hob_dev, path: "../hob/apps/hob_dev", only: :dev, runtime: false}`. Then
-`mix hob.smoke`, `mix hob.monkey`, `mix hob.record` and `mix hob.server` run in
-your app's directory. Without the dependency they run from the Hob checkout's root,
-pointed at the app (`mix hob.smoke APP/smoke --cwd APP`, `mix hob.monkey APP`).
+`mix hob.smoke`, `mix hob.monkey`, `mix hob.record` and `mix hob.server` then run in
+your app's directory. For a local checkout of hob_dev, use
+`{:hob_dev, path: "../hob_dev", only: :dev, runtime: false}`. Without the dependency
+the tasks run from a hob_dev checkout, pointed at the app
+(`mix hob.smoke APP/smoke --cwd APP`, `mix hob.monkey APP`).
 
 Your app needs nothing else: apps the server launches run with `HOB_INSPECT=1`, and
 `mix run` builds Hob's native library in development mode, with window capture. To

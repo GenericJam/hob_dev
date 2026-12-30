@@ -1,6 +1,10 @@
-# Changelog
+# The development server's changelog before it moved here
 
-## Unreleased
+As it was in hob's repository on 30 December 2026, and before that in the GPUI fork, whose names the
+older entries use. The issue numbers are GenericJam/gpui's. Later changes are in
+[CHANGELOG.md](https://github.com/GenericJam/hob_dev/blob/main/CHANGELOG.md).
+
+## Unreleased when it moved
 
 ### Added
 

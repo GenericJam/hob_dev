@@ -3,6 +3,7 @@ defmodule Mix.Tasks.Hob.SmokeTest do
 
   alias Hob.DevServer.Smoke
   alias Hob.TestSupport.DevServer.FakeInspector
+  alias HobDev.Release.TestSupport
 
   @moduletag :capture_log
   @moduletag timeout: 120_000
@@ -10,6 +11,7 @@ defmodule Mix.Tasks.Hob.SmokeTest do
   @fake_app Path.expand("../support/fake_app.exs", __DIR__)
 
   setup do
+    Mix.ensure_application!(:xmerl)
     shell = Mix.shell()
     Mix.shell(Mix.Shell.Process)
     tmp = Path.join(System.tmp_dir!(), "hob-smoke-test-#{System.unique_integer([:positive])}")
@@ -51,10 +53,7 @@ defmodule Mix.Tasks.Hob.SmokeTest do
     |> Enum.join("\n")
   end
 
-  defp junit!(path) do
-    {xml, _rest} = path |> String.to_charlist() |> :xmerl_scan.file(quiet: true)
-    xml
-  end
+  defp junit!(path), do: path |> File.read!() |> TestSupport.read_xml!()
 
   defp coverage!(tmp),
     do: Path.join([tmp, "artifacts", "coverage.json"]) |> File.read!() |> JSON.decode!()
@@ -64,9 +63,10 @@ defmodule Mix.Tasks.Hob.SmokeTest do
     for %{"events" => events} <- report["views"], %{"event" => flow} <- events, do: flow
   end
 
-  defp attr(xml, xpath), do: xpath |> String.to_charlist() |> :xmerl_xpath.string(xml)
-
-  defp value([{:xmlAttribute, _, _, _, _, _, _, _, value, _}]), do: to_string(value)
+  defp value(xml, xpath) do
+    [value] = TestSupport.xml_values(xml, xpath)
+    value
+  end
 
   test "launches the app, replays each flow, stops the app and reports", %{tmp: tmp, flows: flows} do
     flow!(flows, "save", [%{cmd: "click", args: %{target: "save"}}])
@@ -88,9 +88,9 @@ defmodule Mix.Tasks.Hob.SmokeTest do
     refute File.exists?(trace_dir(tmp, edit, "edit"))
 
     xml = junit!(junit)
-    assert value(attr(xml, "/testsuites/@tests")) == "2"
-    assert value(attr(xml, "/testsuites/@failures")) == "0"
-    assert [_, _] = :xmerl_xpath.string(~c"//testcase", xml)
+    assert value(xml, "/testsuites/@tests") == "2"
+    assert value(xml, "/testsuites/@failures") == "0"
+    assert TestSupport.xml_values(xml, "//testcase/@name") == ["edit", "save"]
   end
 
   test "a failing step fails the run, naming it, and keeps the trace; fail-fast skips the rest",
@@ -119,10 +119,10 @@ defmodule Mix.Tasks.Hob.SmokeTest do
     assert output() =~ "trace: #{trace}/index.html"
 
     xml = junit!(junit)
-    assert value(attr(xml, "/testsuites/testsuite/@failures")) == "1"
-    assert value(attr(xml, "/testsuites/testsuite/@skipped")) == "1"
+    assert value(xml, "/testsuites/testsuite/@failures") == "1"
+    assert value(xml, "/testsuites/testsuite/@skipped") == "1"
 
-    assert value(attr(xml, "//testcase[@name='a_broken']/failure/@message")) =~
+    assert value(xml, "//testcase[@name='a_broken']/failure/@message") =~
              ~s(step 2 (expect)
   end
 

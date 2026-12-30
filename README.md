@@ -6,7 +6,13 @@ hob_dev is to hob what mob_dev is to mob.
 
 ## Status
 
-**Only packaging and pushing have begun.** There is no package on Hex and no `mix hob.*` task to run.
+**The development server, packaging, and pushing on one machine exist.** There is no package on Hex.
+
+- `mix hob.server`, `hob.smoke`, `hob.monkey`, `hob.record` and `hob.gen.flow_test` start, drive and
+  test hob apps on this machine; see
+  [docs/dev-server.md](https://github.com/GenericJam/hob_dev/blob/main/docs/dev-server.md). They came
+  from hob's repository, where they ran on Linux, Windows and macOS. **Since the move they
+  have run on Linux only.**
 
 - `HobDev.Release.MacOS` makes a macOS app bundle from a finished `mix release`, with the steps to
   sign, notarize and wrap it. It works on a Mac with a signature for that Mac only. **Signing for
@@ -21,14 +27,11 @@ hob_dev is to hob what mob_dev is to mob.
 
 Nothing else described on this page is implemented here yet.
 
-- The tools hob_dev will inherit work today, under their old names, in the GPUI fork that hob starts
-  from: [GenericJam/gpui, `apps/gpui_dev`](https://github.com/GenericJam/gpui/tree/carascan/apps/gpui_dev).
-  They will be imported here and renamed.
 - Developing for three systems from one machine is a plan, apart from pushing on one machine.
-- The order of work is in the [roadmap](https://github.com/GenericJam/hob/issues/1): the import is
-  step 2, one machine for three systems is step 5.
+- The order of work is in the [roadmap](https://github.com/GenericJam/hob/issues/1): one machine
+  for three systems is step 5.
 
-The rest of this page describes where the project is going.
+The rest of this page also describes where the project is going, and says so where it does.
 
 ## What it is for
 
@@ -45,16 +48,19 @@ hob_dev is a separate package, so none of it ends up in what your users install.
 hob. The [decision record](https://github.com/GenericJam/hob_dev/blob/main/decisions/2026-12-30-hob-dev-is-a-separate-development-package.md)
 says why, and what went wrong when an earlier project broke the rule.
 
-The dependency will look like this:
+Neither hob nor hob_dev is on Hex, so an app depends on the repository:
 
 ```elixir
-# Planned: not on Hex yet
-{:hob_dev, "~> 0.1", only: :dev, runtime: false}
+{:hob_dev, git: "https://github.com/GenericJam/hob_dev.git", branch: "main", only: :dev, runtime: false},
+# The HTTP server of `mix hob.server`; the other tasks don't need it.
+{:bandit, "~> 1.5", only: :dev}
 ```
+
+The app's own `:hob` needs `override: true`, because hob_dev names one too.
 
 ## What it inherits
 
-These exist in `gpui_dev` today and are to be carried over:
+These come from `gpui_dev`, the tools of the GPUI fork that hob started from, and work here:
 
 - **An MCP server.** An agent launches, stops and restarts apps, reads their output, and uses the
   inspector inside the app: read the window as an accessibility tree, find an element by role and
@@ -91,19 +97,26 @@ has the choices.
 
 ## Commands
 
-**All planned. None of these tasks exists yet**, and names and options may change.
+These exist, for apps on this machine:
+
+| Command | What it does |
+| --- | --- |
+| `mix hob.server` | Starts the MCP server and the dashboard |
+| `mix hob.smoke` | Replays the smoke flows against a fresh app |
+| `mix hob.monkey` | Drives the app with random input until something breaks |
+| `mix hob.record` | Records what you do in the app as a flow |
+| `mix hob.gen.flow_test` | Writes a flow as an ExUnit test |
+
+`mix hob.inspect` and `mix hob.doctor` come with `hob` itself.
+
+**These are planned**, and names and options may change:
 
 | Command | What it is meant to do |
 | --- | --- |
-| `mix hob.server` | Start the MCP server and the dashboard on this machine |
-| `mix hob.smoke` | Replay the smoke flows, here or on the connected targets |
+| `mix hob.smoke` on targets | Replay the smoke flows on the connected targets too |
 | `mix hob.push` | Compile, and send the changed modules to the targets |
 | `mix hob.connect` | Connect to an app running on a target |
-| `mix hob.doctor` | Check this machine and the targets for what development needs, and say what is missing |
-
-Three have working predecessors in the fork: `mix gpui.server` and `mix gpui.smoke`, which work
-with apps on the same machine, and `mix gpui.doctor`, which checks the machine it runs on.
-`hob.push` and `hob.connect` are new.
+| `mix hob.doctor` for targets | Check the targets, not only this machine, for what development needs |
 
 ## Related repositories
 
@@ -121,8 +134,9 @@ mix ci      # every check that CI runs, except the dependency audit
 ```
 
 [AGENTS.md](https://github.com/GenericJam/hob_dev/blob/main/AGENTS.md) has the rules for changes, for
-people and agents alike.
+people and agents alike, and says how to run the tests that open real windows.
 
 ## Licence
 
-MIT. See [LICENSE](https://github.com/GenericJam/hob_dev/blob/main/LICENSE).
+MIT. See [LICENSE](https://github.com/GenericJam/hob_dev/blob/main/LICENSE). The development server
+and its tools started in Danila Poyarkov's GPUI for Elixir.

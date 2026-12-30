@@ -5,12 +5,14 @@ defmodule Hob.DevServer.SmokeE2ETest do
 
   alias Hob.DevServer.{Launcher, MCP, Smoke}
   alias Hob.TestSupport.HobCheckout
+  alias HobDev.Release.TestSupport
 
   @moduletag :e2e
   @moduletag :capture_log
   @moduletag timeout: 900_000
 
   setup do
+    Mix.ensure_application!(:xmerl)
     shell = Mix.shell()
     Mix.shell(Mix.Shell.Process)
     tmp = Path.join(System.tmp_dir!(), "hob-smoke-e2e-#{System.unique_integer([:positive])}")
@@ -118,10 +120,8 @@ defmodule Hob.DevServer.SmokeE2ETest do
     junit = Path.join(tmp, "smoke.xml")
     smoke(["--junit", junit, Path.join(trace, "flow.json")], tmp)
     assert receive_output() =~ "All 1 flow(s) passed and the app held up."
-    {xml, _} = :xmerl_scan.file(String.to_charlist(junit), quiet: true)
-
-    assert [{:xmlAttribute, _, _, _, _, _, _, _, ~c"0", _}] =
-             :xmerl_xpath.string(~c"/testsuites/@failures", xml)
+    xml = junit |> File.read!() |> TestSupport.read_xml!()
+    assert TestSupport.xml_values(xml, "/testsuites/@failures") == ["0"]
 
     # The same flow expecting what the app never shows fails at that step.
     steps = Path.join(trace, "flow.json") |> File.read!() |> JSON.decode!() |> Map.fetch!("steps")

@@ -3,12 +3,18 @@
 You're in **hob_dev**, the development tools for hob, a desktop UI framework for Elixir drawn with
 GPUI. Read this before changing anything.
 
-**Most of the library isn't here yet.** The packagers in `lib/hob_dev/release/` are the first part;
-their pages in `docs/` say what has never run on the system it is for. `HobDev.Host` and `HobDev.Push`
-send modules to a running VM, over loopback only. The rest arrives when
-`apps/gpui_dev` is imported from the GPUI fork (step 2 of the
-[roadmap](https://github.com/GenericJam/hob/issues/1)). Don't add modules, tasks or stubs to stand in
-for it. The README describes the goal; its Status section says what exists.
+**What is here:**
+
+- `lib/hob/dev_server*` and `lib/mix/tasks/`: the MCP server, dashboard, smoke flows, monkey tester and
+  recorder. Imported from hob with their history, so the modules are still `Hob.DevServer.*`; numbers
+  such as #96 in their comments and commits are issues of GenericJam/gpui. The page is
+  `docs/dev-server.md`.
+- `lib/hob_dev/release/`: the packagers. Their pages in `docs/` say what has never run on the system it
+  is for.
+- `HobDev.Host` and `HobDev.Push`: send modules to a running VM, over loopback only.
+
+The README describes the goal; its Status section says what exists. Don't add modules, tasks or stubs
+to stand in for what doesn't.
 
 ## Three repositories
 
@@ -46,6 +52,39 @@ Know which one to edit before you change anything.
   breaks that may loop.
 - **`HobDev.Host` listens on loopback only.** Don't add a way around that before the question in
   `decisions/2026-12-30-pushing-to-other-machines.md` is answered.
+
+### End-to-end tests
+
+`test/e2e` starts real hob apps with real windows. `mix ci` and CI leave these out: they need
+`hob_native`'s Rust library and hob's examples, which the `hob` dependency doesn't bring. Run them after
+changing the launcher, the tasks, the tools or the pinned hob, with a checkout of
+[hob](https://github.com/GenericJam/hob) at the commit `mix.exs` names:
+
+```bash
+# Needs Rust, and takes minutes the first time.
+(cd ../hob && mix deps.get && RUST_FONTCONFIG_DLOPEN=1 MIX_ENV=e2e mix compile)
+# On macOS and Windows; opens windows.
+HOB_CHECKOUT=../hob mix test --only e2e
+```
+
+On Linux give them a display of their own and the software renderer, or they open windows on yours:
+
+```bash
+HOB_CHECKOUT=../hob LIBGL_ALWAYS_SOFTWARE=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
+  env -u WAYLAND_DISPLAY xvfb-run -a dbus-run-session -- mix test --only e2e
+```
+
+The name of the `lvp_icd` file differs between distributions. The accessibility tests are for one system
+each: `os_a11y_atspi_e2e_test.exs` runs on Linux with `at-spi2-core`, `os_a11y_e2e_test.exs` on Windows.
+The rest runs on all three. Without `HOB_CHECKOUT` the tests fail; they don't skip.
+
+### The hob dependency
+
+`mix.exs` pins `hob` to a commit of its repository, because hob isn't on Hex. `HOB_CHECKOUT=../hob` before
+any `mix` command uses that checkout instead, for a change that needs both. Merge hob's half first, then
+move `@hob_ref`, run `mix deps.update hob` and the end-to-end tests. CI knows only the pinned commit.
+
+`HobDev.*` must not use `hob`: the packagers and the push code work without it.
 
 ## Verify effects, not exit codes
 
