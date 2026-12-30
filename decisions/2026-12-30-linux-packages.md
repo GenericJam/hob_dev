@@ -16,10 +16,18 @@ that runs as somebody else's user deletes folders, so what it may delete had to 
   `docs/release-linux.md` says what they would take.
 - **One start script, `launch`, inside the release,** with `bin/<app>` a link to it. The scripts
   before this found the release from the link's own place, and failed when `~/.local/bin` was itself a
-  link. It also turns distribution off, whatever the release says.
-- **`uninstall.sh` takes no folder.** `install.sh` leaves a mark in `lib/<app>`, named after the
-  app's identifier, with the folder and the folders it made. Without that mark neither script replaces
-  or removes anything. An argument could name the wrong folder, and an empty variable is one.
+  link. It also turns distribution off and drops what the environment sets for Erlang. A release whose
+  `env.sh` or `vm.args` would turn distribution on again is refused.
+- **`uninstall.sh` takes no folder.** An argument could name the wrong one, and an empty variable is
+  one. It is installed with the app and finds the rest from its own place.
+- **All that `install.sh` owns is in `lib/.<identifier>/`:** the release in `a` or `b`, and a record of
+  the folders it had to make, written before they are made. `lib/<app>` is a link to `a` or `b`, so an
+  update switches in one step. A first version deleted the old folder in place; stopped there, it
+  left a half that neither script recognised.
+- **A file in `share/` is ours if it is what we wrote,** which a copy inside the release tells.
+  Anything else there is the person's, also an entry of ours that they edited: it is never replaced or
+  removed. A list of names wouldn't tell the two apart.
+- **A library that only the build machine has is an error,** not a warning: the app wouldn't start.
 - **`install.sh` refuses folder names with `%`, `=`, `\` or control characters** instead of quoting
   them. GLib looks for the program before it turns `%%` into `%`, so GNOME shows no entry; the entry
   format has no `=` in a program's path; and the release's script passes its path through `echo`, which

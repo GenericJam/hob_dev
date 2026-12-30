@@ -20,6 +20,12 @@ defmodule HobDev.Release.Linux.Files do
   @launch ~S"""
   here=$(dirname "$(readlink -f "$0")")
 
+  # What another Elixir app that starts this one, or a developer's shell, has set for Erlang. It
+  # would send the release to that app's version and configuration, or turn distribution on.
+  for name in $(env | LC_ALL=C sed -nE 's/^((RELEASE|ERL|ELIXIR)_[A-Za-z0-9_]*)=.*/\1/p'); do
+    unset "$name"
+  done
+
   # The installed release can be read-only, and a release writes its evaluated configuration to
   # RELEASE_TMP at each start. Never /tmp: another user could make the folder there first and
   # change the configuration this app then runs.
@@ -41,27 +47,64 @@ defmodule HobDev.Release.Linux.Files do
   RELEASE_DISTRIBUTION=none
   export RELEASE_TMP ERL_CRASH_DUMP RELEASE_DISTRIBUTION
 
-  # Set when another packaged Elixir app starts this one; the release would look for that app's
-  # version and configuration in its own folder.
-  unset RELEASE_NAME RELEASE_VSN RELEASE_PROG RELEASE_NODE RELEASE_COOKIE RELEASE_MODE \
-    RELEASE_SYS_CONFIG RELEASE_VM_ARGS RELEASE_REMOTE_VM_ARGS RELEASE_BOOT_SCRIPT \
-    RELEASE_BOOT_SCRIPT_CLEAN
-
   exec "$here/bin/$app" start
   """
 
-  # The identifier in the mark's name tells this app from another one with the same otp_app.
+  # What install.sh and uninstall.sh share. Everything of theirs is in lib/.<identifier>:
+  #
+  #   a, b     the release, in one of the two; lib/<app> is a link to that one. install/ in it
+  #            has a copy of each file that went to share/.
+  #   record   the prefix, then the folders that weren't there before
+  #
+  # A link changes in one step, so an update that is stopped anywhere leaves the old version or
+  # the new one, and whatever else is in there can go.
   @installer_common ~S"""
-  mark=installed-$id
-
   fail() {
     printf '%s\n' "$1" >&2
     exit 1
   }
 
+  exists() { [ -e "$1" ] || [ -L "$1" ]; }
+
+  # The files for share/ that the release in $1 brings.
+  shared() {
+    if [ -d "$1/install" ]; then (cd "$1/install" && find share -type f | LC_ALL=C sort); fi
+  }
+
+  # Whether $1 below the prefix is as install.sh wrote it. Otherwise it is the person's, also if
+  # it began as ours.
+  ours() {
+    [ -f "$prefix/$1" ] && [ ! -L "$prefix/$1" ] &&
+      { cmp -s "$prefix/$1" "$own/a/install/$1" || cmp -s "$prefix/$1" "$own/b/install/$1"; }
+  }
+
+  our_link() {
+    case $(readlink "$link") in
+      "$prefix/lib/$app/launch" | "$was/lib/$app/launch") return 0 ;;
+    esac
+    return 1
+  }
+
+  # The folder may have been moved since; then the recorded paths have too.
+  read_record() {
+    was=$(head -n 1 "$own/record")
+    made=$(sed 1d "$own/record" | while IFS= read -r folder; do
+      case $folder in "$was"/*) folder=$prefix${folder#"$was"} ;; esac
+      printf '%s\n' "$folder"
+    done)
+  }
+
+  # Deepest first. rmdir leaves a folder with something in it.
+  remove_folders() {
+    printf '%s\n' "$made" | while IFS= read -r folder; do
+      if [ -d "$folder" ]; then rmdir "$folder" 2> /dev/null || :; fi
+    done
+  }
+
   # Desktops look for new icons when the theme folder's time changes. A cache is refreshed but
   # never made: GTK trusts one that is there, and would miss the icons other apps add later.
   refresh_icons() {
+    icons=$prefix/share/icons/hicolor
     if [ ! -d "$icons" ]; then return; fi
     touch "$icons"
     if [ -f "$icons/icon-theme.cache" ] && command -v gtk-update-icon-cache > /dev/null; then
@@ -78,6 +121,7 @@ defmodule HobDev.Release.Linux.Files do
     "" | -*) fail "Usage: ./install.sh [folder]" ;;
   esac
   prefix=$(readlink -m -- "${1-$HOME/.local}")
+  prefix=${prefix%/}
   # Folders the app wouldn't start from. The desktop entry format has no = in a program's path,
   # GNOME doesn't find a program with a % in it, however it is written, and the release's own
   # script reads \b and the like as escapes. A line break would end the Exec= line.
@@ -85,63 +129,114 @@ defmodule HobDev.Release.Linux.Files do
     *[%=\\[:cntrl:]]*) fail "Can't install into a folder with %, =, \\ or a line break in its name." ;;
   esac
 
-  here=$(dirname "$(readlink -f "$0")")
+  source=$(dirname "$(readlink -f "$0")")/$app
+  own=$prefix/lib/.$id
   home=$prefix/lib/$app
   link=$prefix/bin/$app
-  entry=share/applications/$id.desktop
-  icons=$prefix/share/icons/hicolor
-
-  # Never replace, or later remove, what this script didn't put there.
-  if [ -e "$home" ] || [ -L "$home" ]; then
-    [ -f "$home/$mark" ] || fail "$home exists and isn't this app. Nothing was changed."
-  fi
-  if [ -e "$link" ] || [ -L "$link" ]; then
-    [ "$(readlink "$link")" = "$home/launch" ] ||
-      fail "$link exists and isn't this app. Nothing was changed."
-  fi
-
-  # The folders this script makes, for uninstall.sh to remove once they are empty.
+  was=$prefix
   made=
-  if [ -f "$home/$mark" ]; then made=$(sed 1d "$home/$mark"); fi
-  folder() {
-    if [ -d "$1" ]; then return; fi
-    folder "$(dirname "$1")"
-    mkdir "$1"
-    made="$1
-  $made"
-  }
-  # The prefix, then the folders, deepest first.
-  record() {
-    printf '%s\n' "$prefix" > "$1/$mark"
-    printf '%s\n' "$made" | sed '/^$/d' | LC_ALL=C sort -ru >> "$1/$mark"
-  }
+  if [ -f "$own/record" ]; then read_record; fi
+  current=
+  case $(readlink "$home") in
+    ".$id/a") current=a ;;
+    ".$id/b") current=b ;;
+  esac
+  next=a
+  if [ "$current" = a ]; then next=b; fi
 
-  # The large copy is made beside the installed version: if the disk fills up, that one stays.
-  new=$prefix/lib/.$id.new
-  folder "$prefix/lib"
-  rm -rf "$new"
-  cp -R "$here/lib/$app" "$new"
-  record "$new"
-  # The earlier version's own uninstall.sh knows what it installed.
-  if [ -d "$home" ]; then "$home/uninstall.sh" > /dev/null; fi
-  mv "$new" "$home"
-
-  folder "$prefix/bin"
-  ln -s "$home/launch" "$link"
-  for file in $shared; do
-    folder "$(dirname "$prefix/$file")"
-    cp "$here/$file" "$prefix/$file"
+  # Nothing is written before these checks.
+  free() { fail "$1 is there already, and this script didn't put it there. Nothing was changed."; }
+  if exists "$home" && [ -z "$current" ]; then free "$home"; fi
+  if exists "$link" && ! our_link; then free "$link"; fi
+  for file in $(shared "$source"); do
+    if exists "$prefix/$file" && ! ours "$file"; then
+      # One that the installed version brought and the person changed stays as it is.
+      [ -n "$current" ] && [ -f "$own/$current/install/$file" ] || free "$prefix/$file"
+    fi
   done
 
+  # Written down before any is made, for uninstall.sh to remove once they are empty.
+  made=$({
+    printf '%s\n' "$made"
+    for file in "lib/$app" "bin/$app" $(shared "$source") $(shared "$own/a") $(shared "$own/b"); do
+      folder=$prefix/${file%/*}
+      while [ -n "$folder" ] && [ ! -d "$folder" ]; do
+        printf '%s\n' "$folder"
+        folder=${folder%/*}
+      done
+    done
+  } | sed '/^$/d' | LC_ALL=C sort -ru)
+  record() {
+    printf '%s\n' "$1" "$made" > "$own/record.new"
+    mv "$own/record.new" "$own/record"
+  }
+
+  # Makes bin/ and share/ those of the release in $1, and removes the one in $2.
+  settle() {
+    for file in $(shared "$own/$1"); do
+      folder=$prefix/${file%/*}
+      rm -f "$folder/.$id.new"
+      if ! exists "$prefix/$file" || ours "$file"; then
+        if ! cmp -s "$own/$1/install/$file" "$prefix/$file"; then
+          mkdir -p "$folder"
+          cp "$own/$1/install/$file" "$folder/.$id.new"
+          mv "$folder/.$id.new" "$prefix/$file"
+        fi
+      fi
+    done
+    if [ "$(readlink "$link")" != "$home/launch" ]; then
+      mkdir -p "$prefix/bin"
+      rm -f "$prefix/bin/.$id.new"
+      ln -s "$home/launch" "$prefix/bin/.$id.new"
+      mv -T "$prefix/bin/.$id.new" "$link"
+    fi
+    for file in $(shared "$own/$2"); do
+      rm -f "$prefix/${file%/*}/.$id.new"
+      if [ ! -f "$own/$1/install/$file" ] && ours "$file"; then rm -f "$prefix/$file"; fi
+    done
+    rm -rf "$own/$2"
+    remove_folders
+    refresh_icons
+  }
+
+  # A failure, a full disk for one, leaves what was there before.
+  copying=
+  undo() {
+    if [ "$(readlink "$home")" = ".$id/$next" ]; then
+      return
+    elif [ -z "$current" ]; then
+      rm -rf "$own"
+      remove_folders
+    elif [ -n "$copying" ]; then
+      rm -rf "$own/$next"
+    fi
+  }
+  trap undo EXIT
+  trap 'exit 1' HUP INT TERM
+
+  mkdir -p "$own"
+  record "$was"
+  # First what an earlier run didn't get to, if it was stopped.
+  if [ -n "$current" ]; then settle "$current" "$next"; else rm -rf "$own/a" "$own/b"; fi
+
+  copying=yes
+  cp -R "$source" "$own/$next"
   # Exec= quotes ", ` and $ with a backslash, and the file format doubles each backslash.
-  folder "$prefix/share/applications"
+  entry=install/share/applications/$id.desktop
   quoted=$(printf '%s' "$link" | sed 's/["`$]/\\\\&/g') awk '
     /^Exec=/ { print "Exec=\"" ENVIRON["quoted"] "\""; next }
     { print }
-  ' "$here/$entry" > "$prefix/$entry"
-  record "$home"
-  refresh_icons
+  ' "$source/$entry" > "$own/$next/$entry"
 
+  rm -f "$own/link"
+  ln -s ".$id/$next" "$own/link"
+  mv -T "$own/link" "$home"
+  settle "$next" "${current:-b}"
+  record "$prefix"
+
+  for file in $(shared "$own/$next"); do
+    ours "$file" || printf '%s\n' "$prefix/$file was changed since it was installed. It stays as it is."
+  done
   printf '%s\n' "$name is installed. Start it from your applications, or with $link" \
     "To remove it, run $home/uninstall.sh"
   """
@@ -149,23 +244,38 @@ defmodule HobDev.Release.Linux.Files do
   @uninstall ~S"""
   # Removes what install.sh installed. Settings, documents and logs stay.
   here=$(dirname "$(readlink -f "$0")")
-  [ -f "$here/$mark" ] || fail "$name isn't installed in $here. Nothing was removed."
-  prefix=$(head -n 1 "$here/$mark")
-  made=$(sed 1d "$here/$mark")
+  own=${here%/*}
+  [ "${own##*/}" = ".$id" ] && [ -f "$own/record" ] ||
+    fail "$name isn't installed in $here. Nothing was removed."
+  prefix=$(head -n 1 "$own/record")
+  if [ ! "$prefix/lib/.$id" -ef "$own" ]; then prefix=${own%/lib/*}; fi
+  read_record
   home=$prefix/lib/$app
   link=$prefix/bin/$app
-  icons=$prefix/share/icons/hicolor
-  [ "$home" -ef "$here" ] ||
-    fail "$name was installed as $home and has been moved to $here. Delete that folder yourself."
 
-  if [ "$(readlink "$link")" = "$home/launch" ]; then rm -f "$link"; fi
-  for file in "share/applications/$id.desktop" $shared; do rm -f "$prefix/$file"; done
-  rm -rf "$home"
-  refresh_icons
-  # rmdir leaves a folder that something else has moved into.
-  printf '%s\n' "$made" | while IFS= read -r folder; do
-    rmdir "$folder" 2> /dev/null || :
+  if our_link; then rm -f "$link"; fi
+  rm -f "$prefix/bin/.$id.new"
+  for file in $({ shared "$own/a"; shared "$own/b"; } | sort -u); do
+    rm -f "$prefix/${file%/*}/.$id.new"
+    if ours "$file"; then
+      rm -f "$prefix/$file"
+    elif exists "$prefix/$file"; then
+      printf '%s\n' "$prefix/$file was changed since it was installed. It stays: delete it if you don't need it."
+    fi
   done
+  remove_folders
+  refresh_icons
+
+  # This script and the copies in install/ go last, so that it can be run again if it is stopped.
+  for version in a b; do
+    if [ ! "$own/$version" -ef "$here" ]; then rm -rf "$own/$version"; fi
+  done
+  find "$here" -mindepth 1 -maxdepth 1 ! -name uninstall.sh ! -name install -exec rm -rf {} +
+  case $(readlink "$home") in
+    ".$id/a" | ".$id/b") rm -f "$home" ;;
+  esac
+  rm -rf "$own"
+  remove_folders
 
   printf '%s\n' "$name is removed."
   """
@@ -324,8 +434,8 @@ defmodule HobDev.Release.Linux.Files do
     homepage = if app.homepage, do: "Homepage: #{app.homepage}\n", else: ""
     body = app |> paragraphs() |> Enum.map_join("\n .", &"\n #{&1}")
 
-    # mesa-vulkan-drivers: GPUI draws with Vulkan and opens it while running, so dpkg-shlibdeps
-    # can't see it. Recommended rather than required, as NVIDIA's driver does the same job.
+    # GPUI opens the Vulkan loader while running, so dpkg-shlibdeps can't see it. By name, as
+    # NVIDIA's driver doesn't bring it. Not in Depends, as GPUI can also draw with OpenGL.
     """
     Package: #{package_name(app)}
     Version: #{debian_version(app.version)}
@@ -333,7 +443,7 @@ defmodule HobDev.Release.Linux.Files do
     Maintainer: #{String.trim(fields.maintainer)}
     Installed-Size: #{fields.installed_kb}
     Depends: #{fields.depends}
-    Recommends: mesa-vulkan-drivers
+    Recommends: libvulkan1, mesa-vulkan-drivers
     Section: utils
     Priority: optional
     #{homepage}Description: #{summary(app)}#{body}
@@ -351,29 +461,25 @@ defmodule HobDev.Release.Linux.Files do
   @spec launch_script(App.t()) :: String.t()
   def launch_script(%App{} = app), do: "#!/bin/sh\nset -eu\napp=#{app.otp_app}\n" <> @launch
 
-  @doc """
-  `install.sh`, at the root of the tarball. `shared` lists the metainfo and icons, relative to
-  the prefix.
-  """
-  @spec install_script(App.t(), [String.t()]) :: String.t()
-  def install_script(%App{} = app, shared), do: installer_start(app, shared) <> @install
+  @doc "`install.sh`, at the root of the tarball beside the release."
+  @spec install_script(App.t()) :: String.t()
+  def install_script(%App{} = app), do: installer_start(app) <> @install
 
   @doc """
-  `uninstall.sh`, installed inside the release. It takes no folder: it reads where it was
-  installed, so it can't be pointed at the wrong one.
+  `uninstall.sh`, inside the release. It takes no folder: it knows where it was installed, so it
+  can't be pointed at the wrong one.
   """
-  @spec uninstall_script(App.t(), [String.t()]) :: String.t()
-  def uninstall_script(%App{} = app, shared), do: installer_start(app, shared) <> @uninstall
+  @spec uninstall_script(App.t()) :: String.t()
+  def uninstall_script(%App{} = app), do: installer_start(app) <> @uninstall
 
-  # The names in `shared` hold no spaces or quotes: they are made from the identifier.
-  defp installer_start(app, shared) do
+  defp installer_start(app) do
     """
     #!/bin/sh
     set -eu
     name=#{shell_quote(String.trim(app.name))}
     app=#{app.otp_app}
     id=#{app.identifier}
-    shared='#{Enum.join(shared, " ")}'
+
     """ <> @installer_common
   end
 

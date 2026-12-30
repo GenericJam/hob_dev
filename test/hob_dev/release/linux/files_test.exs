@@ -158,7 +158,7 @@ defmodule HobDev.Release.Linux.FilesTest do
              Maintainer: Me <me@example.com>
              Installed-Size: 12
              Depends: libc6
-             Recommends: mesa-vulkan-drivers
+             Recommends: libvulkan1, mesa-vulkan-drivers
              Section: utils
              Priority: optional
              Homepage: https://example.com/my-notes
@@ -198,7 +198,7 @@ defmodule HobDev.Release.Linux.FilesTest do
     app = sample_app(name: ~S[Tom's "$(id)" `id` \ Notes])
     quoted = ~S|name='Tom'\''s "$(id)" `id` \ Notes'|
 
-    for script <- [Files.install_script(app, []), Files.uninstall_script(app, [])] do
+    for script <- [Files.install_script(app), Files.uninstall_script(app)] do
       assert quoted in lines(script)
       assert [_before, _after] = String.split(script, "(id)")
     end

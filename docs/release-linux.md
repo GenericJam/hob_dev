@@ -20,8 +20,13 @@ There is no Mix task for it yet.
 4. **Install the tools:** `sudo apt install dpkg-dev binutils desktop-file-utils appstream`. The last
    two check the desktop entry and the metainfo; without them the result has a warning instead.
 
-Erlang distribution is off in the packaged app (`RELEASE_DISTRIBUTION=none`): no epmd, and nothing
-listening. A release whose `rel/env.sh.eex` turns it on is refused.
+Every library that a file in the release needs has to be in the release, where that file looks for
+it, or in a Debian package. One that is only on the build machine is an error, with its name. A
+library that you ship goes beside its user, which is linked with `-Wl,-rpath,'$ORIGIN'`.
+
+Erlang distribution is off in the packaged app: no epmd, no node name. A release whose
+`rel/env.sh.eex` or `rel/vm.args.eex` turns it on is refused, and what the person's own environment
+sets for Erlang (`ERL_FLAGS` and the like) is ignored.
 
 ## What is in them
 
@@ -36,11 +41,11 @@ listening. A release whose `rel/env.sh.eex` turns it on is refused.
 - `<id>` is the app's identifier. It is also `StartupWMClass`, so it has to be the id of the app's
   `GPUI.Application.Identity`: that is how the dock knows whose window it is.
 - The packaged copy leaves out what a run left in the release (`tmp`, `erl_crash.dump`), debugging
-  emulators and GPUI's inspector builds, and has its programs and libraries stripped. The release
-  itself isn't changed.
+  emulators and GPUI's inspector builds. Libraries and Erlang's own programs are stripped; other
+  programs aren't. The release itself isn't changed.
 - `Depends` comes from `dpkg-shlibdeps`, which reads what the programs and libraries link to. It
-  can't see what they open while running. Vulkan is one of those, so the package recommends
-  `mesa-vulkan-drivers`.
+  can't see what they open while running. Vulkan is one of those, so the package recommends its
+  loader, `libvulkan1`, and `mesa-vulkan-drivers`.
 - A pre-release such as `1.2.0-rc.1` is `1.2.0~rc.1` for Debian, which sorts it before `1.2.0`.
 - The `.deb`'s maintainer is the app's publisher. Debian expects `Name <address>`; pass
   `maintainer:` if the publisher has no address.
@@ -59,13 +64,19 @@ tar -xzf my_notes-1.2.0-linux-x64.tar.gz
 ~/.local/lib/my_notes/uninstall.sh
 ```
 
-`install.sh` over an earlier version replaces it; close the app first. It refuses:
+`install.sh` over an earlier version replaces it; close the app first. It changes nothing and says
+why when it finds:
 
-- a `lib/my_notes` or `bin/my_notes` that it didn't put there;
+- a file it didn't put there, where it has to put one;
 - a folder with `%`, `=`, `\` or a control character in its name, where the app wouldn't start.
 
 `uninstall.sh` takes no folder, as it knows its own. It removes the files that were installed, and the
-folders that `install.sh` had to make if they are empty. Settings, data and logs stay.
+folders that `install.sh` had to make if they are empty. Settings, data and logs stay. So does a menu
+entry or icon that the person changed: an update leaves it as it is too, and both scripts say so.
+
+Everything is really in the hidden `lib/.<id>/`, and `lib/my_notes` is a link into it. Whenever either
+script is stopped, by a full disk or a power cut, the old version or the new one is there, and running
+either again finishes the work. The one trace that can stay is an empty `lib/`.
 
 ## AppImage and Flatpak
 
@@ -84,7 +95,8 @@ Neither is made. What each would take:
 
 Checked on Pop!_OS 22.04, x86-64, with a small release that has no window: the `.deb` unpacked with
 `dpkg-deb` and started from a read-only folder; the tarball installed, started from its menu entry
-with `gio launch`, updated and removed, also in a folder with spaces, quotes and `$` in its name.
+with `gio launch`, updated and removed, also in a folder with spaces, quotes and `$` in its name. The
+tests stop both scripts before, in and at every command that changes something.
 
 Not checked: installing the `.deb` with `apt`, a window and its dock icon, arm64, `lintian`, and
 other distributions. `lintian` is expected to object to `/opt`, which Debian keeps for others.
