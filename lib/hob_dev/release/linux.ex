@@ -347,7 +347,9 @@ defmodule HobDev.Release.Linux do
     with {:ok, entry_warnings} <-
            validate("desktop-file-validate", "desktop-file-utils", [entry]),
          {:ok, metainfo_warnings} <-
-           validate("appstreamcli", "appstream", ["validate", "--no-net", metainfo]) do
+           "appstreamcli"
+           |> validate("appstream", ["validate", "--no-net", metainfo])
+           |> warnings_pass() do
       {:ok, entry_warnings ++ metainfo_warnings}
     end
   end
@@ -363,6 +365,19 @@ defmodule HobDev.Release.Linux do
        ]}
     end
   end
+
+  # appstreamcli also fails for what it only warns about, and newer versions warn about more, such
+  # as a missing homepage. Only an error says that the file is wrong.
+  defp warnings_pass({:error, message}) do
+    lines = String.split(message, "\n")
+    warnings = Enum.filter(lines, &String.starts_with?(&1, "W: "))
+
+    if warnings == [] or Enum.any?(lines, &String.starts_with?(&1, "E: ")),
+      do: {:error, message},
+      else: {:ok, Enum.map(warnings, &"appstreamcli: #{&1}")}
+  end
+
+  defp warnings_pass(passed), do: passed
 
   # Whatever the umask was when the release was built: a file that only its owner may read
   # becomes root's in the .deb, and the app doesn't start for anyone else.

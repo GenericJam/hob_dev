@@ -633,6 +633,32 @@ defmodule HobDev.Release.LinuxTest do
     end
   end
 
+  # What Ubuntu 24.04's version says about an app without a homepage; 22.04's says less, and passes.
+  @metainfo_report """
+  I: com.example.sample-notes:7: developer-name-tag-deprecated
+  W: com.example.sample-notes:~: url-homepage-missing
+
+  \u2718 Validation failed: warnings: 1, infos: 1
+  """
+
+  test "what appstreamcli only warns about is a warning, and an error is an error", context do
+    broken = Path.join(context.tmp_dir, "broken")
+    report = Path.join(context.tmp_dir, "report")
+    put(broken, "appstreamcli", "#!/bin/sh\ncat '#{report}'\nexit 3\n", 0o755)
+
+    with_first_on_path(broken, fn ->
+      File.write!(report, @metainfo_report)
+      assert {:ok, result} = Linux.package(context.app, context.output)
+
+      assert "appstreamcli: W: com.example.sample-notes:~: url-homepage-missing" in result.warnings
+      refute Enum.any?(result.warnings, &(&1 =~ "I: "))
+
+      File.write!(report, @metainfo_report <> "E: com.example.sample-notes:3: tag-empty\n")
+      assert {:error, message} = Linux.package(context.app, context.output)
+      assert message =~ "tag-empty"
+    end)
+  end
+
   test "what strip doesn't know still ships, with a warning", context do
     broken = Path.join(context.tmp_dir, "broken")
     put(broken, "strip", "#!/bin/sh\necho 'not recognized' >&2\nexit 1\n", 0o755)
