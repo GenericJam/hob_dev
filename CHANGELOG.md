@@ -7,19 +7,19 @@
 - The inspector's `compose` command is a tool: agents compose text in an input as an
   input method (IME) does, marked text, its commit or cancel, and dead keys, and see
   when the app hears it. (#56)
-- `mix gpui.monkey --setup FLOW.json` (repeatable) replays flows on each instance once
+- `mix hob.monkey --setup FLOW.json` (repeatable) replays flows on each instance once
   it is up, before the first random step, to put test data in place (`eval` steps) or
   start from a screen. A setup flow that fails stops the run, naming its failing step;
   the written `flow.json` begins with the setup steps and the reproduce command carries
   `--setup`. (#72)
-- The README and the inspector guide say how to run `mix gpui.smoke`, `gpui.monkey`,
-  `gpui.record` and `gpui.server` from an application's directory (`gpui_dev` as a
-  development dependency, `path:` for a GPUI checkout) or from the checkout. (#72)
-- `mix gpui.smoke` writes `ARTIFACTS/coverage.json` (what the flows exercised on every
+- The README and the inspector guide say how to run `mix hob.smoke`, `hob.monkey`,
+  `hob.record` and `hob.server` from an application's directory (`hob_dev` as a
+  development dependency, `path:` for a Hob checkout) or from the checkout. (#72)
+- `mix hob.smoke` writes `ARTIFACTS/coverage.json` (what the flows exercised on every
   instance, merged: handlers never reached, elements never acted on, views never
-  rendered) and prints its summary line; `mix gpui.monkey` prints its trace's. Both take
+  rendered) and prints its summary line; `mix hob.monkey` prints its trace's. Both take
   `--cover` for Erlang `:cover` line coverage of the app's modules. (#61) An instance
-  `mix gpui.smoke` restarts after it died collects again from its restart, and its
+  `mix hob.smoke` restarts after it died collects again from its restart, and its
   report is merged; a run that collects nothing removes a previous run's
   `coverage.json`. (#96)
 - Tools for the window's state, `minimize`, `restore`, `maximize`, `unmaximize`,
@@ -28,7 +28,7 @@
 
 ### Changed
 
-- Behaviour change: `mix gpui.smoke` stops a step still running after `--step-timeout`
+- Behaviour change: `mix hob.smoke` stops a step still running after `--step-timeout`
   (default 60000 ms; a step whose own `timeout` is longer gets that plus 5 s) and fails
   its flow, naming the step. A step that never returned (an `eval` waiting forever)
   used to hang the run without output for up to ten minutes; a step that legitimately
@@ -36,10 +36,10 @@
 
 ### Fixed
 
-- `mix gpui.smoke` accepts repeatable `--secret FIELD` (reading `GPUI_SECRET_<FIELD>`)
+- `mix hob.smoke` accepts repeatable `--secret FIELD` (reading `HOB_SECRET_<FIELD>`)
   and `--secret FIELD=VALUE` options for replaying flows with masked input placeholder
   steps without echoing secrets in errors; secrets are never written to failure traces,
-  summary output, or JUnit XML, and MCP replies from `mix gpui.server` never leak masked
+  summary output, or JUnit XML, and MCP replies from `mix hob.server` never leak masked
   input values. (#127)
 - Killing a launched app that didn't stop when asked signals its processes by pid with
   the operand after `--`, and never the server itself, pid 1 or anything that isn't a

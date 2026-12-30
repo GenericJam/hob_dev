@@ -1,15 +1,15 @@
-# A small app with a planted bug for `mix gpui.monkey`'s tests: "Break" logs an error,
+# A small app with a planted bug for `mix hob.monkey`'s tests: "Break" logs an error,
 # as an app whose handler failed would. Run from the repository root with
-#   mix run apps/gpui_dev/test/support/monkey_app.exs
+#   mix run apps/hob_dev/test/support/monkey_app.exs
 
 defmodule MonkeyFixture.View do
-  use GPUI.View
+  use Hob.View
 
   require Logger
 
-  @impl GPUI.View
+  @impl Hob.View
   def render(assigns) do
-    ~GPUI"""
+    ~HOB"""
     <div class="flex flex-col w-full h-full gap-3 p-4 bg-white text-slate-900">
       <div id="count" accessibility_role="button" phx-click="count" class="w-[120px] h-[32px] bg-slate-200">
         <text>Count {assigns.count}</text>
@@ -22,7 +22,7 @@ defmodule MonkeyFixture.View do
     """
   end
 
-  @impl GPUI.View
+  @impl Hob.View
   def handle_event("count", _event, assigns),
     do: {:noreply, %{assigns | count: assigns.count + 1}}
 
@@ -35,9 +35,9 @@ defmodule MonkeyFixture.View do
 end
 
 defmodule MonkeyFixture.App do
-  use GPUI.Application
+  use Hob.Application
 
-  @impl GPUI.Application
+  @impl Hob.Application
   def mount(_args) do
     {:ok,
      [

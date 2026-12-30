@@ -1,13 +1,13 @@
-defmodule GPUI.DevServer.LauncherTest do
-  use GPUI.TestSupport.DevServer.Case, async: false
+defmodule Hob.DevServer.LauncherTest do
+  use Hob.TestSupport.DevServer.Case, async: false
 
-  alias GPUI.DevServer.{Apps, Launcher, Tools}
-  alias GPUI.Inspector.Client
+  alias Hob.DevServer.{Apps, Launcher, Tools}
+  alias Hob.Inspector.Client
 
   @fake_app Path.expand("../support/fake_app.exs", __DIR__)
 
   setup do
-    Phoenix.PubSub.subscribe(GPUI.DevServer.PubSub, "apps")
+    Phoenix.PubSub.subscribe(Hob.DevServer.PubSub, "apps")
     :ok
   end
 
@@ -156,18 +156,18 @@ defmodule GPUI.DevServer.LauncherTest do
     Launcher.stop("again")
   end
 
-  test "headless runs the app with GPUI_HEADLESS=1, and restart keeps it" do
+  test "headless runs the app with HOB_HEADLESS=1, and restart keeps it" do
     launch!(%{"command" => "elixir #{@fake_app}", "name" => "hidden", "headless" => true})
     assert {:ok, endpoint} = Apps.endpoint("hidden")
 
     assert {:ok, %{"value" => "1"}} =
-             Client.request(endpoint, "getenv", %{"name" => "GPUI_HEADLESS"})
+             Client.request(endpoint, "getenv", %{"name" => "HOB_HEADLESS"})
 
     assert {:ok, %{status: :running}} = Launcher.restart("hidden", 30_000)
     assert {:ok, endpoint} = Apps.endpoint("hidden")
 
     assert {:ok, %{"value" => "1"}} =
-             Client.request(endpoint, "getenv", %{"name" => "GPUI_HEADLESS"})
+             Client.request(endpoint, "getenv", %{"name" => "HOB_HEADLESS"})
 
     Launcher.stop("hidden")
 
@@ -175,7 +175,7 @@ defmodule GPUI.DevServer.LauncherTest do
     assert {:ok, endpoint} = Apps.endpoint("shown")
 
     assert {:ok, %{"value" => nil}} =
-             Client.request(endpoint, "getenv", %{"name" => "GPUI_HEADLESS"})
+             Client.request(endpoint, "getenv", %{"name" => "HOB_HEADLESS"})
 
     Launcher.stop("shown")
 
@@ -270,8 +270,8 @@ defmodule GPUI.DevServer.LauncherTest do
   end
 
   test "bad launch specs are errors" do
-    assert {:error, "command not found: no-such-gpui-command"} =
-             Launcher.launch(%{"command" => "no-such-gpui-command"})
+    assert {:error, "command not found: no-such-hob-command"} =
+             Launcher.launch(%{"command" => "no-such-hob-command"})
 
     assert {:error, "no such directory: " <> _} =
              Launcher.launch(%{"command" => "elixir", "cwd" => "/no/such/dir"})

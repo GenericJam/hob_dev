@@ -1,21 +1,21 @@
-defmodule GPUI.DevServer.SmokeE2ETest do
+defmodule Hob.DevServer.SmokeE2ETest do
   # Records a trace of the controlled-form example driven over MCP, then replays the
-  # flow it wrote with `mix gpui.smoke`, as is and broken.
+  # flow it wrote with `mix hob.smoke`, as is and broken.
   use ExUnit.Case, async: false
 
-  alias GPUI.DevServer.{Launcher, MCP, Smoke}
+  alias Hob.DevServer.{Launcher, MCP, Smoke}
 
   @moduletag :e2e
   @moduletag :capture_log
   @moduletag timeout: 900_000
 
   @root Path.expand("../../../..", __DIR__)
-  @command "mix run --no-halt apps/gpui/examples/getting_started/04_controlled_form.exs"
+  @command "mix run --no-halt apps/hob/examples/getting_started/04_controlled_form.exs"
 
   setup do
     shell = Mix.shell()
     Mix.shell(Mix.Shell.Process)
-    tmp = Path.join(System.tmp_dir!(), "gpui-smoke-e2e-#{System.unique_integer([:positive])}")
+    tmp = Path.join(System.tmp_dir!(), "hob-smoke-e2e-#{System.unique_integer([:positive])}")
     on_exit(fn -> Mix.shell(shell) end)
     on_exit(fn -> File.rm_rf(tmp) end)
     %{tmp: tmp}
@@ -35,7 +35,7 @@ defmodule GPUI.DevServer.SmokeE2ETest do
   end
 
   defp smoke(args, tmp) do
-    Mix.Tasks.Gpui.Smoke.run(
+    Mix.Tasks.Hob.Smoke.run(
       [
         "--command",
         @command,
@@ -51,12 +51,12 @@ defmodule GPUI.DevServer.SmokeE2ETest do
     )
   end
 
-  test "a trace recorded over MCP replays with mix gpui.smoke; a broken flow fails at its step",
+  test "a trace recorded over MCP replays with mix hob.smoke; a broken flow fails at its step",
        %{tmp: tmp} do
     trace = Path.join(tmp, "trace")
 
     {:ok, sup} =
-      Supervisor.start_link([{Phoenix.PubSub, name: GPUI.DevServer.PubSub}, Launcher],
+      Supervisor.start_link([{Phoenix.PubSub, name: Hob.DevServer.PubSub}, Launcher],
         strategy: :one_for_one
       )
 
@@ -101,7 +101,7 @@ defmodule GPUI.DevServer.SmokeE2ETest do
       assert File.read!(Path.join(trace, "index.html")) =~ ~s(<img src="shots/0002-before.png")
 
       assert {:ok, %{steps: recorded, ended: %{"reason" => "stopped"}}} =
-               GPUI.Inspector.Trace.read(trace)
+               Hob.Inspector.Trace.read(trace)
 
       assert Enum.map(recorded, & &1["cmd"]) ==
                ~w(aria_snapshot fill expect uncheck click click expect)
@@ -179,7 +179,7 @@ defmodule GPUI.DevServer.SmokeE2ETest do
 
     # The failed flow's trace keeps the step that ran out of time, as failed.
     trace = Smoke.trace_dir(Path.join(tmp, "artifacts"), stuck, "stuck", 1)
-    assert {:ok, %{steps: [%{"cmd" => "settle"}, timed_out]}} = GPUI.Inspector.Trace.read(trace)
+    assert {:ok, %{steps: [%{"cmd" => "settle"}, timed_out]}} = Hob.Inspector.Trace.read(trace)
     assert %{"cmd" => "eval", "ok" => false, "error" => "the step didn't finish" <> _} = timed_out
   end
 

@@ -1,4 +1,4 @@
-defmodule GPUI.DevServer.OSA11yATSPIE2ETest do
+defmodule Hob.DevServer.OSA11yATSPIE2ETest do
   # The controlled-form example's AT-SPI tree on Linux, read over its inspector endpoint
   # (`os_a11y`) and compared with aria_snapshot.
   #
@@ -8,8 +8,8 @@ defmodule GPUI.DevServer.OSA11yATSPIE2ETest do
   # systemd and fails inside `dbus-run-session`.
   use ExUnit.Case, async: false
 
-  alias GPUI.DevServer.{Apps, Launcher}
-  alias GPUI.Inspector.Client
+  alias Hob.DevServer.{Apps, Launcher}
+  alias Hob.Inspector.Client
 
   @moduletag :e2e
   @moduletag :capture_log
@@ -47,13 +47,13 @@ defmodule GPUI.DevServer.OSA11yATSPIE2ETest do
   @moduletag skip: @skip_reason
 
   @root Path.expand("../../../..", __DIR__)
-  @command "mix run --no-halt apps/gpui/examples/getting_started/04_controlled_form.exs"
+  @command "mix run --no-halt apps/hob/examples/getting_started/04_controlled_form.exs"
 
   # The heading, the field's label and the status line are AT-SPI labels named by their
   # text (#102), and the text box gives its value through the Text interface (#108).
 
   setup do
-    start_supervised!({Phoenix.PubSub, name: GPUI.DevServer.PubSub})
+    start_supervised!({Phoenix.PubSub, name: Hob.DevServer.PubSub})
     start_supervised!(Launcher)
     :ok
   end
@@ -150,7 +150,7 @@ defmodule GPUI.DevServer.OSA11yATSPIE2ETest do
   end
 
   defp with_atspi_bus(fun) do
-    tmp = Path.join(System.tmp_dir!(), "gpui-atspi-e2e-#{System.unique_integer([:positive])}")
+    tmp = Path.join(System.tmp_dir!(), "hob-atspi-e2e-#{System.unique_integer([:positive])}")
     on_exit(fn -> File.rm_rf(tmp) end)
 
     runtime_dir = Path.join(tmp, "run")

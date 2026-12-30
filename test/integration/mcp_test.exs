@@ -1,11 +1,11 @@
-defmodule GPUI.DevServer.MCPTest do
-  use GPUI.TestSupport.DevServer.Case, async: false
+defmodule Hob.DevServer.MCPTest do
+  use Hob.TestSupport.DevServer.Case, async: false
 
   import Plug.Conn
   import Plug.Test
 
-  alias GPUI.DevServer.MCP
-  alias GPUI.TestSupport.DevServer.FakeInspector
+  alias Hob.DevServer.MCP
+  alias Hob.TestSupport.DevServer.FakeInspector
 
   @token "test-token"
 
@@ -29,8 +29,8 @@ defmodule GPUI.DevServer.MCPTest do
   @png Base.encode64(<<137, 80, 78, 71, 13, 10, 26, 10>>)
 
   setup do
-    previous = Application.get_env(:gpui_dev, :token)
-    Application.put_env(:gpui_dev, :token, @token)
+    previous = Application.get_env(:hob_dev, :token)
+    Application.put_env(:hob_dev, :token, @token)
 
     fake =
       FakeInspector.start(fn
@@ -43,7 +43,7 @@ defmodule GPUI.DevServer.MCPTest do
 
     on_exit(fn ->
       FakeInspector.stop(fake)
-      Application.put_env(:gpui_dev, :token, previous)
+      Application.put_env(:hob_dev, :token, previous)
     end)
 
     %{fake: fake}
@@ -53,7 +53,7 @@ defmodule GPUI.DevServer.MCPTest do
     reply = rpc!("initialize", %{"protocolVersion" => "2025-06-18", "capabilities" => %{}})
     assert reply["result"]["protocolVersion"] == "2025-06-18"
     assert reply["result"]["capabilities"]["tools"]
-    assert reply["result"]["serverInfo"]["name"] == "gpui_dev"
+    assert reply["result"]["serverInfo"]["name"] == "hob_dev"
 
     reply = rpc!("initialize", %{"protocolVersion" => "1999-01-01"})
     assert reply["result"]["protocolVersion"] == hd(MCP.versions())
@@ -75,7 +75,7 @@ defmodule GPUI.DevServer.MCPTest do
 
     conn = conn(:post, "/mcp", JSON.encode!(message)) |> MCP.Plug.call([])
     assert conn.status == 401
-    assert get_resp_header(conn, "www-authenticate") == [~s(Bearer realm="gpui_dev")]
+    assert get_resp_header(conn, "www-authenticate") == [~s(Bearer realm="hob_dev")]
 
     assert post_mcp(message, token: "wrong").status == 401
   end
@@ -172,7 +172,7 @@ defmodule GPUI.DevServer.MCPTest do
     result = call!("find", %{"query" => "x", "app" => "NoSuchApp#{System.unique_integer()}"})
     assert result["isError"] == true
     assert [%{"text" => text}] = result["content"]
-    assert text =~ "no running GPUI app"
+    assert text =~ "no running Hob app"
   end
 
   test "host tools: apps lists the inspectable app", %{fake: fake} do
@@ -194,24 +194,24 @@ defmodule GPUI.DevServer.MCPTest do
 
   describe "masked inputs through MCP" do
     defmodule MaskedDisplay do
-      @behaviour GPUI.Display
+      @behaviour Hob.Display
 
-      @impl GPUI.Display
-      defdelegate start_link(opts), to: GPUI.Test.Display
-      @impl GPUI.Display
-      defdelegate sync(display, snapshot), to: GPUI.Test.Display
-      @impl GPUI.Display
-      defdelegate drain_events(display), to: GPUI.Test.Display
-      @impl GPUI.Display
-      defdelegate inject_event(display, event), to: GPUI.Test.Display
-      @impl GPUI.Display
-      defdelegate presentation_capabilities(display), to: GPUI.Test.Display
-      @impl GPUI.Display
-      defdelegate await_frame(display, window_id, timeout), to: GPUI.Test.Display
-      @impl GPUI.Display
-      defdelegate frame_token(display, window_id), to: GPUI.Test.Display
+      @impl Hob.Display
+      defdelegate start_link(opts), to: Hob.Test.Display
+      @impl Hob.Display
+      defdelegate sync(display, snapshot), to: Hob.Test.Display
+      @impl Hob.Display
+      defdelegate drain_events(display), to: Hob.Test.Display
+      @impl Hob.Display
+      defdelegate inject_event(display, event), to: Hob.Test.Display
+      @impl Hob.Display
+      defdelegate presentation_capabilities(display), to: Hob.Test.Display
+      @impl Hob.Display
+      defdelegate await_frame(display, window_id, timeout), to: Hob.Test.Display
+      @impl Hob.Display
+      defdelegate frame_token(display, window_id), to: Hob.Test.Display
 
-      @impl GPUI.Display
+      @impl Hob.Display
       def inspect_layout(_display, window_id) do
         {:ok,
          %{
@@ -248,7 +248,7 @@ defmodule GPUI.DevServer.MCPTest do
          }}
       end
 
-      @impl GPUI.Display
+      @impl Hob.Display
       def inject_input(_display, _window_id, input) do
         runtime = :persistent_term.get({__MODULE__, :runtime})
 
@@ -259,9 +259,9 @@ defmodule GPUI.DevServer.MCPTest do
           %{kind: "text", key: char} ->
             selected = :persistent_term.get({__MODULE__, :selected}, false)
             :persistent_term.put({__MODULE__, :selected}, false)
-            current = if selected, do: "", else: GPUI.Inspector.assigns(runtime).password
+            current = if selected, do: "", else: Hob.Inspector.assigns(runtime).password
 
-            GPUI.Runtime.dispatch_event(runtime, %{
+            Hob.Runtime.dispatch_event(runtime, %{
               type: :change,
               window_id: 1,
               event: "pw_changed",
@@ -278,15 +278,15 @@ defmodule GPUI.DevServer.MCPTest do
     end
 
     defmodule MaskedView do
-      use GPUI.View
+      use Hob.View
 
-      @impl GPUI.View
+      @impl Hob.View
       def render(assigns) do
-        %GPUI.Element{
+        %Hob.Element{
           type: :div,
           attrs: [],
           children: [
-            %GPUI.Element{
+            %Hob.Element{
               type: :ui_input,
               attrs: [
                 id: "password",
@@ -300,15 +300,15 @@ defmodule GPUI.DevServer.MCPTest do
         }
       end
 
-      @impl GPUI.View
+      @impl Hob.View
       def handle_event("pw_changed", %{value: value}, assigns),
         do: {:noreply, %{assigns | password: value}}
     end
 
     defmodule MaskedApp do
-      use GPUI.Application
+      use Hob.Application
 
-      @impl GPUI.Application
+      @impl Hob.Application
       def mount(_args), do: {:ok, [window("Secret", do: root(MaskedView, password: "init-pw"))]}
     end
 
@@ -316,12 +316,12 @@ defmodule GPUI.DevServer.MCPTest do
       :persistent_term.put({MaskedDisplay, :selected}, false)
 
       runtime =
-        start_supervised!({GPUI.Runtime, app: MaskedApp, display: MaskedDisplay, name: nil})
+        start_supervised!({Hob.Runtime, app: MaskedApp, display: MaskedDisplay, name: nil})
 
       :persistent_term.put({MaskedDisplay, :runtime}, runtime)
       app_name = inspect(MaskedApp)
 
-      {:ok, server} = GenServer.start(GPUI.Inspector.Server, runtime: runtime, app: MaskedApp)
+      {:ok, server} = GenServer.start(Hob.Inspector.Server, runtime: runtime, app: MaskedApp)
 
       on_exit(fn ->
         try do
@@ -349,7 +349,7 @@ defmodule GPUI.DevServer.MCPTest do
 
       assert fill_reply["isError"] == false
       refute inspect(fill_reply) =~ "mcp-secret"
-      assert GPUI.Inspector.assigns(runtime).password == "mcp-secret"
+      assert Hob.Inspector.assigns(runtime).password == "mcp-secret"
 
       events_reply = call!("events", %{"app" => app_name})
       assert events_reply["isError"] == false
@@ -387,7 +387,7 @@ defmodule GPUI.DevServer.MCPTest do
 
       assert supplied_secret["isError"] == false
       refute inspect(supplied_secret) =~ "replayed-pw"
-      assert GPUI.Inspector.assigns(runtime).password == "replayed-pw"
+      assert Hob.Inspector.assigns(runtime).password == "replayed-pw"
     end
   end
 

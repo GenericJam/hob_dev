@@ -1,4 +1,4 @@
-defmodule GPUI.TestSupport.DevServer.Case do
+defmodule Hob.TestSupport.DevServer.Case do
   @moduledoc false
   # Starts the dev server's PubSub and launcher (no HTTP listener) for a test.
 
@@ -6,13 +6,13 @@ defmodule GPUI.TestSupport.DevServer.Case do
 
   using do
     quote do
-      import GPUI.TestSupport.DevServer.Case
+      import Hob.TestSupport.DevServer.Case
     end
   end
 
   setup do
-    start_supervised!({Phoenix.PubSub, name: GPUI.DevServer.PubSub})
-    start_supervised!(GPUI.DevServer.Launcher)
+    start_supervised!({Phoenix.PubSub, name: Hob.DevServer.PubSub})
+    start_supervised!(Hob.DevServer.Launcher)
     :ok
   end
 end

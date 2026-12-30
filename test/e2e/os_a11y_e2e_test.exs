@@ -1,12 +1,12 @@
-defmodule GPUI.DevServer.OSA11yE2ETest do
+defmodule Hob.DevServer.OSA11yE2ETest do
   # The controlled-form example's UI Automation tree, read over its inspector endpoint
   # (`os_a11y`) and compared with aria_snapshot. Headless: a visible window the launcher
   # started on Windows didn't draw here (the launcher starts apps with their console
   # hidden), so the inspector's reads timed out.
   use ExUnit.Case, async: false
 
-  alias GPUI.DevServer.{Apps, Launcher}
-  alias GPUI.Inspector.Client
+  alias Hob.DevServer.{Apps, Launcher}
+  alias Hob.Inspector.Client
 
   @moduletag :e2e
   @moduletag :capture_log
@@ -14,7 +14,7 @@ defmodule GPUI.DevServer.OSA11yE2ETest do
   @moduletag skip: not match?({:win32, _}, :os.type()) && "UI Automation: Windows only"
 
   @root Path.expand("../../../..", __DIR__)
-  @command "mix run --no-halt apps/gpui/examples/getting_started/04_controlled_form.exs"
+  @command "mix run --no-halt apps/hob/examples/getting_started/04_controlled_form.exs"
 
   # The form's standalone text (its heading, the field's visible label and the status
   # line) is a UI Automation Text element each, named by its text (#102: AccessKit
@@ -22,7 +22,7 @@ defmodule GPUI.DevServer.OSA11yE2ETest do
   # its name, so the field's label is a node of its own.
 
   setup do
-    start_supervised!({Phoenix.PubSub, name: GPUI.DevServer.PubSub})
+    start_supervised!({Phoenix.PubSub, name: Hob.DevServer.PubSub})
     start_supervised!(Launcher)
     :ok
   end

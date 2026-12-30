@@ -1,5 +1,5 @@
-# A tiny stand-in for a GPUI application started with GPUI_INSPECT=1: prints a line,
-# serves the inspector protocol on 127.0.0.1 and announces it in GPUI_INSPECT_FILE.
+# A tiny stand-in for a Hob application started with HOB_INSPECT=1: prints a line,
+# serves the inspector protocol on 127.0.0.1 and announces it in HOB_INSPECT_FILE.
 # `eval` stops the VM (what the dev server asks for to stop an app); with
 # FAKE_APP_SIGNAL_GROUP=1 it first sends SIGTERM to its whole process group, as some
 # teardown code does. `echo` returns its arguments; `getenv` an environment variable.
@@ -15,7 +15,7 @@ token = "fake-token"
 IO.puts("fake app booting")
 
 File.write!(
-  System.fetch_env!("GPUI_INSPECT_FILE"),
+  System.fetch_env!("HOB_INSPECT_FILE"),
   JSON.encode!(%{
     port: port,
     token: token,
@@ -70,9 +70,9 @@ defmodule FakeApp do
     end
   end
 
-  # `run_flow` as GPUI.Inspector.Server answers it. A step fails when its args carry
+  # `run_flow` as Hob.Inspector.Server answers it. A step fails when its args carry
   # "fake_error" (always) or "fake_error_once" (the first time this app sees it), or
-  # "fake_headless" while GPUI_HEADLESS isn't 1; "fake_log_error" fails the health check;
+  # "fake_headless" while HOB_HEADLESS isn't 1; "fake_log_error" fails the health check;
   # "fake_crash" stops the app before it answers. A trace directory gets a trace.jsonl.
   def reply(%{"token" => token, "cmd" => "run_flow", "args" => args}, token) do
     steps = args["steps"]
@@ -154,15 +154,15 @@ defmodule FakeApp do
   end
 
   def fake_error(%{"fake_headless" => true}),
-    do: if(System.get_env("GPUI_HEADLESS") != "1", do: "not headless")
+    do: if(System.get_env("HOB_HEADLESS") != "1", do: "not headless")
 
   # A parallel smoke job's instance has its own data directory and number.
   def fake_error(%{"fake_job" => true}) do
-    dir = System.get_env("GPUI_SMOKE_DATA_DIR")
+    dir = System.get_env("HOB_SMOKE_DATA_DIR")
 
     cond do
-      System.get_env("GPUI_SMOKE_JOB") in [nil, ""] -> "no GPUI_SMOKE_JOB"
-      dir in [nil, ""] or not File.dir?(dir) -> "no GPUI_SMOKE_DATA_DIR"
+      System.get_env("HOB_SMOKE_JOB") in [nil, ""] -> "no HOB_SMOKE_JOB"
+      dir in [nil, ""] or not File.dir?(dir) -> "no HOB_SMOKE_DATA_DIR"
       true -> nil
     end
   end

@@ -1,4 +1,4 @@
-defmodule GPUI.DevServer.ServerTest do
+defmodule Hob.DevServer.ServerTest do
   use ExUnit.Case, async: false
 
   @moduletag :capture_log
@@ -7,10 +7,10 @@ defmodule GPUI.DevServer.ServerTest do
     {:ok, _} = Application.ensure_all_started(:inets)
 
     file =
-      Path.join(System.tmp_dir!(), "gpui-dev-server-#{System.unique_integer([:positive])}.json")
+      Path.join(System.tmp_dir!(), "hob-dev-server-#{System.unique_integer([:positive])}.json")
 
     on_exit(fn -> File.rm(file) end)
-    {:ok, sup, info} = GPUI.DevServer.start(port: 0, token: "server-test-token", file: file)
+    {:ok, sup, info} = Hob.DevServer.start(port: 0, token: "server-test-token", file: file)
     Process.unlink(sup)
     on_exit(fn -> Supervisor.stop(sup) end)
     %{info: info, connection_file: file}
@@ -23,8 +23,8 @@ defmodule GPUI.DevServer.ServerTest do
     assert details["token"] == "server-test-token"
     assert details["os_pid"] == System.pid()
 
-    assert GPUI.DevServer.instructions(info) =~
-             ~s(claude mcp add --transport http gpui #{info.mcp_url} --header "Authorization: Bearer server-test-token")
+    assert Hob.DevServer.instructions(info) =~
+             ~s(claude mcp add --transport http hob #{info.mcp_url} --header "Authorization: Bearer server-test-token")
   end
 
   test "answers MCP over HTTP with the bearer token", %{info: info} do
@@ -55,11 +55,11 @@ defmodule GPUI.DevServer.ServerTest do
     png = <<137, 80, 78, 71, 13, 10, 26, 10, "frame">>
 
     fake =
-      GPUI.TestSupport.DevServer.FakeInspector.start(fn "screenshot", %{"window" => 3} ->
+      Hob.TestSupport.DevServer.FakeInspector.start(fn "screenshot", %{"window" => 3} ->
         {:ok, %{png: Base.encode64(png), mime: "image/png", width: 1, height: 1}}
       end)
 
-    on_exit(fn -> GPUI.TestSupport.DevServer.FakeInspector.stop(fake) end)
+    on_exit(fn -> Hob.TestSupport.DevServer.FakeInspector.stop(fake) end)
 
     {:ok, socket} = :gen_tcp.connect(~c"127.0.0.1", info.port, [:binary, active: false])
 
@@ -75,10 +75,10 @@ defmodule GPUI.DevServer.ServerTest do
     :gen_tcp.close(socket)
 
     assert received =~ "HTTP/1.1 200"
-    assert received =~ "multipart/x-mixed-replace; boundary=gpui-frame"
+    assert received =~ "multipart/x-mixed-replace; boundary=hob-frame"
 
     assert received =~
-             "--gpui-frame\r\nContent-Type: image/png\r\nContent-Length: 13\r\n\r\n" <> png
+             "--hob-frame\r\nContent-Type: image/png\r\nContent-Length: 13\r\n\r\n" <> png
   end
 
   test "the dashboard needs the run's token, then a session", %{info: info} do
@@ -100,13 +100,13 @@ defmodule GPUI.DevServer.ServerTest do
         body_format: :binary
       )
 
-    assert page =~ "GPUI Dev"
+    assert page =~ "Hob Dev"
     assert page =~ "Launch"
   end
 
   test "traces recorded through the tools are listed on the dashboard and served",
        %{info: info} do
-    dir = Path.join(System.tmp_dir!(), "gpui-dev-trace-#{System.unique_integer([:positive])}")
+    dir = Path.join(System.tmp_dir!(), "hob-dev-trace-#{System.unique_integer([:positive])}")
     File.mkdir_p!(Path.join(dir, "shots"))
     on_exit(fn -> File.rm_rf(dir) end)
     png = <<137, 80, 78, 71, 13, 10, 26, 10, "shot">>
@@ -129,14 +129,14 @@ defmodule GPUI.DevServer.ServerTest do
 
     # trace_stop through the MCP tools makes the trace known, wherever it was written.
     fake =
-      GPUI.TestSupport.DevServer.FakeInspector.start(fn "trace_stop", _args ->
+      Hob.TestSupport.DevServer.FakeInspector.start(fn "trace_stop", _args ->
         {:ok, %{dir: dir, steps: 1, failed: 1}}
       end)
 
-    on_exit(fn -> GPUI.TestSupport.DevServer.FakeInspector.stop(fake) end)
-    assert {:ok, _content} = GPUI.DevServer.Tools.call("trace_stop", %{"app" => fake.app})
+    on_exit(fn -> Hob.TestSupport.DevServer.FakeInspector.stop(fake) end)
+    assert {:ok, _content} = Hob.DevServer.Tools.call("trace_stop", %{"app" => fake.app})
 
-    id = GPUI.DevServer.Traces.id(dir)
+    id = Hob.DevServer.Traces.id(dir)
     auth = [{~c"authorization", ~c"Bearer server-test-token"}]
 
     # Still recording (no index.html yet): the viewer is rendered from trace.jsonl.
@@ -157,7 +157,7 @@ defmodule GPUI.DevServer.ServerTest do
 
     for path <- [
           "/traces/#{id}/../../etc/passwd",
-          "/traces/#{GPUI.DevServer.Traces.id("/etc")}/passwd"
+          "/traces/#{Hob.DevServer.Traces.id("/etc")}/passwd"
         ] do
       {:ok, {{_, 404, _}, _, _}} = :httpc.request(:get, {~c"#{info.url}#{path}", auth}, [], [])
     end
@@ -166,7 +166,7 @@ defmodule GPUI.DevServer.ServerTest do
       :httpc.request(:get, {~c"#{info.url}/traces/#{id}/index.html", []}, [], [])
 
     assert [%{name: "checkout", steps: 1, failed: 1, recording: true} | _] =
-             GPUI.DevServer.Traces.list()
+             Hob.DevServer.Traces.list()
 
     {:ok, {{_, 200, _}, _, dashboard}} =
       :httpc.request(:get, {~c"#{info.url}/", auth}, [], body_format: :binary)

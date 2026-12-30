@@ -1,7 +1,7 @@
-defmodule GPUI.DevServer.TargetsTest do
+defmodule Hob.DevServer.TargetsTest do
   use ExUnit.Case, async: true
 
-  alias GPUI.DevServer.Targets
+  alias Hob.DevServer.Targets
 
   @moduletag :tmp_dir
   @fake_app Path.expand("../support/fake_app.exs", __DIR__)
@@ -20,7 +20,7 @@ defmodule GPUI.DevServer.TargetsTest do
         :binary,
         :exit_status,
         args: args,
-        env: [{~c"GPUI_INSPECT_FILE", String.to_charlist(file)}]
+        env: [{~c"HOB_INSPECT_FILE", String.to_charlist(file)}]
       ])
 
     # The fake app announces itself once it serves; then this VM "dies": the port closes

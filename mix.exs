@@ -1,20 +1,20 @@
-defmodule GPUI.DevServer.MixProject do
+defmodule Hob.DevServer.MixProject do
   use Mix.Project
 
-  @version "0.2.0-carascan.1"
-  @source_url "https://github.com/elixir-crab/gpui"
+  @version "0.1.0-dev"
+  @source_url "https://github.com/GenericJam/hob"
   @umbrella_root __DIR__ |> Path.dirname() |> Path.dirname()
   # False when the package is fetched as a dependency (parent directory is not `apps`).
   @in_umbrella Path.basename(Path.dirname(__DIR__)) == "apps" and
                  File.exists?(Path.join(@umbrella_root, "mix.exs"))
   # `hex:` on a sibling makes `mix hex.build` list it as a package requirement, but Hex
   # then reads that sibling's own dependencies from mix.lock, where it has none: a build
-  # started in this directory would leave out gpui's dependencies. Only the Hex tasks get it.
+  # started in this directory would leave out hob's dependencies. Only the Hex tasks get it.
   @hex_task Enum.any?(System.argv(), &(&1 in ~w(hex.build hex.publish)))
 
   def project do
     [
-      app: :gpui_dev,
+      app: :hob_dev,
       version: @version,
       build_path: project_path("_build", "_build"),
       config_path: project_path("config/config.exs", "config/config.exs"),
@@ -27,7 +27,7 @@ defmodule GPUI.DevServer.MixProject do
       deps: deps(),
       package: package(),
       description:
-        "Development server for GPUI applications: an MCP endpoint and dashboard that let agents launch, drive and inspect running apps.",
+        "Development server for Hob applications: an MCP endpoint and dashboard that let agents launch, drive and inspect running apps.",
       source_url: @source_url,
       homepage_url: @source_url,
       docs: docs()
@@ -45,7 +45,7 @@ defmodule GPUI.DevServer.MixProject do
 
   defp package do
     [
-      name: "gpui_dev",
+      name: "hob_dev",
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url},
       files: ~w(lib mix.exs README.md CHANGELOG.md LICENSE)
@@ -54,9 +54,9 @@ defmodule GPUI.DevServer.MixProject do
 
   defp deps do
     [
-      gpui_dependency(),
-      # The HTTP server for `mix gpui.server` only: the other tasks need none, so an app
-      # depending on gpui_dev adds Bandit itself to run the server.
+      hob_dependency(),
+      # The HTTP server for `mix hob.server` only: the other tasks need none, so an app
+      # depending on hob_dev adds Bandit itself to run the server.
       {:bandit, "~> 1.5", optional: true},
       {:phoenix, "~> 1.8"},
       {:phoenix_live_view, "~> 1.2.8"},
@@ -64,15 +64,15 @@ defmodule GPUI.DevServer.MixProject do
     ]
   end
 
-  defp gpui_dependency do
-    case System.get_env("GPUI_PACKAGE_VALIDATION_ROOT") do
+  defp hob_dependency do
+    case System.get_env("HOB_PACKAGE_VALIDATION_ROOT") do
       nil ->
         if @in_umbrella,
-          do: {:gpui, "== #{@version}", [in_umbrella: true] ++ hex(:gpui)},
-          else: {:gpui, "== #{@version}"}
+          do: {:hob, "== #{@version}", [in_umbrella: true] ++ hex(:hob)},
+          else: {:hob, "== #{@version}"}
 
       root ->
-        {:gpui, path: Path.join(root, "gpui"), override: true}
+        {:hob, path: Path.join(root, "hob"), override: true}
     end
   end
 
@@ -90,11 +90,11 @@ defmodule GPUI.DevServer.MixProject do
   defp documented_module?(module, _metadata),
     do:
       module in [
-        GPUI.DevServer,
-        Mix.Tasks.Gpui.Server,
-        Mix.Tasks.Gpui.Smoke,
-        Mix.Tasks.Gpui.Record,
-        Mix.Tasks.Gpui.Gen.FlowTest,
-        Mix.Tasks.Gpui.Monkey
+        Hob.DevServer,
+        Mix.Tasks.Hob.Server,
+        Mix.Tasks.Hob.Smoke,
+        Mix.Tasks.Hob.Record,
+        Mix.Tasks.Hob.Gen.FlowTest,
+        Mix.Tasks.Hob.Monkey
       ]
 end
