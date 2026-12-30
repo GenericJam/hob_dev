@@ -2,7 +2,7 @@ defmodule HobDev.Release.MacOS do
   @moduledoc """
   Makes a macOS app bundle from a finished `mix release`, and signs, notarizes and wraps it.
 
-  `package/3` needs only `cp`, `chmod` and `pwd`. The rest runs Apple's tools and needs a Mac:
+  `package/3` needs only `cp`, `chmod`, `diff` and `pwd`. The rest runs Apple's tools and needs a Mac:
   `sign/4`, then `create_dmg/4` or `create_zip/2`, then `notarize/2` and `staple/1`.
 
   `docs/release-macos.md` says what has been checked on a Mac and what hasn't.
@@ -433,6 +433,7 @@ defmodule HobDev.Release.MacOS do
          :ok <- File.chmod!(paths.launcher, 0o755),
          # The release was built under the developer's umask, but runs for every user of the Mac.
          :ok <- run_quietly("chmod", ["-R", "u=rwX,go=rX", paths.bundle]),
+         :ok <- relink_frameworks(paths.release),
          :ok <- drop_unshipped(paths.release),
          :ok <- move_emulator(paths) do
       case broken_links(paths.bundle) do
@@ -445,6 +446,48 @@ defmodule HobDev.Release.MacOS do
              Enum.map_join(links, ", ", &in_release(&1, app, paths))}
       end
     end
+  end
+
+  # A framework names its current version, and what is in it, with symlinks. `mix release` copies an
+  # app's priv with copies in their place, which codesign takes for a broken framework.
+  defp relink_frameworks(dir) do
+    if Path.extname(dir) == ".framework", do: relink(dir)
+
+    for name <- File.ls!(dir),
+        path = Path.join(dir, name),
+        File.lstat!(path).type == :directory,
+        do: relink_frameworks(path)
+
+    :ok
+  end
+
+  defp relink(framework) do
+    current = Path.join(framework, "Versions/Current")
+
+    with {:ok, %{type: :directory}} <- File.lstat(current),
+         versions = File.ls!(Path.dirname(current)) -- ["Current"],
+         version when is_binary(version) <-
+           Enum.find(versions, &same?(Path.join([framework, "Versions", &1]), current)),
+         do: replace_with_link(current, version)
+
+    if match?({:ok, %{type: :symlink}}, File.lstat(current)) do
+      for name <- File.ls!(framework) -- ["Versions"],
+          path = Path.join(framework, name),
+          File.lstat!(path).type != :symlink,
+          same?(path, Path.join(current, name)),
+          do: replace_with_link(path, Path.join("Versions/Current", name))
+    end
+  end
+
+  # Only a copy may go, so nothing is lost if the framework was put together differently.
+  defp same?(path, other) do
+    {_output, status} = System.cmd("diff", ["-rq", path, other], stderr_to_stdout: true)
+    status == 0
+  end
+
+  defp replace_with_link(path, target) do
+    File.rm_rf!(path)
+    File.ln_s!(target, path)
   end
 
   # A process belongs to an app, for macOS, only if the path of the program it runs is in the app's

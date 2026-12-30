@@ -564,6 +564,108 @@ defmodule HobDev.Release.MacOSTest do
       refute File.exists?(Path.join(out, "Sample Notes.app"))
     end
 
+    property "puts back the symlinks of a framework that mix release flattened", context do
+      %{app: app, out: out, tmp_dir: dir} = context
+      whole = Path.join(dir, "whole")
+      priv = "lib/notes-1.0/priv/frameworks"
+
+      check all(
+              versions <- map(list_of(member_of(~w(A B C 1.0)), min_length: 1), &Enum.uniq/1),
+              current <- member_of(versions),
+              names <-
+                map(list_of(member_of(~w(Resources/Info.plist Headers/f.h Extra))), &Enum.uniq/1),
+              nested? <- boolean(),
+              max_runs: 25
+            ) do
+        framework = framework("F.framework", versions, current, ["F" | names])
+        inside = "F.framework/Versions/#{current}/Frameworks/"
+        inner = if nested?, do: framework(inside <> "G.framework", ["A"], "A", ["G"]), else: %{}
+        write_tree!(whole, Map.merge(framework, inner))
+
+        # As `mix release` copies an app's priv.
+        File.mkdir_p!(Path.join(app.release_dir, priv))
+        File.cp_r!(whole, Path.join(app.release_dir, priv), dereference_symlinks: true)
+
+        assert {:ok, bundle} = MacOS.package(app, out)
+        packaged = Path.join([bundle, "Contents/Resources/release", priv])
+        assert contents(packaged) == contents(whole)
+
+        File.rm_rf!(whole)
+        File.rm_rf!(Path.join(app.release_dir, priv))
+      end
+    end
+
+    test "puts back the links beside Versions when the current version still is one", context do
+      %{app: app, out: out} = context
+      framework = "lib/notes-1.0/priv/F.framework/"
+
+      write_tree!(app.release_dir, %{
+        (framework <> "Versions/A/F") => "of A",
+        (framework <> "Versions/Current") => {:link, "A"},
+        (framework <> "F") => "of A"
+      })
+
+      assert {:ok, bundle} = MacOS.package(app, out)
+
+      assert File.read_link!(Path.join([bundle, "Contents/Resources/release", framework, "F"])) ==
+               "Versions/Current/F"
+    end
+
+    test "leaves alone what isn't a copy in a framework", %{app: app, out: out} do
+      framework = "lib/notes-1.0/priv/F.framework/"
+
+      write_tree!(app.release_dir, %{
+        (framework <> "Versions/A/F") => "one",
+        (framework <> "Versions/Current/F") => "two",
+        (framework <> "F") => "three"
+      })
+
+      # A link that leads out of the app stays one, for package/3 to refuse, although it leads to
+      # the same as is in the framework.
+      outside = Path.join(app.release_dir, "../shared")
+      File.write!(outside, "of A")
+      linked = Path.join(app.release_dir, "lib/notes-1.0/priv/G.framework")
+
+      write_tree!(linked, %{
+        "Versions/A/G" => "of A",
+        "Versions/Current/G" => "of A",
+        "G" => {:link, outside}
+      })
+
+      assert {:error, "macOS doesn't accept symlinks" <> _rest} = MacOS.package(app, out)
+      File.rm_rf!(linked)
+
+      assert {:ok, bundle} = MacOS.package(app, out)
+      packaged = Path.join([bundle, "Contents/Resources/release", framework])
+      assert contents(packaged) == contents(Path.join(app.release_dir, framework))
+    end
+
+    # The files of a framework as Apple lays them out, for `write_tree!/2`.
+    defp framework(path, versions, current, names) do
+      files =
+        for version <- versions,
+            name <- names,
+            into: %{},
+            do: {"#{path}/Versions/#{version}/#{name}", "#{name} of #{version}"}
+
+      links =
+        for name <- names,
+            top = name |> Path.split() |> hd(),
+            into: %{},
+            do: {"#{path}/#{top}", {:link, "Versions/Current/#{top}"}}
+
+      files |> Map.merge(links) |> Map.put("#{path}/Versions/Current", {:link, current})
+    end
+
+    # Every file with what is in it, or where a symlink points.
+    defp contents(dir) do
+      for {name, mode_or_target} <- files(dir) do
+        if is_binary(mode_or_target),
+          do: {name, {:link, mode_or_target}},
+          else: {name, File.read!(Path.join(dir, name))}
+      end
+    end
+
     test "replaces an earlier bundle", %{app: app, out: out} do
       write_tree!(out, %{"Sample Notes.app/Contents/Resources/release/lib/old/gone.so" => "old"})
       assert {:ok, bundle} = MacOS.package(app, out)

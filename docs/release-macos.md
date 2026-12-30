@@ -40,6 +40,9 @@ identity = "Developer ID Application: Example (TEAMID)"
   tell the two apart.
 - `package/3` refuses symlinks that leave the bundle or lead nowhere, because `codesign` does. It
   replaces an earlier bundle only once the new one is complete.
+- `mix release` replaces the symlinks in an app's `priv` with copies, and `codesign` then refuses a
+  framework. `package/3` puts back the ones every framework has (`Versions/Current`, and those beside
+  `Versions`), where the copies are the same as what they stand for. Others stay copies.
 - Every GPUI library in the release is shipped, also the inspector's, at about 50 MB each: their
   names don't show which one the release loads. Delete the others from `gpui_native`'s
   `priv/native` before `mix release`.
