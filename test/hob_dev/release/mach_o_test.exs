@@ -2,131 +2,127 @@ defmodule HobDev.Release.MachOTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
+  import HobDev.Release.TestSupport
+
   alias HobDev.Release.MachO
-  alias HobDev.Release.TestSupport
 
-  describe "parse_header/1" do
-    test "parses 64-bit little-endian executable, dylib and bundle headers" do
-      for file_type <- [:executable, :dylib, :bundle] do
-        bytes = TestSupport.thin_header(64, :little, :arm64, file_type)
+  @moduletag :tmp_dir
 
-        assert {:ok,
-                %{
-                  format: :mach_o,
-                  bits: 64,
-                  endian: :little,
-                  file_type: ^file_type,
-                  arches: [:arm64]
-                }} = MachO.parse_header(bytes)
-      end
-    end
-
-    test "parses 64-bit big-endian and 32-bit headers" do
-      be64 = TestSupport.thin_header(64, :big, :x86_64, :dylib)
-      le32 = TestSupport.thin_header(32, :little, :i386, :executable)
-
-      assert {:ok, %{bits: 64, endian: :big, file_type: :dylib, arches: [:x86_64]}} =
-               MachO.parse_header(be64)
-
-      assert {:ok, %{bits: 32, endian: :little, file_type: :executable, arches: [:i386]}} =
-               MachO.parse_header(le32)
-    end
-
-    test "parses fat 32-bit and fat 64-bit universal headers with and without slice bytes" do
-      header_only = TestSupport.fat_header([:x86_64, :arm64], nil, 32)
-      with_slice = TestSupport.fat_header([:x86_64, :arm64], :dylib, 32)
-      fat64 = TestSupport.fat_header([:arm64], :executable, 64)
-
-      assert {:ok, %{format: :fat, file_type: nil, arches: [:x86_64, :arm64]}} =
-               MachO.parse_header(header_only)
-
-      assert {:ok, %{format: :fat, file_type: :dylib, arches: [:x86_64, :arm64]}} =
-               MachO.parse_header(with_slice)
-
-      assert {:ok, %{format: :fat, file_type: :executable, arches: [:arm64]}} =
-               MachO.parse_header(fat64)
-    end
-
-    test "rejects truncated Mach-O headers, ELF binaries and Java class files" do
-      java_class = <<0xCA, 0xFE, 0xBA, 0xBE, 0::big-16, 65::big-16, 0::size(256)>>
-      elf = <<0x7F, ?E, ?L, ?F, 2, 1, 1, 0, 0::size(256)>>
-      truncated = <<0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0x00, 0x00, 0x01>>
-
-      assert MachO.parse_header(java_class) == :not_mach_o
-      assert MachO.parse_header(elf) == :not_mach_o
-      assert MachO.parse_header(truncated) == :not_mach_o
-    end
-
-    test "distinguishes signable types from object and core files" do
-      assert MachO.signable?(%{format: :mach_o, file_type: :executable})
-      assert MachO.signable?(%{format: :mach_o, file_type: :dylib})
-      assert MachO.signable?(%{format: :mach_o, file_type: :bundle})
-      assert MachO.signable?(%{format: :fat, file_type: nil})
-      refute MachO.signable?(%{format: :mach_o, file_type: :object})
-      refute MachO.signable?(%{format: :mach_o, file_type: :core})
-    end
-
-    property "any binary returns {:ok, info} or :not_mach_o and never raises" do
-      check all(bytes <- StreamData.binary(max_length: 128)) do
-        result = MachO.parse_header(bytes)
-
-        assert result == :not_mach_o or
-                 match?({:ok, %{format: _, file_type: _, arches: _}}, result)
-      end
-    end
-
-    property "arbitrary binaries prefixed with a Mach-O or fat magic never raise" do
-      magics = [
-        <<0xCF, 0xFA, 0xED, 0xFE>>,
-        <<0xFE, 0xED, 0xFA, 0xCF>>,
-        <<0xCE, 0xFA, 0xED, 0xFE>>,
-        <<0xFE, 0xED, 0xFA, 0xCE>>,
-        <<0xCA, 0xFE, 0xBA, 0xBE>>,
-        <<0xCA, 0xFE, 0xBA, 0xBF>>
-      ]
-
-      check all(
-              magic <- StreamData.member_of(magics),
-              tail <- StreamData.binary(max_length: 128)
-            ) do
-        result = MachO.parse_header(magic <> tail)
-        assert result == :not_mach_o or match?({:ok, %{format: _}}, result)
-      end
+  defp thin_file do
+    gen all(
+          type <- member_of([:executable, :dylib, :bundle]),
+          arch <- member_of([:x86_64, :arm64, :i386]),
+          bits <- member_of([32, 64]),
+          endian <- member_of([:little, :big]),
+          rest <- binary(max_length: 40)
+        ) do
+      {%{file_type: type, arches: [arch]}, thin(type, arch, bits, endian) <> rest}
     end
   end
 
-  describe "inspect_file/1" do
-    setup do
-      dir =
-        Path.join(System.tmp_dir!(), "hob_mach_o_test_#{System.unique_integer([:positive])}")
-
-      File.mkdir_p!(dir)
-      on_exit(fn -> File.rm_rf!(dir) end)
-      %{dir: dir}
+  property "reads the type and architecture of every thin header" do
+    check all({info, bytes} <- thin_file()) do
+      assert MachO.parse(bytes) == {:ok, info}
+      assert MachO.signable?(info)
     end
+  end
 
-    test "reads thin and fat Mach-O files from disk and skips symlinks", %{dir: dir} do
-      dylib = Path.join(dir, "libdemo.dylib")
-      fat = Path.join(dir, "universal")
-      link = Path.join(dir, "link.dylib")
+  property "reads every slice of a universal file" do
+    check all(
+            slices <- list_of(thin_file(), min_length: 1, max_length: 4),
+            bits <- member_of([32, 64])
+          ) do
+      {infos, files} = Enum.unzip(slices)
 
-      File.write!(dylib, TestSupport.thin_header(64, :little, :arm64, :dylib))
-      File.write!(fat, TestSupport.fat_header([:x86_64, :arm64], :executable))
-      File.ln_s!(dylib, link)
-
-      assert {:ok, %{format: :mach_o, file_type: :dylib}} = MachO.inspect_file(dylib)
-
-      assert {:ok, %{format: :fat, file_type: :executable, arches: [:x86_64, :arm64]}} =
-               MachO.inspect_file(fat)
-
-      assert MachO.inspect_file(link) == :not_mach_o
+      assert MachO.parse(universal(files, bits)) ==
+               {:ok, %{file_type: hd(infos).file_type, arches: Enum.flat_map(infos, & &1.arches)}}
     end
+  end
 
-    test "rejects a fat header whose slice offset extends past the file", %{dir: dir} do
-      bad_fat = Path.join(dir, "bad_fat")
-      File.write!(bad_fat, TestSupport.fat_header([:arm64], nil, 32))
+  property "refuses slices that overlap, sit on the table or run past the end" do
+    check all(
+            files <- list_of(map(thin_file(), &elem(&1, 1)), min_length: 2, max_length: 4),
+            bits <- member_of([32, 64]),
+            place <- integer(0..(length(files) - 1)),
+            damage <- member_of([:onto_neighbour, :onto_table, :past_end, :huge, :too_small])
+          ) do
+      move = fn places ->
+        {offset, size} = Enum.at(places, place)
+        {neighbour, _size} = Enum.at(places, rem(place + 1, length(places)))
+        last = Integer.pow(2, bits) - 1
 
-      assert MachO.inspect_file(bad_fat) == :not_mach_o
+        List.replace_at(
+          places,
+          place,
+          case damage do
+            :onto_neighbour -> {neighbour, size}
+            :onto_table -> {8, size}
+            :past_end -> {offset, size + 1000}
+            :huge -> {last, last}
+            :too_small -> {offset, 27}
+          end
+        )
+      end
+
+      assert MachO.parse(universal(files, bits, move)) == :not_mach_o
     end
+  end
+
+  property "any bytes after any magic are read without raising, the same from a file", %{
+    tmp_dir: dir
+  } do
+    magic =
+      member_of([
+        <<0xFEEDFACF::little-32>>,
+        <<0xFEEDFACE::32>>,
+        <<0xCAFEBABE::32, 1::32>>,
+        <<0xCAFEBABE::32, 2::32>>,
+        <<0xCAFEBABF::32, 1::32>>,
+        <<>>
+      ])
+
+    path = Path.join(dir, "file")
+
+    check all(start <- magic, rest <- binary(max_length: 120)) do
+      bytes = start <> rest
+      File.write!(path, bytes)
+      result = MachO.parse(bytes)
+
+      assert result == :not_mach_o or match?({:ok, %{arches: [_ | _]}}, result)
+      assert MachO.inspect_file(path) == result
+    end
+  end
+
+  test "a header cut short is not a Mach-O file" do
+    for bits <- [32, 64], endian <- [:little, :big] do
+      bytes = thin(:dylib, :arm64, bits, endian)
+      assert MachO.parse(binary_part(bytes, 0, 27)) == :not_mach_o
+    end
+  end
+
+  test "tells a Java class file from a universal one by its version number" do
+    # What a class file's constant pool holds is up to its author, slices included.
+    slices = List.duplicate(thin(:dylib), 45)
+
+    assert <<0xCAFEBABE::32, 0::16, 45::16, _rest::binary>> = universal(slices)
+    assert MachO.parse(universal(slices)) == :not_mach_o
+    assert {:ok, %{file_type: :dylib}} = MachO.parse(universal(tl(slices)))
+  end
+
+  test "a universal static library holds archives, which aren't signed" do
+    assert MachO.parse(universal(["!<arch>\n" <> String.duplicate("x", 60)])) == :not_mach_o
+  end
+
+  test "object files and debug symbols are Mach-O but not signed" do
+    for type <- [:object, :dsym] do
+      assert {:ok, info} = MachO.parse(thin(type))
+      refute MachO.signable?(info)
+    end
+  end
+
+  test "a symlink is not the file it points to", %{tmp_dir: dir} do
+    write_tree!(dir, %{"real" => thin(:dylib), "link" => {:link, "real"}})
+    assert {:ok, _info} = MachO.inspect_file(Path.join(dir, "real"))
+    assert MachO.inspect_file(Path.join(dir, "link")) == :not_mach_o
   end
 end
