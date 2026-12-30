@@ -1,354 +1,584 @@
 defmodule HobDev.Release.LinuxTest do
-  use ExUnit.Case, async: true
+  # Not async: some tests change PATH.
+  use ExUnit.Case, async: false
   use ExUnitProperties
 
+  import HobDev.ReleaseGenerators
+
   alias HobDev.Release.Linux
-  alias HobDev.ReleaseGenerators
+  alias HobDev.Release.Linux.Files
 
-  describe "validation and naming" do
-    test "accepts a valid App struct" do
-      assert :ok = Linux.validate_app(ReleaseGenerators.sample_app())
-    end
+  @moduletag :tmp_dir
 
-    test "rejects path traversal and non-reverse-DNS identifiers" do
-      assert {:error, {:invalid_app, :identifier, _msg}} =
-               Linux.validate_app(ReleaseGenerators.sample_app(identifier: "../evil"))
+  if :os.type() != {:unix, :linux} do
+    @moduletag skip: "packages for Linux are made on Linux"
+  end
 
-      assert {:error, {:invalid_app, :identifier, _msg}} =
-               Linux.validate_app(ReleaseGenerators.sample_app(identifier: "singlelabel"))
-    end
+  @id "com.example.my-notes"
+  @tools ~w(dpkg-deb dpkg-shlibdeps readelf strip tar)
 
-    test "rejects invalid otp_app, version, and homepage" do
-      assert {:error, {:invalid_app, :otp_app, _msg}} =
-               Linux.validate_app(ReleaseGenerators.sample_app(otp_app: "My-App"))
+  # A release as far as packaging looks at one: real programs where they are read as such, and
+  # a start script that says what it was started with.
+  setup %{tmp_dir: tmp} do
+    release = Path.join(tmp, "release")
+    program = Path.join([:code.root_dir(), "erts-#{:erlang.system_info(:version)}", "bin/heart"])
 
-      assert {:error, {:invalid_app, :version, _msg}} =
-               Linux.validate_app(ReleaseGenerators.sample_app(version: "1.2.3 bad"))
+    for file <- ~w(beam.smp beam.debug.smp),
+        do: put(release, "erts-17.1/bin/#{file}", File.read!(program), 0o755)
 
-      assert {:error, {:invalid_app, :homepage, _msg}} =
-               Linux.validate_app(ReleaseGenerators.sample_app(homepage: "javascript:alert(1)"))
-    end
+    put(release, "lib/my_notes-1.2.0-rc.1/ebin/my_notes.app", "", 0o600)
+    put(release, "lib/my_notes-1.2.0-rc.1/priv/helper.so", File.read!(program), 0o755)
 
-    property "valid generated otp_app names produce valid Debian package names without underscores" do
-      check all(otp_app <- ReleaseGenerators.otp_app_name()) do
-        assert {:ok, pkg} = Linux.deb_package_name(otp_app)
-        refute String.contains?(pkg, "_")
-        assert pkg =~ ~r/^[a-z0-9][a-z0-9+.-]+$/
+    for file <- ~w(gpui_nif.so gpui_nif_vanilla.so gpui_nif_vanilla-inspect.so),
+        do: put(release, "lib/gpui_native-0.3.0/priv/native/#{file}", "", 0o755)
+
+    put(release, "releases/start_erl.data", "17.1 1.2.0-rc.1", 0o600)
+    put(release, "releases/COOKIE", "cookie", 0o600)
+    put(release, "releases/1.2.0-rc.1/env.sh", "# export RELEASE_DISTRIBUTION=name\n", 0o600)
+
+    put(
+      release,
+      "releases/1.2.0-rc.1/my_notes.rel",
+      ~s({release,{"my_notes","1.2.0-rc.1"},{erts,"17.1"},) <>
+        ~s([{my_notes,"1.2.0-rc.1",permanent},{gpui_native,"0.3.0"}]}.),
+      0o600
+    )
+
+    put(
+      release,
+      "bin/my_notes",
+      ~S"""
+      #!/bin/sh
+      printf '%s\n' "$*" "$0" "$RELEASE_TMP" "$ERL_CRASH_DUMP" "$RELEASE_DISTRIBUTION" "${RELEASE_VSN-unset}"
+      """,
+      0o755
+    )
+
+    for file <- ~w(tmp/my_notes.runtime.config erl_crash.dump bin/erl_crash.dump),
+        do: put(release, file, "secret", 0o600)
+
+    icons = Path.join(tmp, "icons")
+    for size <- [48, 256], do: put(icons, icon(size), "png", 0o600)
+
+    app = sample_app(release_dir: release, icons_dir: icons)
+    {:ok, app: app, output: Path.join(tmp, "dist")}
+  end
+
+  describe "package/3" do
+    test "makes a .deb of root's files that everyone can read", %{app: app, output: output} do
+      assert {:ok, result} = Linux.package(app, output)
+      assert Path.basename(result.deb) =~ ~r/\Amy-notes_1\.2\.0~rc\.1_(amd64|arm64)\.deb\z/
+
+      listing = result.deb |> run!("dpkg-deb", ["--contents"]) |> String.split("\n", trim: true)
+      files = Map.new(listing, &deb_entry/1)
+
+      for {path, {mode, owner}} <- files do
+        assert owner == "root/root"
+
+        assert mode in ["drwxr-xr-x", "-rwxr-xr-x", "-rw-r--r--", "lrwxrwxrwx"],
+               "#{path} is #{mode}"
       end
+
+      assert {"-rw-r--r--", _root} = files["./opt/my_notes/releases/COOKIE"]
+      assert {"-rwxr-xr-x", _root} = files["./opt/my_notes/launch"]
+      assert {"lrwxrwxrwx", _root} = files["./usr/bin/my_notes -> /opt/my_notes/launch"]
+      assert files["./usr/share/applications/#{@id}.desktop"]
+      assert files["./usr/share/metainfo/#{@id}.metainfo.xml"]
+      assert files["./usr/share/icons/hicolor/48x48/apps/#{@id}.png"]
+      assert files["./usr/share/icons/hicolor/256x256/apps/#{@id}.png"]
+
+      assert field(result.deb, "Package") == "my-notes"
+      assert field(result.deb, "Version") == "1.2.0~rc.1"
+      assert field(result.deb, "Depends") == result.depends
+      assert result.depends =~ ~r/\Alibc6 \(>= \d/
+      assert result.glibc =~ ~r/\A2\.\d+\z/
     end
 
-    property "deb_filename and tarball_stem never contain path separators" do
-      check all(
-              otp_app <- ReleaseGenerators.otp_app_name(),
-              version <- ReleaseGenerators.version(),
-              arch <- StreamData.member_of(["amd64", "arm64", "x86_64", "aarch64"])
-            ) do
-        app = ReleaseGenerators.sample_app(otp_app: otp_app, version: version)
-        assert {:ok, deb} = Linux.deb_filename(app, arch)
-        refute String.contains?(deb, "/")
-        assert String.ends_with?(deb, ".deb")
+    test "leaves out what only a developer needs, or what a run left behind",
+         %{app: app, output: output, tmp_dir: tmp} do
+      assert {:ok, result} = Linux.package(app, output)
+      run!(result.deb, "dpkg-deb", ["-x"], [Path.join(tmp, "deb")])
+      tree = Map.keys(tree(Path.join(tmp, "deb/opt/my_notes")))
 
-        stem = Linux.tarball_stem(app, arch)
-        refute String.contains?(stem, "/")
-        assert String.contains?(stem, "-linux-")
-      end
+      assert "erts-17.1/bin/beam.smp" in tree
+      assert "lib/gpui_native-0.3.0/priv/native/gpui_nif_vanilla.so" in tree
+
+      for left_out <- [
+            "erts-17.1/bin/beam.debug.smp",
+            "lib/gpui_native-0.3.0/priv/native/gpui_nif.so",
+            "lib/gpui_native-0.3.0/priv/native/gpui_nif_vanilla-inspect.so",
+            "tmp",
+            "erl_crash.dump",
+            "bin/erl_crash.dump"
+          ],
+          do: refute(left_out in tree, "#{left_out} is packaged")
     end
 
-    test "maps common architectures for tarballs" do
-      assert Linux.tar_arch("amd64") == "x64"
-      assert Linux.tar_arch("x86_64") == "x64"
-      assert Linux.tar_arch("aarch64") == "arm64"
-      assert Linux.tar_arch("riscv64") == "riscv64"
+    test "changes nothing in the release, and leaves only the packages in the output folder",
+         %{app: app, output: output} do
+      before = tree(app.release_dir)
+      assert {:ok, result} = Linux.package(app, output)
+
+      assert tree(app.release_dir) == before
+
+      assert Enum.sort(File.ls!(output)) ==
+               Enum.sort(Enum.map([result.deb, result.tarball], &Path.basename/1))
+    end
+
+    test "works from and into folders with awkward names", %{app: app, tmp_dir: tmp} do
+      odd = Path.join(tmp, ~S|a "b" $c [d] {e,f} * é|)
+      File.mkdir_p!(odd)
+      File.rename!(app.release_dir, Path.join(odd, "release"))
+      File.rename!(app.icons_dir, Path.join(odd, "icons"))
+      app = %{app | release_dir: Path.join(odd, "release"), icons_dir: Path.join(odd, "icons")}
+
+      assert {:ok, result} = Linux.package(app, Path.join(odd, "dist"))
+      assert run!(result.deb, "dpkg-deb", ["--contents"]) =~ "48x48/apps/#{@id}.png"
+    end
+
+    test "warns of a maintainer without an address", %{app: app, output: output} do
+      assert {:ok, %{warnings: [warning | _tools]}} =
+               Linux.package(%{app | publisher: "Example Co"}, output)
+
+      assert warning =~ ~s("Example Co", has no address)
+
+      assert {:ok, result} = Linux.package(app, output, maintainer: "Me <me@example.com>")
+      assert field(result.deb, "Maintainer") == "Me <me@example.com>"
+      refute Enum.any?(result.warnings, &(&1 =~ "address"))
+    end
+
+    test "refuses a file that needs a newer glibc than allowed", %{app: app, output: output} do
+      assert {:error, message} = Linux.package(app, output, max_glibc: "2.2")
+      assert message =~ "newer glibc than 2.2"
+      assert message =~ ~r"erts-17.1/bin/beam.smp needs 2\.\d+"
+      assert message =~ "lib/my_notes-1.2.0-rc.1/priv/helper.so"
+      assert File.ls!(output) == []
+
+      assert {:ok, _result} = Linux.package(app, output, max_glibc: "2.999")
     end
   end
 
-  describe "escaping and quoting" do
-    test "escapes desktop entry strings including leading spaces and control chars" do
-      assert Linux.escape_desktop_string(" leading\\line\nnext\tend\r") ==
-               "\\sleading\\\\line\\nnext\\tend\\r"
+  describe "package/3 refuses" do
+    test "a folder without a release", %{app: app, output: output} do
+      assert {:error, message} = Linux.package(%{app | release_dir: "/nowhere"}, output)
+      assert message =~ "No release of my_notes in /nowhere"
     end
 
-    test "quotes Exec args with spaces, reserved chars, and percent signs" do
-      assert Linux.quote_exec_arg("my_notes") == "my_notes"
-      assert Linux.quote_exec_arg("/opt/100%/bin/app") == "/opt/100%%/bin/app"
-
-      assert Linux.quote_exec_arg("/home/a b/$c\"d`e\\f/app") ==
-               ~S("/home/a b/\\$c\\"d\\`e\\\\f/app")
+    test "a release of another version", %{app: app, output: output} do
+      assert {:error, message} = Linux.package(%{app | version: "1.2.0"}, output)
+      assert message =~ "holds version 1.2.0-rc.1, not 1.2.0"
     end
 
-    property "escape_desktop_string never leaves raw newlines, carriage returns or tabs" do
-      check all(input <- ReleaseGenerators.desktop_text()) do
-        escaped = Linux.escape_desktop_string(input)
-        refute String.contains?(escaped, "\n")
-        refute String.contains?(escaped, "\r")
-        refute String.contains?(escaped, "\t")
-        refute String.starts_with?(escaped, " ")
+    test "a release with files of an earlier one", %{app: app, output: output} do
+      put(app.release_dir, "lib/my_notes-1.1.0/ebin/my_notes.app", "", 0o644)
+      put(app.release_dir, "releases/1.1.0/env.sh", "", 0o644)
+      put(app.release_dir, "erts-16.0/bin/beam.smp", "", 0o755)
+
+      assert {:error, message} = Linux.package(app, output)
+      assert message =~ "erts-16.0, lib/my_notes-1.1.0, releases/1.1.0"
+    end
+
+    test "a release without Erlang", %{app: app, output: output} do
+      File.rm_rf!(Path.join(app.release_dir, "erts-17.1"))
+      assert {:error, message} = Linux.package(app, output)
+      assert message =~ "include_erts"
+    end
+
+    test "a release for another system", %{app: app, output: output} do
+      put(app.release_dir, "erts-17.1/bin/beam.smp", <<0xCFFAEDFE::32, 0::256>>, 0o755)
+      assert {:error, message} = Linux.package(app, output)
+      assert message =~ "beam.smp isn't a Linux program"
+    end
+
+    test "a release that turns distribution on", %{app: app, output: output} do
+      env = Path.join(app.release_dir, "releases/1.2.0-rc.1/env.sh")
+
+      for line <- ["export RELEASE_DISTRIBUTION=name", ~S(  RELEASE_DISTRIBUTION="sname")] do
+        File.write!(env, "export RELEASE_DISTRIBUTION=none\n#{line}\n")
+        assert {:error, message} = Linux.package(app, output)
+        assert message =~ "turns Erlang distribution on"
       end
+
+      File.write!(env, ~s(export RELEASE_DISTRIBUTION="none"\n))
+      assert {:ok, _result} = Linux.package(app, output)
     end
 
-    property "quote_exec_arg escapes every lone percent and wraps reserved chars" do
-      check all(input <- ReleaseGenerators.desktop_text()) do
-        quoted = Linux.quote_exec_arg(input)
-        refute quoted =~ ~r/(?<!%)(?:%%)*%(?!%)/
+    test "a development build", %{app: app, output: output} do
+      native = Path.join(app.release_dir, "lib/gpui_native-0.3.0/priv/native")
+      File.rm!(Path.join(native, "gpui_nif_vanilla.so"))
 
-        if String.contains?(input, " ") or input == "" do
-          assert String.starts_with?(quoted, "\"") and String.ends_with?(quoted, "\"")
-        end
-      end
+      assert {:error, message} = Linux.package(app, output)
+      assert message =~ "MIX_ENV=prod"
     end
 
-    property "escape_xml leaves no unescaped angle brackets, quotes, or bare ampersands" do
-      check all(input <- ReleaseGenerators.desktop_text()) do
-        escaped = Linux.escape_xml(input)
-        refute String.contains?(escaped, "<")
-        refute String.contains?(escaped, ">")
-        refute String.contains?(escaped, "\"")
-        refute String.contains?(escaped, "'")
-        refute escaped =~ ~r/&(?!amp;|lt;|gt;|quot;|apos;)/
-      end
+    test "an app without icons", %{app: app, output: output} do
+      assert {:error, message} = Linux.package(%{app | identifier: "com.example.other"}, output)
+      assert message =~ "mix gpui.icon --platforms"
+    end
+  end
+
+  describe "tools" do
+    test "missing ones are named together, with how to get them", %{app: app} = context do
+      with_path(context, @tools -- ["dpkg-shlibdeps", "strip"], fn ->
+        assert {:error, message} = Linux.package(app, context.output)
+        assert message =~ "Not found: dpkg-shlibdeps, strip."
+        assert message =~ "sudo apt install dpkg-dev binutils"
+      end)
     end
 
-    property "shell_quote wraps in single quotes and round-trips through POSIX sh" do
-      check all(
-              input <-
-                StreamData.string(
-                  [?a..?z, ?0..?9, ?\s, ?', ?", ?$, ?`, ?|, ?&, ?\\, ?%, ?/],
-                  max_length: 25
-                )
-            ) do
-        quoted = Linux.shell_quote(input)
-        assert String.starts_with?(quoted, "'") and String.ends_with?(quoted, "'")
-        {out, 0} = System.cmd("sh", ["-c", "printf '%s' #{quoted}"])
-        assert out == input
+    # tar runs last, when the .deb is already made. dpkg-deb uses it too, to read.
+    for {tool, args} <- [
+          {"readelf", ""},
+          {"dpkg-shlibdeps", ""},
+          {"dpkg-deb", "--build"},
+          {"tar", "-czf"}
+        ] do
+      test "when #{tool} fails, its message is passed on and nothing is left", context do
+        broken = Path.join(context.tmp_dir, "broken")
+
+        script = """
+        #!/bin/sh
+        case "$*" in *#{unquote(args)}*) echo 'disk full' >&2; exit 3 ;; esac
+        exec #{System.find_executable(unquote(tool))} "$@"
+        """
+
+        put(broken, unquote(tool), script, 0o755)
+
+        with_env("PATH", broken <> ":" <> System.get_env("PATH"), fn ->
+          assert {:error, message} = Linux.package(context.app, context.output)
+          assert message =~ "#{unquote(tool)} failed (exit 3):\ndisk full"
+          assert File.ls!(context.output) == []
+        end)
       end
     end
   end
 
-  describe "generated files" do
-    test "desktop_entry sets StartupWMClass to app.identifier and ends lists with semicolons" do
-      app = ReleaseGenerators.sample_app()
-      entry = Linux.desktop_entry(app, generic_name: "Notes", keywords: ["notes", "sqlite"])
-
-      assert entry =~ "Type=Application\n"
-      assert entry =~ "Name=My Notes\n"
-      assert entry =~ "GenericName=Notes\n"
-      assert entry =~ "Comment=Quick local notes.\n"
-      assert entry =~ "Exec=my_notes\n"
-      assert entry =~ "Icon=com.example.my-notes\n"
-      assert entry =~ "Categories=Office;Utility;\n"
-      assert entry =~ "Keywords=notes;sqlite;\n"
-      assert entry =~ "StartupWMClass=com.example.my-notes\n"
-    end
-
-    test "desktop_entry defaults empty categories to Utility;" do
-      app = ReleaseGenerators.sample_app(categories: [], description: "")
-      entry = Linux.desktop_entry(app)
-
-      assert entry =~ "Categories=Utility;\n"
-      refute entry =~ "Comment="
-    end
-
-    test "metainfo_xml escapes content and links to the desktop entry id" do
-      app =
-        ReleaseGenerators.sample_app(
-          name: "Tom & Jerry's <Notes>",
-          description: "First & best.\n\nSecond paragraph.",
-          homepage: "https://example.com/?a=1&b=2"
-        )
-
-      xml = Linux.metainfo_xml(app, date: "2026-12-30")
-
-      assert xml =~ "<id>com.example.my-notes</id>"
-      assert xml =~ "<name>Tom &amp; Jerry&apos;s &lt;Notes&gt;</name>"
-      assert xml =~ "<summary>First &amp; best.</summary>"
-      assert xml =~ "<p>Second paragraph.</p>"
-      assert xml =~ ~s(<url type="homepage">https://example.com/?a=1&amp;b=2</url>)
-      assert xml =~ ~s(<launchable type="desktop-id">com.example.my-notes.desktop</launchable>)
-      assert xml =~ ~s(<release version="1.2.3" date="2026-12-30"/>)
-    end
-
-    test "control_file folds multi-line descriptions and replaces _ with - in Package" do
-      app = ReleaseGenerators.sample_app(description: "Line one\n\nLine two")
-
-      assert {:ok, control} =
-               Linux.control_file(app,
-                 arch: "amd64",
-                 installed_size_kb: 4096,
-                 depends: "libc6 (>= 2.34)"
-               )
-
-      assert control =~ "Package: my-notes\n"
-      assert control =~ "Version: 1.2.3\n"
-      assert control =~ "Architecture: amd64\n"
-      assert control =~ "Installed-Size: 4096\n"
-      assert control =~ "Depends: libc6 (>= 2.34)\n"
-      assert control =~ "Recommends: mesa-vulkan-drivers\n"
-      assert control =~ "Description: Line one\n Line two\n"
-    end
-
-    test "launcher_script sets private RELEASE_TMP and uses exec" do
-      app = ReleaseGenerators.sample_app()
-      system_launcher = Linux.launcher_script(app, :system)
-      rel_launcher = Linux.launcher_script(app, :relative)
-
-      assert system_launcher =~ ~s[RELEASE_TMP="${XDG_RUNTIME_DIR:-/tmp}/my_notes-$(id -u)"]
-      assert system_launcher =~ "mkdir -p -m 700"
-      assert system_launcher =~ ~s[exec "/opt/my_notes/bin/my_notes" start "$@"]
-
-      assert rel_launcher =~ ~s[here="$(dirname "$(readlink -f "$0")")"]
-      assert rel_launcher =~ ~s[exec "$here/../lib/my_notes/bin/my_notes" start "$@"]
-    end
-
-    test "install_script avoids sed and uninstall_script removes only app files" do
-      app = ReleaseGenerators.sample_app()
-      icons = ["share/icons/hicolor/64x64/apps/com.example.my-notes.png"]
-
-      install = Linux.install_script(app, icons)
-      uninstall = Linux.uninstall_script(app, icons)
-
-      refute install =~ "sed -i"
-      assert install =~ "uninstall.sh"
-      assert install =~ ~s(rm -rf "$prefix/lib/my_notes")
-      assert uninstall =~ ~s(rm -f "$prefix/bin/my_notes")
-      assert uninstall =~ ~s(rm -f "$prefix/share/applications/com.example.my-notes.desktop")
-      assert uninstall =~ ~s(rm -f "$prefix/share/metainfo/com.example.my-notes.metainfo.xml")
-
-      assert uninstall =~
-               ~s(rm -f "$prefix/share/icons/hicolor/64x64/apps/com.example.my-notes.png")
-
-      refute uninstall =~ ~s(rm -rf "$prefix/share)
-    end
-  end
-
-  describe "release cleaning predicates" do
-    test "identifies debug emulators and redundant or inspect NIF files" do
-      assert Linux.debug_emulator?("erts-15.2/bin/beam.debug.smp")
-      assert Linux.debug_emulator?("erts-15.2/bin/beam.asan.smp")
-      refute Linux.debug_emulator?("erts-15.2/bin/beam.smp")
-      refute Linux.debug_emulator?("lib/my_app-1.0/priv/beam.debug.smp")
-
-      entries = ["gpui_nif.so", "gpui_nif_gpui_component_host.so", "gpui_nif_inspect.so"]
-
-      assert Linux.native_drop_reason(
-               "lib/gpui_native-0.1.0/priv/native/gpui_nif_inspect.so",
-               entries
-             ) == :inspect
-
-      assert Linux.native_drop_reason("lib/gpui_native-0.1.0/priv/native/gpui_nif.so", entries) ==
-               :duplicate_nif
-
-      assert Linux.native_drop_reason(
-               "lib/gpui_native-0.1.0/priv/native/gpui_nif_gpui_component_host.so",
-               entries
-             ) == nil
-
-      assert Linux.native_drop_reason(
-               "lib/gpui_native-0.1.0/priv/native/gpui_nif.so",
-               ["gpui_nif.so"]
-             ) == nil
-    end
-  end
-
-  describe "shlibdeps and glibc parsing" do
-    test "parses shlibs:Depends from dpkg-shlibdeps output" do
-      assert {:ok, "libc6 (>= 2.34), libstdc++6 (>= 11)"} =
-               Linux.parse_shlibdeps(
-                 "dpkg-shlibdeps: warning: blah\nshlibs:Depends=libc6 (>= 2.34), libstdc++6 (>= 11)\n"
-               )
-
-      assert {:error, :no_shlibdeps} = Linux.parse_shlibdeps("shlibs:Depends=\n")
-      assert {:error, :no_shlibdeps} = Linux.parse_shlibdeps("nothing here")
-    end
-
-    test "parses only Version needs section and sorts glibc versions numerically" do
+  describe "glibc_needed/1" do
+    test "is the newest version among those needed" do
       output = """
-      Version definition section '.gnu.version_d' contains 1 entry:
-        Name: GLIBC_9.99
+      Version symbols section '.gnu.version' contains 3 entries:
+        000:   0 (*local*)       2 (GLIBC_2.99)   3 (GLIBC_2.34)
 
       Version needs section '.gnu.version_r' contains 1 entry:
-       Addr: 0x00000b00  Offset: 0x000b00  Link: 7 (.dynstr)
-        0x0010:   Name: GLIBC_2.3  Flags: none  Version: 6
-        0x0020:   Name: GLIBC_2.35  Flags: none  Version: 5
-        0x0030:   Name: GLIBC_2.4  Flags: none  Version: 4
+       Addr: 0x0000000000000b00  Offset: 0x00000b00  Link: 7 (.dynstr)
+        000000: Version: 1  File: libc.so.6  Cnt: 4
+        0x0010:   Name: GLIBC_2.9  Flags: none  Version: 6
+        0x0020:   Name: GLIBC_2.34  Flags: none  Version: 5
+        0x0030:   Name: GLIBC_PRIVATE  Flags: none  Version: 4
         0x0040:   Name: GLIBC_2.2.5  Flags: none  Version: 2
+        0x0050:   Name: GCC_3.0  Flags: none  Version: 2
       """
 
-      versions = Linux.parse_glibc_versions(output)
-      assert versions == ["2.2.5", "2.3", "2.4", "2.35"]
-      assert Linux.max_glibc_version(versions) == "2.35"
+      assert Linux.glibc_needed(output) == "2.34"
+      assert Linux.glibc_needed(output <> "  Name: GLIBC_ABI_DT_RELR  Flags: none") == "2.36"
+      assert Linux.glibc_needed("No version information found in this file.") == nil
     end
 
-    property "compare_glibc_versions is antisymmetric and max_glibc_version dominates all entries" do
-      check all(
-              versions <-
-                StreamData.list_of(ReleaseGenerators.glibc_version(),
-                  min_length: 1,
-                  max_length: 10
-                )
-            ) do
-        highest = Linux.max_glibc_version(versions)
+    property "no version needed is newer" do
+      versions = StreamData.list_of(StreamData.integer(0..60), min_length: 1, max_length: 8)
 
-        assert Enum.all?(versions, fn version ->
-                 Linux.compare_glibc_versions(highest, version) in [:eq, :gt]
-               end)
-
-        first = hd(versions)
-        assert Linux.compare_glibc_versions(first, first) == :eq
+      check all(minors <- versions) do
+        output = Enum.map_join(minors, "\n", &"  0x0010:   Name: GLIBC_2.#{&1}  Flags: none")
+        assert Linux.glibc_needed(output) == "2.#{Enum.max(minors)}"
       end
-    end
-
-    test "check_glibc_limit returns offending files sorted highest first" do
-      files = [
-        {"erts-15/bin/beam.smp", "2.35"},
-        {"lib/app/priv/helper.so", "2.39"},
-        {"lib/app/priv/old.so", "2.17"}
-      ]
-
-      assert :ok = Linux.check_glibc_limit(files, "2.39")
-      assert :ok = Linux.check_glibc_limit(files, nil)
-
-      assert {:error, {:glibc_too_new, "2.39", "2.35", [{"lib/app/priv/helper.so", "2.39"}]}} =
-               Linux.check_glibc_limit(files, "2.35")
     end
   end
 
-  describe "commands and missing tools" do
-    test "builds expected command lines for external tools" do
-      assert Linux.dpkg_deb_command("/s/deb", "/o/a.deb") ==
-               {"dpkg-deb", ["--root-owner-group", "--build", "/s/deb", "/o/a.deb"]}
+  property "dpkg sorts packages as semantic versioning does" do
+    check all(left <- version(), right <- version(), max_runs: 60) do
+      relation = %{lt: "lt", eq: "eq", gt: "gt"}[Version.compare(left, right)]
+      versions = [Files.debian_version(left), relation, Files.debian_version(right)]
+      assert {"", 0} = System.cmd("dpkg", ["--compare-versions" | versions])
+    end
+  end
 
-      assert Linux.dpkg_shlibdeps_command(["/l1", "/l2"], ["/e1"]) ==
-               {"dpkg-shlibdeps", ["-O", "--ignore-missing-info", "-l/l1", "-l/l2", "/e1"]}
+  property "sh reads a quoted text back" do
+    check all(text <- line(), max_runs: 50) do
+      assert {^text, 0} = System.cmd("sh", ["-c", "printf %s " <> Files.shell_quote(text)])
+    end
+  end
 
-      assert Linux.readelf_command("/e1") == {"readelf", ["--version-info", "/e1"]}
-      assert Linux.strip_command("/e1") == {"strip", ["--strip-unneeded", "/e1"]}
+  describe "launch" do
+    test "writes in the user's folders, whatever another app's release has set", context do
+      home = Path.join(context.tmp_dir, "home")
+      runtime = Path.join(context.tmp_dir, "runtime")
+      File.mkdir_p!(runtime)
+      {:ok, result} = Linux.package(context.app, context.output)
+      launch = Path.join([unpack(result.tarball, context.tmp_dir), "lib/my_notes/launch"])
+      start = Path.join(Path.dirname(launch), "bin/my_notes")
+      dump = home <> "/.cache/my_notes/erl_crash.dump"
+      theirs = [RELEASE_VSN: "9", RELEASE_TMP: "/theirs", RELEASE_DISTRIBUTION: "name"]
 
-      assert Linux.desktop_validate_command("/a.desktop") ==
-               {"desktop-file-validate", ["/a.desktop"]}
+      in_runtime = [HOME: home, XDG_CACHE_HOME: nil, XDG_RUNTIME_DIR: runtime] ++ theirs
+      {uid, 0} = System.cmd("id", ["-u"])
+      tmp = runtime <> "/my_notes-" <> String.trim(uid)
+      assert started(launch, in_runtime) == ["start", start, tmp, dump, "none", "unset"]
+      assert Bitwise.band(File.stat!(tmp).mode, 0o777) == 0o700
 
-      assert Linux.metainfo_validate_command("/a.xml") ==
-               {"appstreamcli", ["validate", "--no-net", "/a.xml"]}
+      without = Keyword.replace!(in_runtime, :XDG_RUNTIME_DIR, nil)
+      tmp = home <> "/.cache/my_notes/tmp"
+      assert started(launch, without) == ["start", start, tmp, dump, "none", "unset"]
+      assert Bitwise.band(File.stat!(tmp).mode, 0o777) == 0o700
+    end
+  end
 
-      assert Linux.lintian_command("/a.deb") == {"lintian", ["--no-tag-display-limit", "/a.deb"]}
-
-      assert Linux.tar_command("/p", "stem", "/o/stem.tar.gz") ==
-               {"tar", ["--owner=0", "--group=0", "-C", "/p", "-czf", "/o/stem.tar.gz", "stem"]}
+  describe "install.sh and uninstall.sh" do
+    setup %{app: app, output: output, tmp_dir: tmp} do
+      {:ok, result} = Linux.package(app, output)
+      {:ok, unpacked: unpack(result.tarball, tmp), home: Path.join(tmp, "home")}
     end
 
-    test "package/2 reports missing required tools with apt install instructions" do
-      app = ReleaseGenerators.sample_app()
+    property "in any folder: the entry starts the app, and removing it leaves what was there",
+             context do
+      present =
+        StreamData.list_of(
+          StreamData.member_of([
+            "bin/mine",
+            "lib/theirs/file",
+            "share/applications/other.desktop",
+            "share/icons/hicolor/48x48/apps/other.png",
+            "share/metainfo/other.xml"
+          ])
+        )
 
-      assert {:error, {:missing_tool, "dpkg-deb", msg}} =
-               Linux.package(app, formats: [:deb], find_tool: fn _ -> nil end)
+      check all(name <- folder_name(), present <- present, max_runs: 25) do
+        parent = Path.join(context.tmp_dir, "prefixes")
+        prefix = Path.join(parent, name)
+        File.rm_rf!(parent)
+        File.mkdir_p!(parent)
 
-      assert msg =~ "dpkg-deb"
-      assert msg =~ "sudo apt install dpkg"
+        for path <- present, do: put(prefix, path, "theirs", 0o644)
 
-      assert {:error, {:missing_tool, "tar", tar_msg}} =
-               Linux.package(app, formats: [:tarball], find_tool: fn _ -> nil end)
+        before = tree(parent)
+        assert {_said, 0} = install(context, [prefix])
 
-      assert tar_msg =~ "tar"
-      assert tar_msg =~ "sudo apt install tar"
+        program = entry_program(Path.join(prefix, "share/applications/#{@id}.desktop"))
+        assert program == Path.join(prefix, "bin/my_notes")
+        assert ["start", start | _rest] = started(program, HOME: context.home)
+        assert start == Path.join(prefix, "lib/my_notes/bin/my_notes")
+
+        installed = tree(parent)
+        assert {_said, 0} = install(context, [prefix])
+        assert tree(parent) == installed
+
+        assert {"My Notes is removed.\n", 0} = uninstall(prefix)
+        assert tree(parent) == before
+      end
+    end
+
+    test "goes to ~/.local without a folder, and to a relative one", context do
+      assert {_said, 0} = install(context, [])
+      assert File.regular?(Path.join(context.home, ".local/lib/my_notes/launch"))
+
+      assert {_said, 0} = install(context, ["below/here"])
+      program = Path.join(context.tmp_dir, "below/here/bin/my_notes")
+
+      assert entry_program(
+               Path.join(context.tmp_dir, "below/here/share/applications/#{@id}.desktop")
+             ) == program
+    end
+
+    test "refuses a folder that the app wouldn't start from, or none", context do
+      before = tree(context.tmp_dir)
+
+      for folder <- ["a%b", "a=b", "a\\b", "a\nb", "a\n", "a\tb", "", "-x", "--help"] do
+        assert {_said, 1} = install(context, [folder]), "accepted #{inspect(folder)}"
+      end
+
+      assert tree(context.tmp_dir) == before
+    end
+
+    test "leaves alone a folder or program of the same name that isn't the app", context do
+      for path <- ["lib/my_notes/file", "bin/my_notes"] do
+        prefix = Path.join(context.tmp_dir, "theirs")
+        File.rm_rf!(prefix)
+        put(prefix, path, "theirs", 0o644)
+        before = tree(prefix)
+
+        assert {said, 1} = install(context, [prefix])
+        assert said =~ "exists and isn't this app"
+        assert tree(prefix) == before
+      end
+    end
+
+    test "an update removes what the new version no longer has", context do
+      prefix = Path.join(context.tmp_dir, "prefix")
+      assert {_said, 0} = install(context, [prefix])
+      put(prefix, "lib/my_notes/old", "", 0o644)
+
+      File.rm_rf!(Path.join(context.app.icons_dir, "hicolor/48x48"))
+      {:ok, result} = Linux.package(context.app, context.output)
+      newer = Path.join(context.tmp_dir, "newer")
+      assert {_said, 0} = install(%{context | unpacked: unpack(result.tarball, newer)}, [prefix])
+
+      refute File.exists?(Path.join(prefix, "lib/my_notes/old"))
+      refute File.exists?(Path.join(prefix, "share/icons/hicolor/48x48"))
+      assert File.exists?(Path.join([prefix, "share", "icons", icon(256)]))
+
+      assert {_said, 0} = uninstall(prefix)
+      refute File.exists?(prefix)
+    end
+
+    test "an update that can't be copied keeps the installed version", context do
+      prefix = Path.join(context.tmp_dir, "prefix")
+      assert {_said, 0} = install(context, [prefix])
+      before = tree(prefix)
+      File.rm_rf!(Path.join(context.unpacked, "lib"))
+
+      assert {_said, 1} = install(context, [prefix])
+      assert tree(prefix) == before
+    end
+
+    test "uninstall.sh does nothing where the app wasn't installed, or once moved", context do
+      before = tree(context.unpacked)
+      assert {said, 1} = uninstall(context.unpacked)
+      assert said =~ "isn't installed in"
+      assert tree(context.unpacked) == before
+
+      prefix = Path.join(context.tmp_dir, "prefix")
+      assert {_said, 0} = install(context, [prefix])
+      moved = Path.join(context.tmp_dir, "moved")
+      File.rename!(prefix, moved)
+      before = tree(moved)
+      assert {said, 1} = uninstall(moved)
+      assert said =~ "has been moved"
+      assert tree(moved) == before
+    end
+
+    test "works when lib and bin are links to other places", context do
+      prefix = Path.join(context.tmp_dir, "prefix")
+      elsewhere = Path.join(context.tmp_dir, "elsewhere")
+      File.mkdir_p!(prefix)
+
+      for folder <- ["lib", "programs", "bin"], do: File.mkdir_p!(Path.join(elsewhere, folder))
+      File.ln_s!(Path.join(elsewhere, "lib"), Path.join(prefix, "lib"))
+      File.ln_s!(Path.join(elsewhere, "programs"), Path.join(prefix, "bin"))
+      put(elsewhere, "bin/my_notes", "theirs", 0o755)
+      before = tree(context.tmp_dir)
+
+      assert {_said, 0} = install(context, [prefix])
+      assert ["start" | _rest] = started(Path.join(prefix, "bin/my_notes"), HOME: context.home)
+      File.rm_rf!(context.home)
+
+      assert {_said, 0} = uninstall(prefix)
+      assert tree(context.tmp_dir) == before
+    end
+
+    test "refreshes an icon cache that is there, and never makes one", context do
+      prefix = Path.join(context.tmp_dir, "prefix")
+      icons = Path.join(prefix, "share/icons/hicolor")
+      cache = Path.join(icons, "icon-theme.cache")
+      assert {_said, 0} = install(context, [prefix])
+      refute File.exists?(cache)
+      assert {_said, 0} = uninstall(prefix)
+
+      # A stand-in, as GTK isn't on every machine: it notes how it was called.
+      File.mkdir_p!(icons)
+      File.write!(cache, "old")
+      bin = Path.join(context.tmp_dir, "gtk")
+      put(bin, "gtk-update-icon-cache", "#!/bin/sh\necho \"$*\" > '#{cache}'\n", 0o755)
+
+      with_env("PATH", bin <> ":" <> System.get_env("PATH"), fn ->
+        assert {_said, 0} = install(context, [prefix])
+        assert File.read!(cache) == "-q -f -t #{icons}\n"
+        File.write!(cache, "old")
+        assert {_said, 0} = uninstall(prefix)
+        assert File.read!(cache) == "-q -f -t #{icons}\n"
+      end)
+    end
+  end
+
+  defp icon(size), do: "hicolor/#{size}x#{size}/apps/#{@id}.png"
+
+  defp put(root, path, content, mode) do
+    path = Path.join(root, path)
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, content)
+    File.chmod!(path, mode)
+  end
+
+  # Every path below `root` with its kind, mode and content.
+  defp tree(root) do
+    for path <- Path.wildcard(escape_wildcard(root) <> "/**", match_dot: true), into: %{} do
+      stat = File.lstat!(path)
+
+      content =
+        case stat.type do
+          :regular -> File.read!(path)
+          :symlink -> File.read_link!(path)
+          :directory -> nil
+        end
+
+      {Path.relative_to(path, root), {stat.type, stat.mode, content}}
+    end
+  end
+
+  defp escape_wildcard(path), do: String.replace(path, ~r/[\[\]{}*?,\\]/, "\\\\\\0")
+
+  defp run!(package, tool, args, more \\ []) do
+    {output, 0} = System.cmd(tool, args ++ [package | more])
+    output
+  end
+
+  defp field(deb, name), do: deb |> run!("dpkg-deb", ["-f"], [name]) |> String.trim()
+
+  # drwxr-xr-x root/root         0 2026-12-30 11:08 ./opt/
+  defp deb_entry(line) do
+    [mode, owner, _size, _date, _time, path] = String.split(line, ~r/\s+/, parts: 6)
+    {String.trim_trailing(path, "/"), {mode, owner}}
+  end
+
+  defp unpack(tarball, folder) do
+    File.mkdir_p!(folder)
+    {_output, 0} = System.cmd("tar", ["-xzf", tarball, "-C", folder])
+    Path.join(folder, Path.basename(tarball, ".tar.gz"))
+  end
+
+  defp install(context, args) do
+    System.cmd(Path.join(context.unpacked, "install.sh"), args,
+      cd: context.tmp_dir,
+      env: [{"HOME", context.home}, {"CDPATH", "/usr"}],
+      stderr_to_stdout: true
+    )
+  end
+
+  defp uninstall(prefix),
+    do: System.cmd(Path.join(prefix, "lib/my_notes/uninstall.sh"), [], stderr_to_stdout: true)
+
+  defp started(program, env) do
+    env = for {name, value} <- env, do: {Atom.to_string(name), value}
+    {output, 0} = System.cmd(program, [], env: env)
+    String.split(output, "\n", trim: true)
+  end
+
+  # Reads Exec= back as the Desktop Entry Specification says to: first the escapes of a string
+  # value, then those of a quoted argument.
+  defp entry_program(entry) do
+    [_line, value] = Regex.run(~r/^Exec=(.*)$/m, File.read!(entry))
+    refute value =~ "%"
+    # Every backslash is doubled. GLib forgives a single one, the specification doesn't.
+    refute String.replace(value, "\\\\", "") =~ "\\"
+    argument = String.replace(value, "\\\\", "\\")
+    assert [_all, quoted] = Regex.run(~r/\A"((?:[^"`$\\]|\\["`$\\])*)"\z/u, argument)
+    Regex.replace(~r/\\(["`$\\])/, quoted, "\\1")
+  end
+
+  # PATH with only `tools` on it.
+  defp with_path(context, tools, fun) do
+    folder = Path.join(context.tmp_dir, "path")
+    File.mkdir_p!(folder)
+    for tool <- tools, do: File.ln_s!(System.find_executable(tool), Path.join(folder, tool))
+    with_env("PATH", folder, fun)
+  end
+
+  defp with_env(name, value, fun) do
+    before = System.fetch_env!(name)
+    System.put_env(name, value)
+
+    try do
+      fun.()
+    after
+      System.put_env(name, before)
     end
   end
 end

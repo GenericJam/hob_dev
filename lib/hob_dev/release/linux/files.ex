@@ -1,0 +1,406 @@
+defmodule HobDev.Release.Linux.Files do
+  @moduledoc """
+  The text files in a Linux package: desktop entry, AppStream metainfo, Debian control file, and
+  the scripts that start, install and remove the app.
+
+  `check/1` comes first: the other functions rely on what it refuses, and quote or escape the
+  rest for the file they write.
+  """
+
+  alias HobDev.Release.App
+
+  # `\z`, because `$` also matches before a final newline, which would end up in a path.
+  @otp_app ~r/\A[a-z][a-z0-9_]+\z/
+  @identifier ~r/\A[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9_-]+)+\z/
+  @category ~r/\A[A-Za-z0-9-]+\z/
+
+  # File names end at 255 bytes, and `.metainfo.xml` is added to the identifier.
+  @longest_identifier 240
+
+  @launch ~S"""
+  here=$(dirname "$(readlink -f "$0")")
+
+  # The installed release can be read-only, and a release writes its evaluated configuration to
+  # RELEASE_TMP at each start. Never /tmp: another user could make the folder there first and
+  # change the configuration this app then runs.
+  cache=${XDG_CACHE_HOME:-$HOME/.cache}/$app
+  if [ -w "${XDG_RUNTIME_DIR:-}" ]; then
+    # With the user's number, so that a start with sudo doesn't leave a folder of root's in the
+    # way of the next one.
+    RELEASE_TMP=$XDG_RUNTIME_DIR/$app-$(id -u)
+  else
+    RELEASE_TMP=$cache/tmp
+  fi
+  mkdir -p "$cache"
+  mkdir -p -m 700 "$RELEASE_TMP"
+  # Otherwise a crash dump lands in whatever folder the desktop started the app in.
+  ERL_CRASH_DUMP=$cache/erl_crash.dump
+
+  # A desktop app has no use for Erlang distribution: no epmd, no node name, no cookie that
+  # would let another program control it.
+  RELEASE_DISTRIBUTION=none
+  export RELEASE_TMP ERL_CRASH_DUMP RELEASE_DISTRIBUTION
+
+  # Set when another packaged Elixir app starts this one; the release would look for that app's
+  # version and configuration in its own folder.
+  unset RELEASE_NAME RELEASE_VSN RELEASE_PROG RELEASE_NODE RELEASE_COOKIE RELEASE_MODE \
+    RELEASE_SYS_CONFIG RELEASE_VM_ARGS RELEASE_REMOTE_VM_ARGS RELEASE_BOOT_SCRIPT \
+    RELEASE_BOOT_SCRIPT_CLEAN
+
+  exec "$here/bin/$app" start
+  """
+
+  # The identifier in the mark's name tells this app from another one with the same otp_app.
+  @installer_common ~S"""
+  mark=installed-$id
+
+  fail() {
+    printf '%s\n' "$1" >&2
+    exit 1
+  }
+
+  # Desktops look for new icons when the theme folder's time changes. A cache is refreshed but
+  # never made: GTK trusts one that is there, and would miss the icons other apps add later.
+  refresh_icons() {
+    if [ ! -d "$icons" ]; then return; fi
+    touch "$icons"
+    if [ -f "$icons/icon-theme.cache" ] && command -v gtk-update-icon-cache > /dev/null; then
+      gtk-update-icon-cache -q -f -t "$icons" || :
+    fi
+  }
+
+  """
+
+  @install ~S"""
+  # Installs the app for one user, without root: ./install.sh [folder], ~/.local by default.
+  # Over an earlier version, it replaces it.
+  case ${1-$HOME/.local} in
+    "" | -*) fail "Usage: ./install.sh [folder]" ;;
+  esac
+  prefix=$(readlink -m -- "${1-$HOME/.local}")
+  # Folders the app wouldn't start from. The desktop entry format has no = in a program's path,
+  # GNOME doesn't find a program with a % in it, however it is written, and the release's own
+  # script reads \b and the like as escapes. A line break would end the Exec= line.
+  case ${1-}$prefix in
+    *[%=\\[:cntrl:]]*) fail "Can't install into a folder with %, =, \\ or a line break in its name." ;;
+  esac
+
+  here=$(dirname "$(readlink -f "$0")")
+  home=$prefix/lib/$app
+  link=$prefix/bin/$app
+  entry=share/applications/$id.desktop
+  icons=$prefix/share/icons/hicolor
+
+  # Never replace, or later remove, what this script didn't put there.
+  if [ -e "$home" ] || [ -L "$home" ]; then
+    [ -f "$home/$mark" ] || fail "$home exists and isn't this app. Nothing was changed."
+  fi
+  if [ -e "$link" ] || [ -L "$link" ]; then
+    [ "$(readlink "$link")" = "$home/launch" ] ||
+      fail "$link exists and isn't this app. Nothing was changed."
+  fi
+
+  # The folders this script makes, for uninstall.sh to remove once they are empty.
+  made=
+  if [ -f "$home/$mark" ]; then made=$(sed 1d "$home/$mark"); fi
+  folder() {
+    if [ -d "$1" ]; then return; fi
+    folder "$(dirname "$1")"
+    mkdir "$1"
+    made="$1
+  $made"
+  }
+  # The prefix, then the folders, deepest first.
+  record() {
+    printf '%s\n' "$prefix" > "$1/$mark"
+    printf '%s\n' "$made" | sed '/^$/d' | LC_ALL=C sort -ru >> "$1/$mark"
+  }
+
+  # The large copy is made beside the installed version: if the disk fills up, that one stays.
+  new=$prefix/lib/.$id.new
+  folder "$prefix/lib"
+  rm -rf "$new"
+  cp -R "$here/lib/$app" "$new"
+  record "$new"
+  # The earlier version's own uninstall.sh knows what it installed.
+  if [ -d "$home" ]; then "$home/uninstall.sh" > /dev/null; fi
+  mv "$new" "$home"
+
+  folder "$prefix/bin"
+  ln -s "$home/launch" "$link"
+  for file in $shared; do
+    folder "$(dirname "$prefix/$file")"
+    cp "$here/$file" "$prefix/$file"
+  done
+
+  # Exec= quotes ", ` and $ with a backslash, and the file format doubles each backslash.
+  folder "$prefix/share/applications"
+  quoted=$(printf '%s' "$link" | sed 's/["`$]/\\\\&/g') awk '
+    /^Exec=/ { print "Exec=\"" ENVIRON["quoted"] "\""; next }
+    { print }
+  ' "$here/$entry" > "$prefix/$entry"
+  record "$home"
+  refresh_icons
+
+  printf '%s\n' "$name is installed. Start it from your applications, or with $link" \
+    "To remove it, run $home/uninstall.sh"
+  """
+
+  @uninstall ~S"""
+  # Removes what install.sh installed. Settings, documents and logs stay.
+  here=$(dirname "$(readlink -f "$0")")
+  [ -f "$here/$mark" ] || fail "$name isn't installed in $here. Nothing was removed."
+  prefix=$(head -n 1 "$here/$mark")
+  made=$(sed 1d "$here/$mark")
+  home=$prefix/lib/$app
+  link=$prefix/bin/$app
+  icons=$prefix/share/icons/hicolor
+  [ "$home" -ef "$here" ] ||
+    fail "$name was installed as $home and has been moved to $here. Delete that folder yourself."
+
+  if [ "$(readlink "$link")" = "$home/launch" ]; then rm -f "$link"; fi
+  for file in "share/applications/$id.desktop" $shared; do rm -f "$prefix/$file"; done
+  rm -rf "$home"
+  refresh_icons
+  # rmdir leaves a folder that something else has moved into.
+  printf '%s\n' "$made" | while IFS= read -r folder; do
+    rmdir "$folder" 2> /dev/null || :
+  done
+
+  printf '%s\n' "$name is removed."
+  """
+
+  @doc "Refuses an app whose fields can't be written into the package, saying which one and why."
+  @spec check(App.t()) :: :ok | {:error, String.t()}
+  def check(%App{} = app) do
+    [
+      {line?(app.name), "name must be one line of text"},
+      {line?(app.publisher), "publisher must be one line of text"},
+      {text?(app.description), "description must be text without control characters"},
+      {app.otp_app =~ @otp_app,
+       "otp_app must be two or more lowercase letters, digits and underscores, starting with a letter"},
+      {app.identifier =~ @identifier and byte_size(app.identifier) <= @longest_identifier,
+       "identifier must be a reverse-DNS name such as com.example.my-notes"},
+      {match?({:ok, _version}, Version.parse(app.version)),
+       "version must be a semantic version such as 1.2.0 or 1.2.0-rc.1"},
+      {Enum.all?(app.categories, &(&1 =~ @category)),
+       "categories must be freedesktop.org menu categories such as Office"},
+      {app.homepage == nil or web_address?(app.homepage),
+       "homepage must be an http or https address"}
+    ]
+    |> Enum.find(fn {good?, _message} -> not good? end)
+    |> case do
+      nil -> :ok
+      {false, message} -> {:error, "Can't package #{inspect(app.name)}: #{message}"}
+    end
+  end
+
+  @doc "Whether `text` is one line that a header or a script can hold."
+  @spec line?(String.t()) :: boolean()
+  def line?(text),
+    do: String.printable?(text) and text =~ ~r/\S/ and not (text =~ ~r/[\x00-\x1F\x7F]/)
+
+  # XML 1.0 has no way to write the control characters refused here.
+  defp text?(text),
+    do: String.printable?(text) and not (text =~ ~r/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/)
+
+  defp web_address?(address) do
+    case URI.new(address) do
+      {:ok, %URI{scheme: scheme, host: host}} ->
+        scheme in ["http", "https"] and host not in [nil, ""]
+
+      {:error, _part} ->
+        false
+    end
+  end
+
+  @doc "The Debian package's name. Debian allows no underscores."
+  @spec package_name(App.t()) :: String.t()
+  def package_name(%App{otp_app: otp_app}), do: String.replace(otp_app, "_", "-")
+
+  @doc """
+  The Debian version for a semantic version: `1.2.0-rc.1` becomes `1.2.0~rc.1`.
+
+  Debian reads what follows a hyphen as a package revision, which would sort 1.2.0-rc.1 after
+  1.2.0 and leave everyone who tried it there. `~` sorts before the end of the version.
+  """
+  @spec debian_version(String.t()) :: String.t()
+  def debian_version(version) do
+    [release | build] = String.split(version, "+", parts: 2)
+
+    [String.replace(release, "-", "~", global: false) | build]
+    |> Enum.join("+")
+    |> String.replace("-", ".")
+  end
+
+  @doc """
+  The desktop entry, starting the app from `/usr/bin`; `install.sh` puts its own path there.
+
+  `StartupWMClass` and the file's name are the identifier, which is also the window's X11
+  `WM_CLASS` and Wayland `app_id`. Without that the dock shows a second, nameless icon.
+  """
+  @spec desktop_entry(App.t()) :: String.t()
+  def desktop_entry(%App{} = app) do
+    """
+    [Desktop Entry]
+    Type=Application
+    Name=#{desktop_string(String.trim(app.name))}
+    Comment=#{desktop_string(summary(app))}
+    Exec=/usr/bin/#{app.otp_app}
+    Icon=#{app.identifier}
+    Terminal=false
+    Categories=#{Enum.map_join(categories(app), &(&1 <> ";"))}
+    StartupNotify=true
+    StartupWMClass=#{app.identifier}
+    """
+  end
+
+  # Only the backslash is left to escape: these values are single lines without control
+  # characters or outer spaces.
+  defp desktop_string(text), do: String.replace(text, "\\", "\\\\")
+
+  @doc "The AppStream metainfo, which software centres read. `date` is the release's."
+  @spec metainfo_xml(App.t(), Date.t()) :: String.t()
+  def metainfo_xml(%App{} = app, date) do
+    paragraphs =
+      case paragraphs(app) do
+        [] -> [summary(app)]
+        paragraphs -> paragraphs
+      end
+
+    homepage =
+      if app.homepage,
+        do: [~s(  <url type="homepage">#{escape_xml(app.homepage)}</url>)],
+        else: []
+
+    Enum.join(
+      [
+        ~s(<?xml version="1.0" encoding="UTF-8"?>),
+        ~s(<component type="desktop-application">),
+        "  <id>#{app.identifier}</id>",
+        "  <metadata_license>CC0-1.0</metadata_license>",
+        "  <name>#{escape_xml(String.trim(app.name))}</name>",
+        "  <summary>#{escape_xml(summary(app))}</summary>",
+        "  <developer_name>#{escape_xml(String.trim(app.publisher))}</developer_name>",
+        "  <description>",
+        Enum.map_join(paragraphs, "\n", &"    <p>#{escape_xml(&1)}</p>"),
+        "  </description>",
+        ~s(  <launchable type="desktop-id">#{app.identifier}.desktop</launchable>)
+      ] ++
+        homepage ++
+        [
+          "  <categories>",
+          Enum.map_join(categories(app), "\n", &"    <category>#{&1}</category>"),
+          "  </categories>",
+          "  <releases>",
+          ~s(    <release version="#{app.version}" date="#{date}"/>),
+          "  </releases>",
+          "</component>"
+        ],
+      "\n"
+    ) <> "\n"
+  end
+
+  @doc "Escapes `text` for an XML element or a quoted attribute."
+  @spec escape_xml(String.t()) :: String.t()
+  def escape_xml(text) do
+    String.replace(text, ["&", "<", ">", "\"", "'"], fn
+      "&" -> "&amp;"
+      "<" -> "&lt;"
+      ">" -> "&gt;"
+      "\"" -> "&quot;"
+      "'" -> "&apos;"
+    end)
+  end
+
+  @doc "The `DEBIAN/control` file."
+  @spec control(App.t(), %{
+          arch: String.t(),
+          depends: String.t(),
+          installed_kb: pos_integer(),
+          maintainer: String.t()
+        }) :: String.t()
+  def control(%App{} = app, fields) do
+    homepage = if app.homepage, do: "Homepage: #{app.homepage}\n", else: ""
+    body = app |> paragraphs() |> Enum.map_join("\n .", &"\n #{&1}")
+
+    # mesa-vulkan-drivers: GPUI draws with Vulkan and opens it while running, so dpkg-shlibdeps
+    # can't see it. Recommended rather than required, as NVIDIA's driver does the same job.
+    """
+    Package: #{package_name(app)}
+    Version: #{debian_version(app.version)}
+    Architecture: #{fields.arch}
+    Maintainer: #{String.trim(fields.maintainer)}
+    Installed-Size: #{fields.installed_kb}
+    Depends: #{fields.depends}
+    Recommends: mesa-vulkan-drivers
+    Section: utils
+    Priority: optional
+    #{homepage}Description: #{summary(app)}#{body}
+    """
+  end
+
+  @doc "Quotes `text` as one word for `sh`."
+  @spec shell_quote(String.t()) :: String.t()
+  def shell_quote(text), do: "'" <> String.replace(text, "'", ~S('\'')) <> "'"
+
+  @doc """
+  `launch`, at the root of the packaged release: starts the app with everything it writes in the
+  user's own folders. `/usr/bin/<otp_app>` and `<prefix>/bin/<otp_app>` are links to it.
+  """
+  @spec launch_script(App.t()) :: String.t()
+  def launch_script(%App{} = app), do: "#!/bin/sh\nset -eu\napp=#{app.otp_app}\n" <> @launch
+
+  @doc """
+  `install.sh`, at the root of the tarball. `shared` lists the metainfo and icons, relative to
+  the prefix.
+  """
+  @spec install_script(App.t(), [String.t()]) :: String.t()
+  def install_script(%App{} = app, shared), do: installer_start(app, shared) <> @install
+
+  @doc """
+  `uninstall.sh`, installed inside the release. It takes no folder: it reads where it was
+  installed, so it can't be pointed at the wrong one.
+  """
+  @spec uninstall_script(App.t(), [String.t()]) :: String.t()
+  def uninstall_script(%App{} = app, shared), do: installer_start(app, shared) <> @uninstall
+
+  # The names in `shared` hold no spaces or quotes: they are made from the identifier.
+  defp installer_start(app, shared) do
+    """
+    #!/bin/sh
+    set -eu
+    name=#{shell_quote(String.trim(app.name))}
+    app=#{app.otp_app}
+    id=#{app.identifier}
+    shared='#{Enum.join(shared, " ")}'
+    """ <> @installer_common
+  end
+
+  defp categories(%App{categories: []}), do: ["Utility"]
+  defp categories(%App{categories: categories}), do: categories
+
+  # The description's first line, as in a commit message; an app without one has its name.
+  defp summary(app) do
+    case app.description
+         |> String.trim()
+         |> String.split(~r/\R/u, parts: 2)
+         |> hd()
+         |> squish() do
+      "" -> String.trim(app.name)
+      summary -> summary
+    end
+  end
+
+  defp paragraphs(app) do
+    app.description
+    |> String.trim()
+    |> String.split(~r/\R/u, parts: 2)
+    |> Enum.drop(1)
+    |> Enum.flat_map(&String.split(&1, ~r/\R\s*\R/u))
+    |> Enum.map(&squish/1)
+    |> Enum.reject(&(&1 == ""))
+  end
+
+  defp squish(text), do: text |> String.split() |> Enum.join(" ")
+end

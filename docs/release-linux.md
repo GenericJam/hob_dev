@@ -1,110 +1,90 @@
-# Releasing a hob app on Linux
+# Packaging for Linux
 
-`HobDev.Release.Linux` takes a `HobDev.Release.App` and a finished `mix release` and builds
-two Linux artifacts:
+`HobDev.Release.Linux.package(app, output_dir, opts)` turns a `HobDev.Release.App` and a finished
+`mix release` into two files:
 
-- A **`.deb`** package (`<pkg>_<version>_<arch>.deb`) for Debian, Ubuntu and Pop!_OS:
-  installs to `/opt/<otp_app>/`, `/usr/bin/<otp_app>`,
-  `/usr/share/applications/<id>.desktop`, `/usr/share/metainfo/<id>.metainfo.xml`, and
-  `/usr/share/icons/hicolor/<N>x<N>/apps/<id>.png`.
-- A **per-user tarball** (`<otp_app>-<version>-linux-<arch>.tar.gz`) with `install.sh` and
-  `uninstall.sh` for installing without root (default prefix `~/.local`).
+- `my-notes_1.2.0_amd64.deb`, for Debian, Ubuntu and Pop!_OS, installed for everyone;
+- `my_notes-1.2.0-linux-x64.tar.gz`, which one person can install without root.
 
-## Prerequisites
+There is no Mix task for it yet.
 
-1. **Disable Erlang distribution.** Add `rel/env.sh.eex` with:
+## Before
 
-   ```sh
-   #!/bin/sh
-   export RELEASE_DISTRIBUTION=none
-   ```
+1. **Build on the oldest system you support.** A program runs only where glibc is at least as new as
+   where it was built: a build made on Ubuntu 22.04 (glibc 2.35) runs on 22.04 and later, one made on
+   24.04 doesn't run on 22.04. The result's `glibc` is the version the files really need, and
+   `max_glibc: "2.35"` fails when one needs more.
+2. **Make the icons** with `mix gpui.icon --platforms`. `icons_dir` is the folder it writes.
+3. **Make the release** with `MIX_ENV=prod mix release`. Delete the old one first: `--overwrite`
+   leaves an earlier version's files beside the new ones, and such a release is refused.
+4. **Install the tools:** `sudo apt install dpkg-dev binutils desktop-file-utils appstream`. The last
+   two check the desktop entry and the metainfo; without them the result has a warning instead.
 
-   A desktop app should not start `epmd`, claim a node name, or expose a distribution cookie
-   that lets another local program control it. `HobDev.Release.Linux.package/2` refuses a
-   release whose `releases/*/env.sh` does not set `RELEASE_DISTRIBUTION=none`.
+Erlang distribution is off in the packaged app (`RELEASE_DISTRIBUTION=none`): no epmd, and nothing
+listening. A release whose `rel/env.sh.eex` turns it on is refused.
 
-2. **Generate hicolor icons.** Run `mix gpui.icon --platforms` (or provide
-   `hicolor/<N>x<N>/apps/<identifier>.png` under `app.icons_dir`).
+## What is in them
 
-3. **Build the release on Linux:** `MIX_ENV=prod mix release --overwrite`.
+| `.deb` | Tarball, once installed | |
+| --- | --- | --- |
+| `/opt/my_notes/` | `~/.local/lib/my_notes/` | the release, with `launch` |
+| `/usr/bin/my_notes` | `~/.local/bin/my_notes` | a link to `launch` |
+| `/usr/share/applications/<id>.desktop` | `~/.local/share/applications/…` | the menu entry |
+| `/usr/share/metainfo/<id>.metainfo.xml` | `~/.local/share/metainfo/…` | for software centres |
+| `/usr/share/icons/hicolor/<N>x<N>/apps/<id>.png` | `~/.local/share/icons/…` | the icons |
 
-4. **System tools:**
+- `<id>` is the app's identifier. It is also `StartupWMClass`, so it has to be the id of the app's
+  `GPUI.Application.Identity`: that is how the dock knows whose window it is.
+- The packaged copy leaves out what a run left in the release (`tmp`, `erl_crash.dump`), debugging
+  emulators and GPUI's inspector builds, and has its programs and libraries stripped. The release
+  itself isn't changed.
+- `Depends` comes from `dpkg-shlibdeps`, which reads what the programs and libraries link to. It
+  can't see what they open while running. Vulkan is one of those, so the package recommends
+  `mesa-vulkan-drivers`.
+- A pre-release such as `1.2.0-rc.1` is `1.2.0~rc.1` for Debian, which sorts it before `1.2.0`.
+- The `.deb`'s maintainer is the app's publisher. Debian expects `Name <address>`; pass
+  `maintainer:` if the publisher has no address.
 
-   | Tool | Package (`sudo apt install ...`) | Role |
-   | --- | --- | --- |
-   | `dpkg-deb`, `dpkg` | `dpkg` | Build `.deb` and detect arch (required for `.deb`) |
-   | `dpkg-shlibdeps` | `dpkg-dev` | Compute `Depends:` from shipped ELFs (required for `.deb`) |
-   | `tar` | `tar` | Build `.tar.gz` (required for tarball) |
-   | `readelf`, `strip` | `binutils` | Check minimum glibc and strip symbols (optional) |
-   | `desktop-file-validate` | `desktop-file-utils` | Validate `.desktop` entry (optional) |
-   | `appstreamcli` | `appstream` | Validate `.metainfo.xml` (optional) |
-   | `lintian` | `lintian` | Check built `.deb` for policy issues (optional) |
+`launch` sets `RELEASE_TMP` to a private folder in `$XDG_RUNTIME_DIR`, or in `~/.cache/my_notes`
+without one, and crash dumps go to `~/.cache/my_notes/erl_crash.dump`: the installed release can be
+read-only. It takes no arguments, because the release's `start` command drops them.
 
-   Missing optional tools are skipped with a warning naming the tool and apt package.
+## Installing
 
-## What `package/2` does
+```sh
+sudo apt install ./my-notes_1.2.0_amd64.deb     # and: sudo apt remove my-notes
 
-- Copies the release into a temporary staging directory (your `release_dir` is untouched).
-- Removes stray run logs/crash dumps (`release.out.log`, `release.err.log`,
-  `erl_crash.dump`), ERTS debug/instrumented emulators, `gpui_native`/`hob_native`
-  inspector builds, and Rustler's duplicate plain `*_nif.so` when a variant library exists.
-- Runs `strip --strip-unneeded` on `.so` files and `erts-*/bin/*` ELF binaries.
-- Reads `.gnu.version_r` (`Version needs`) from every ELF binary to report the highest
-  required `GLIBC_*` version and which files demand it. Pass `max_glibc: "2.35"` to fail if
-  a binary needs a newer glibc.
-- Writes the `.desktop` entry with `StartupWMClass=<identifier>` (matching the X11
-  `WM_CLASS` and Wayland `app_id` that GPUI assigns) and proper Desktop Entry escaping.
-- Writes AppStream metainfo XML (`<identifier>.metainfo.xml`) linking back to the desktop
-  entry.
-- Writes launchers that set `RELEASE_TMP="${XDG_RUNTIME_DIR:-/tmp}/<otp_app>-$(id -u)"`
-  (mode `700`) so the app has a writable temp directory even when `/opt/<otp_app>` is
-  read-only.
-- Computes `.deb` `Depends:` with `dpkg-shlibdeps -O --ignore-missing-info`, passing `-l`
-  for every directory inside the release containing bundled `.so` files (such as
-  `priv/helper/libpdfium.so`).
-- Builds the `.deb` with `dpkg-deb --root-owner-group --build` (no `fakeroot` needed) and
-  recommends `mesa-vulkan-drivers` by default (override with `recommends: []`).
-- Builds the tarball with `install.sh` and `uninstall.sh`. `install.sh` rewrites `Exec=`
-  in POSIX `sh` + `awk` (no `sed` delimiter bugs) with two-layer Desktop Entry quoting,
-  copies `uninstall.sh` into `$prefix/lib/<otp_app>/`, and refreshes desktop/icon caches
-  when those tools exist.
-- Defaults AppStream `<release date>` to today's UTC date (`appstreamcli` rejects a missing
-  `date` attribute on Ubuntu 22.04) and normalizes directory modes to `0755`.
+tar -xzf my_notes-1.2.0-linux-x64.tar.gz
+./my_notes-1.2.0-linux-x64/install.sh           # or install.sh /another/folder
+~/.local/lib/my_notes/uninstall.sh
+```
 
-## Choosing the build machine (glibc)
+`install.sh` over an earlier version replaces it; close the app first. It refuses:
 
-A Linux binary only runs on systems with the same or newer glibc (`ldd --version | head -1`).
-Build on the oldest LTS you want to support (for example, Ubuntu 22.04 for glibc 2.35, which
-runs on Ubuntu/Pop!_OS 22.04 and 24.04+). A build made on Ubuntu 24.04 (glibc 2.39) will not
-run on 22.04.
+- a `lib/my_notes` or `bin/my_notes` that it didn't put there;
+- a folder with `%`, `=`, `\` or a control character in its name, where the app wouldn't start.
 
-## Installing and uninstalling
+`uninstall.sh` takes no folder, as it knows its own. It removes the files that were installed, and the
+folders that `install.sh` had to make if they are empty. Settings, data and logs stay.
 
-- **`.deb`:** `sudo apt install ./my-app_0.1.0_amd64.deb` (pulls in `Depends:` and
-  `Recommends:`). Remove with `sudo apt remove my-app`.
-- **Tarball:** unpack, run `./<stem>/install.sh` (or `./<stem>/install.sh /custom/prefix`).
-  Uninstall with `./<stem>/uninstall.sh [prefix]` or
-  `<prefix>/lib/<otp_app>/uninstall.sh [prefix]`.
+## AppImage and Flatpak
 
-## AppImage and Flatpak (not built)
+Neither is made. What each would take:
 
-- **AppImage** would package an `AppDir/` containing the release, launcher, `.desktop`,
-  metainfo and icons plus an `AppRun` script, then compress it with `appimagetool`. It still
-  shares the host's glibc (and Vulkan/Mesa drivers), so you must still build on your oldest
-  supported glibc, and users on Ubuntu 22.04+ may need `libfuse2`.
-- **Flatpak** would require a manifest targeting a runtime (e.g. `org.freedesktop.Platform`),
-  building or bundling the BEAM release and native libs inside `flatpak-builder`, and
-  declaring permissions (`--socket=wayland`, `--socket=fallback-x11`, `--device=dri`,
-  portal access for file dialogs/open-uri/notifications). Runtime dependencies and glibc come
-  from the Flatpak runtime, at the cost of sandbox integration and portal testing.
+- **AppImage:** the same release, entry and icon in an `AppDir` with an `AppRun` that does what
+  `launch` does, packed with `appimagetool`. It still needs the system's glibc and graphics drivers,
+  so the oldest-system rule stays. Nothing installs the menu entry, and without it the dock shows
+  no icon.
+- **Flatpak:** a manifest against a runtime such as `org.freedesktop.Platform`, which brings its own
+  glibc, so the release has to be built inside its SDK. The app then runs in a sandbox: it needs
+  permission for the display (`--socket=wayland`, `--socket=fallback-x11`, `--device=dri`) and has to
+  open files through portals.
 
-## What was and wasn't tested
+## Checked, and not
 
-- Tested on Ubuntu 22.04 (`amd64`, glibc 2.35) with a plain Elixir release (no GPUI NIF):
-  building both `.deb` and `.tar.gz`, validating `.desktop` (`desktop-file-validate`) and
-  metainfo (`appstreamcli validate --no-net`), unpacking the `.deb` with `dpkg-deb`,
-  installing the tarball into scratch prefixes (including spaces, `\`, `` ` ``, `"`, `&`,
-  `%`, `$` and `|`), running the launcher, and uninstalling it.
-- **Not tested:** `lintian` (not installed on the build host), `sudo apt install` of the
-  `.deb` on a clean system, launching a real GPUI app window under X11 or Wayland (dock
-  icon and `StartupWMClass` matching), `arm64` builds, or AppImage/Flatpak.
+Checked on Pop!_OS 22.04, x86-64, with a small release that has no window: the `.deb` unpacked with
+`dpkg-deb` and started from a read-only folder; the tarball installed, started from its menu entry
+with `gio launch`, updated and removed, also in a folder with spaces, quotes and `$` in its name.
+
+Not checked: installing the `.deb` with `apt`, a window and its dock icon, arm64, `lintian`, and
+other distributions. `lintian` is expected to object to `/opt`, which Debian keeps for others.
