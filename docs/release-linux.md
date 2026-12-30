@@ -6,7 +6,8 @@
 - `my-notes_1.2.0_amd64.deb`, for Debian, Ubuntu and Pop!_OS, installed for everyone;
 - `my_notes-1.2.0-linux-x64.tar.gz`, which one person can install without root.
 
-There is no Mix task for it yet.
+[`mix hob.release`](release.md) calls it, and does steps 3 and 4 below for you: it builds the release and
+says which tools are missing. `max_glibc` and `maintainer` are options in `hob.exs`.
 
 ## Before
 

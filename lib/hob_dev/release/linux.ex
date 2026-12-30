@@ -655,8 +655,12 @@ defmodule HobDev.Release.Linux do
          {output, 0} <- System.cmd(path, args, opts) do
       {:ok, output}
     else
-      nil -> {:error, "#{tool} not found."}
-      {output, status} -> {:error, "#{tool} failed (exit #{status}):\n#{String.trim(output)}"}
+      nil ->
+        package = @required_tools[tool] || @checkers[tool] || "coreutils"
+        {:error, "#{tool} not found. On Debian and Ubuntu: sudo apt install #{package}"}
+
+      {output, status} ->
+        {:error, "#{tool} failed (exit #{status}):\n#{String.trim(output)}"}
     end
   end
 end

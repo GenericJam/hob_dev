@@ -9,6 +9,8 @@ GPUI. Read this before changing anything.
   recorder. Imported from hob with their history, so the modules are still `Hob.DevServer.*`; numbers
   such as #96 in their comments and commits are issues of GenericJam/gpui. The page is
   `docs/dev-server.md`.
+- `mix hob.release` and `HobDev.Release`: from an app's project to finished packages. `docs/release.md`
+  is for authors. An option of a packager is only reachable once `HobDev.Release.Config` knows it.
 - `lib/hob_dev/release/`: the packagers. Their pages in `docs/` say what has never run on the system it
   is for.
 - `HobDev.Host` and `HobDev.Push`: send modules to a running VM, over loopback only.
@@ -55,7 +57,8 @@ Know which one to edit before you change anything.
 - **A test writes nowhere but in its own folder.** Whatever it starts gets a `HOME` and `XDG_*` of its
   own, `XDG_RUNTIME_DIR` included, or it lands in the folders of whoever runs the tests.
 - Tests that need one system's tools skip on the others (`@moduletag skip:`). Those of the Linux
-  packager need `dpkg-dev`, `binutils` and a C compiler.
+  packager and of `mix hob.release` need `dpkg-dev`, `binutils` and a C compiler. What stands in for
+  Apple's and Windows' tools is in `test/support/release_stand_ins.ex`.
 
 ### End-to-end tests
 

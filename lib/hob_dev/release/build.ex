@@ -22,7 +22,8 @@ defmodule HobDev.Release.Build do
 
     # Mix wants the name if mix.exs has releases, and refuses it if not.
     name = if project[:releases] in [nil, []], do: [], else: [app]
-    options = ["--version", project[:version], "--path", release_dir]
+    # Quiet, or it ends by saying how to start a release that is gone when the packages are made.
+    options = ["--quiet", "--version", project[:version], "--path", release_dir]
     {program, args} = command(["release"] ++ name ++ options)
     # Named here, as one in the environment would be this VM's too.
     env = [{"MIX_ENV", "prod"}, {"MIX_BUILD_PATH", build_path}]

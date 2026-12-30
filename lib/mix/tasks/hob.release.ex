@@ -150,7 +150,7 @@ defmodule Mix.Tasks.Hob.Release do
   defp print(title, items), do: Mix.shell().info("\n#{title}\n\n#{list(items)}")
 
   defp list(items),
-    do: Enum.map_join(items, "\n", &("  * " <> String.replace(&1, "\n", "\n    ")))
+    do: Enum.map_join(items, "\n", &("  * " <> String.replace(&1, ~r/\n(?!\n)/, "\n    ")))
 
   defp ok!({:ok, value}), do: value
   defp ok!({:error, sentence}), do: Mix.raise(sentence <> "\n\nNo packages were made.")

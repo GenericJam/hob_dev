@@ -27,6 +27,10 @@ All but rcedit are found where their installers put them. The two apps used rced
 
 ## Making the packages
 
+[`mix hob.release`](release.md) builds the release and leaves the installer and the zip in `dist/`, with
+the options from `hob.exs`. In the examples below, `rcedit` stands there by itself, without `tools`. What
+the task calls is:
+
 ```elixir
 app = %HobDev.Release.App{
   name: "My Notes", otp_app: "my_notes", version: "1.2.3",
@@ -37,7 +41,7 @@ app = %HobDev.Release.App{
 HobDev.Release.Windows.package(app, "dist", tools: %{rcedit: "C:/tools/rcedit-x64.exe"})
 ```
 
-`dist` then holds `My Notes/`, `My Notes-windows-x64.zip` and `My Notes-Setup.exe`, and the
+Called like this, `dist` then holds `My Notes/`, `My Notes-windows-x64.zip` and `My Notes-Setup.exe`, and the
 `installer.iss` the last was made from. In file names, characters that Windows, a batch file or Inno
 Setup would misread become `_`: "My Notes (Beta)" is installed in `My Notes _Beta_`. The release
 itself isn't changed.
@@ -95,7 +99,7 @@ It signs the launcher, the running program and the installer. The uninstaller st
 
 There is no function that makes an `.msix`, only its manifest:
 
-1. Copy `dist/My Notes` to a folder of its own.
+1. Copy `dist/My Notes`, or unpack the zip that `mix hob.release` makes, to a folder of its own.
 2. Write the result of `HobDev.Release.Windows.Files.msix_manifest(app, publisher: "CN=...")` there
    as `AppxManifest.xml`. For the Store, take `:publisher`, `:identity_name` and `:publisher_name`
    from Partner Center, under Product identity.

@@ -171,7 +171,7 @@ defmodule HobDev.Release do
   defp package(:linux, app, dir, options) do
     with {:ok, result} <- Linux.package(app, dir, options) do
       note =
-        "They run with glibc #{result.glibc} and later: older systems need an older build machine."
+        "The app needs glibc #{result.glibc} or later. For older systems, build on an older one."
 
       {:ok, %{files: [result.deb, result.tarball], notes: [note], warnings: result.warnings}}
     end

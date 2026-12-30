@@ -12,6 +12,11 @@ the camera and microphone prompts.
 
 ## Making one
 
+[`mix hob.release`](release.md) does all of this, with the options from `hob.exs`: it builds the release,
+signs it, and makes the disk image. With a certificate and a notary profile it also notarizes and staples.
+**The task itself hasn't run on a Mac yet**, only in tests with scripts in place of Apple's tools. What
+follows is what it calls.
+
 Build the release on a Mac, for the processor it is for: a release carries its own Erlang.
 
 ```elixir
@@ -84,7 +89,7 @@ script, and says that the privacy settings
   way yet to tell the app which document it was.
 - **Not known:** which program a camera or microphone prompt names.
 
-The [decision record](../decisions/2026-12-30-the-emulator-runs-from-contents-macos.md) has what was
+The [decision record](https://github.com/GenericJam/hob_dev/blob/main/decisions/2026-12-30-the-emulator-runs-from-contents-macos.md) has what was
 tried.
 
 ## Signing

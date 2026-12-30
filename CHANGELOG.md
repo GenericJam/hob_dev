@@ -25,6 +25,9 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and an MSIX manifest. Not yet run on Windows.
 - `HobDev.Host` and `HobDev.Push`: pair two programs with a one-time code, then send changed modules
   into the running VM in one step. Loopback only.
+- `mix hob.release`: checks that all that a package needs is there, builds the production release without
+  hob_dev, and makes the packages for the system it runs on, with their SHA-256. `--check` only checks.
+  The publisher and the packagers' options are in the new `hob.exs`. Run on Linux only so far.
 - `HobDev.Release.Linux`: a `.deb` and a per-user tarball with `install.sh` and `uninstall.sh` from a
   finished `mix release`, with the menu entry, icons, AppStream metainfo, dependencies from the shipped
   libraries and the oldest glibc they run with. Not yet tried with a hob window or with `apt`.

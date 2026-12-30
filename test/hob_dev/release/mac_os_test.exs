@@ -2,6 +2,7 @@ defmodule HobDev.Release.MacOSTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
+  import HobDev.Release.StandIns, only: [mac_erl: 0, mac_release: 1]
   import HobDev.Release.TestSupport
 
   alias HobDev.Release.MacOS
@@ -414,38 +415,7 @@ defmodule HobDev.Release.MacOSTest do
 
   describe "package/3" do
     # As Mix writes it, less what doesn't matter here.
-    @erl """
-    #!/bin/sh
-    BINDIR="$(cd "$(dirname "$0")" && pwd -P)"
-    ROOTDIR="${ERL_ROOTDIR:-"$(dirname "$(dirname "$BINDIR")")"}"
-    export ROOTDIR
-    export BINDIR
-    exec "$BINDIR/erlexec" ${1+"$@"}
-    """
-
-    setup %{tmp_dir: dir} do
-      write_tree!(dir, %{
-        "icons/icon.icns" => "icns",
-        "release/bin/sample_notes" => "#!/bin/sh\n",
-        "release/releases/COOKIE" => "secret",
-        "release/erts-17.1/bin/beam.smp" =>
-          universal([thin(:executable, :x86_64), thin(:executable, :arm64)]),
-        "release/erts-17.1/bin/erl" => @erl,
-        "release/erts-17.1/bin/epmd" => thin(:executable),
-        "release/erts-17.1/bin/erl_child_setup" => thin(:executable),
-        "release/erts-17.1/bin/heart" => thin(:executable),
-        "release/erts-17.1/bin/inet_gethost" => thin(:executable),
-        "release/lib/notes-1.0/priv/lib.1.dylib" => thin(:dylib),
-        "release/lib/notes-1.0/priv/lib.dylib" => {:link, "lib.1.dylib"},
-        "release/erl_crash.dump" => "old",
-        "release/tmp/log/erlang.log.1" => "from the developer's machine"
-      })
-
-      app =
-        sample_app(release_dir: Path.join(dir, "release"), icons_dir: Path.join(dir, "icons"))
-
-      %{app: app, out: Path.join(dir, "out")}
-    end
+    setup :mac_release
 
     test "makes a bundle that any user can run", %{app: app, out: out} do
       File.chmod!(Path.join(app.release_dir, "releases/COOKIE"), 0o600)
@@ -515,7 +485,7 @@ defmodule HobDev.Release.MacOSTest do
     end
 
     test "refuses a release without its own Erlang, or with two", %{app: app, out: out} do
-      write_tree!(app.release_dir, %{"erts-17.2/bin/erl" => @erl})
+      write_tree!(app.release_dir, %{"erts-17.2/bin/erl" => mac_erl()})
 
       assert {:error, "The release has more than one Erlang in it: erts-17.1, erts-17.2." <> _} =
                MacOS.package(app, out)
@@ -536,7 +506,7 @@ defmodule HobDev.Release.MacOSTest do
             ) do
         for {version, erlang?} <- folders do
           file = if erlang?, do: "erl", else: "notes.txt"
-          write_tree!(app.release_dir, %{"erts-#{version}/bin/#{file}" => @erl})
+          write_tree!(app.release_dir, %{"erts-#{version}/bin/#{file}" => mac_erl()})
         end
 
         result = MacOS.package(app, out)
@@ -925,6 +895,7 @@ defmodule HobDev.Release.MacOSToolsTest do
   # These replace PATH, so that Apple's tools are scripts that write down how they were called.
   use ExUnit.Case, async: false
 
+  import HobDev.Release.StandIns, only: [mac_tools!: 1]
   import HobDev.Release.TestSupport
 
   alias HobDev.Release.MacOS
@@ -937,48 +908,7 @@ defmodule HobDev.Release.MacOSToolsTest do
   end
 
   setup %{tmp_dir: dir} do
-    tools = %{
-      "codesign" => ~S"""
-      for last; do :; done
-      case "$*" in *"$REFUSE"*) echo "refused: $REFUSE"; exit 1;; esac
-      while [ $# -gt 0 ]; do
-        if [ "$1" = --entitlements ]; then cp "$2" "$LOG.$(basename "$last").plist"; fi
-        shift
-      done
-      """,
-      "ditto" => ~S"""
-      if [ "$1" = -c ]; then for last; do :; done; echo zip > "$last"; else cp -RP "$1" "$2"; fi
-      """,
-      "hdiutil" => ~S"""
-      for last; do :; done
-      while [ "$1" != -srcfolder ]; do shift; done
-      ls "$2" > "$last"
-      """,
-      "plutil" => ~S"""
-      for last; do :; done
-      grep -q "<key>CFBundleExecutable" "$last" || { echo "no value"; exit 1; }
-      sed -n 's|.*<key>CFBundleExecutable</key><string>\(.*\)</string>.*|\1|p' "$last"
-      """,
-      "xcrun" => ~S"""
-      [ -z "$PROGRESS" ] || echo "$PROGRESS" >&2
-      printf '%s' "$ANSWER"
-      """
-    }
-
-    scripts =
-      for {name, body} <- tools, into: %{} do
-        {name, "#!/bin/sh\n(printf '%s\\037' #{name} \"$@\"; echo) >> \"$LOG\"\n" <> body}
-      end
-
-    path = System.fetch_env!("PATH")
-    log = Path.join(dir, "log")
-    env = %{"PATH" => write_tree!(Path.join(dir, "tools"), scripts) <> ":" <> path, "LOG" => log}
-    System.put_env(Map.merge(env, %{"REFUSE" => "nothing at all", "ANSWER" => ""}))
-
-    on_exit(fn ->
-      System.put_env("PATH", path)
-      for name <- ["LOG", "REFUSE", "ANSWER", "PROGRESS"], do: System.delete_env(name)
-    end)
+    log = mac_tools!(dir)
 
     release = "N.app/Contents/Resources/release/"
 
