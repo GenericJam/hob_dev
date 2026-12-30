@@ -1,115 +1,103 @@
-# Packaging a hob app for macOS
+# Packaging for macOS
 
-`HobDev.Release.MacOS` turns a finished `mix release` and a `HobDev.Release.App` into a macOS
-`.app` bundle, generates its `Info.plist`, launcher and Hardened Runtime entitlements, signs
-every Mach-O binary inside-out, and prepares the commands to notarize, staple and wrap the
-bundle in a `.dmg` or `.zip`.
+`HobDev.Release.MacOS` turns a finished `mix release` into an app bundle, signs it, wraps it in a
+disk image or zip, and has Apple notarize it.
 
-## Status: what was and was not verified
+**None of this has run on a Mac.** On Linux, a small real release was packaged and its launcher
+started it; its programs were Linux ones. The signing order was checked on programs from a macOS
+build of Erlang, with a script standing in for `codesign`. `codesign`, `notarytool`, `stapler`,
+`hdiutil` and `ditto` have never been run from here, and no bundle has been opened from Finder.
 
-Everything here was built and tested on Linux. Bundle assembly, Mach-O header parsing, plist
-XML escaping, shell quoting, signing order, release cleanup and command construction are unit-
-and property-tested on Linux. Signing (`codesign`), notarization (`xcrun notarytool`), stapling
-(`xcrun stapler`), disk images (`hdiutil`), ZIP packaging (`ditto`), Gatekeeper (`spctl`), and
-launching the resulting `.app` from Finder have **not** been run on macOS yet.
+## Making one
 
-## Prerequisites
+Build the release on a Mac, for the processor it is for: a release carries its own Erlang.
 
-On macOS:
+```elixir
+alias HobDev.Release.{App, MacOS}
 
-- A finished production release: `MIX_ENV=prod mix release --overwrite`
-- `icon.icns` in `app.icons_dir` (from `mix gpui.icon --platforms`)
-- `export RELEASE_DISTRIBUTION=none` in `rel/env.sh.eex` so the desktop app does not start `epmd`
-- Xcode Command Line Tools (`xcode-select --install`) for `codesign`, `xcrun notarytool` and
-  `xcrun stapler`; `hdiutil`, `ditto` and `spctl` ship with macOS
-- A Developer ID Application certificate in your keychain (or `"-"` for local ad-hoc testing)
-- An App Store Connect API key or keychain profile for notarization:
-  `xcrun notarytool store-credentials "hob-notary" --apple-id ... --team-id ...`
+app = %App{name: "My Notes", otp_app: "my_notes", version: "1.0.0",
+           identifier: "com.example.my-notes", publisher: "Example",
+           release_dir: "_build/prod/rel/my_notes", icons_dir: "priv/branding/generated"}
 
-## Bundle layout
+{:ok, bundle} = MacOS.package(app, "dist", document_types: [%{name: "Note", extensions: ["note"]}])
 
-`HobDev.Release.MacOS.package/3` writes:
-
-```text
-<Name>.app/
-  Contents/
-    Info.plist
-    MacOS/<Name>           POSIX launcher script (chmod 0755)
-    Resources/
-      icon.icns
-      release/             copy of _build/prod/rel/<otp_app> with symlinks preserved
+identity = "Developer ID Application: Example (TEAMID)"
+{:ok, _signed} = MacOS.sign(app, bundle, identity)
+{:ok, dmg} = MacOS.create_dmg(app, bundle, "dist/My Notes.dmg", identity)
+{:ok, _id} = MacOS.notarize(dmg, {:keychain_profile, "notary"})
+:ok = MacOS.staple(dmg)
 ```
 
-`CFBundleIconFile` is `icon` (no extension), matching `Contents/Resources/icon.icns`.
+- With `"-"` as the identity the app is signed for this Mac only and can't be notarized.
+- Store the notary login once: `xcrun notarytool store-credentials notary`. It asks for the
+  password. There is no way to give a password here, because it would show in the process list.
+- For a zip: `create_zip/2`, `notarize/2` on the zip, `staple/1` on the *app*, and `create_zip/2`
+  again. A zip can't hold Apple's ticket.
+- Apple allows digits and dots in versions. `1.0.0-rc.1` becomes `1.0.0`; pass `build_version:` to
+  tell the two apart.
+- `package/3` refuses symlinks that leave the bundle or lead nowhere, because `codesign` does.
 
-When Finder opens an app, its working directory is `/` and `/Applications` (and App
-Translocation paths) are read-only. The launcher sets `RELEASE_DISTRIBUTION=none`, points
-`RELEASE_TMP` and `ERL_CRASH_DUMP` at `${TMPDIR:-/tmp}/<identifier>`, creates that directory,
-and `exec`s `Contents/Resources/release/bin/<otp_app> start "$@"`.
+## In the bundle
 
-Before finishing, `clean_release!/1` removes stray logs and crash dumps, development-only
-`*inspect*` NIFs, Rustler's duplicate `gpui_nif.so` when a variant `gpui_nif_*.so` exists, and
-ERTS debug/instrumented emulator binaries (leaving `.beam` files alone).
+```text
+My Notes.app/Contents/
+  Info.plist
+  MacOS/My Notes            shell script that starts the release
+  Resources/icon.icns
+  Resources/release/        a copy of the release, less its tmp/ and what `unshipped/1` lists
+```
 
-## Info.plist options
+The script turns Erlang distribution off, so no `epmd` starts, unless the release's `env.sh` turns
+it on. It keeps the release's temporary files and a crash dump in
+`$TMPDIR/<identifier>-<user id>`: an installed app can't write beside itself. The app starts in `/`.
 
-Pass options to `package/3` or `info_plist/2`:
+## The launcher is a script
 
-- `:minimum_system_version` — default `"13.0"`
-- `:build_version` — `CFBundleVersion`, defaults to `app.version` (must increase on each upload)
-- `:category` — `LSApplicationCategoryType` UTI
-- `:copyright` — `NSHumanReadableCopyright`
-- `:document_types` — list of maps (`:name`, `:role`, `:content_types`, `:extensions`,
-  `:handler_rank`, `:icon_file`) for `CFBundleDocumentTypes`
-- `:usage_descriptions` — short atoms (`:camera`, `:microphone`, `:documents_folder`, etc.) or
-  exact `"NS...UsageDescription"` strings
+This is the weakest part. Apple's developer support
+[advises against](https://developer.apple.com/forums/thread/761342) an app whose main program is a
+script, and says that the privacy settings
+[expect a native one](https://developer.apple.com/forums/thread/678819). What we know:
 
-## Hardened Runtime entitlements
+- **Rosetta.** macOS runs script-only apps translated on Apple silicon
+  ([Apple](https://developer.apple.com/documentation/apple-silicon/building-a-universal-macos-binary)).
+  `package/3` reads the emulator's processors and writes `LSArchitecturePriority`, as Apple says.
+- **One process.** Every step is an `exec`, so the BEAM keeps the process macOS started. Seen on
+  Linux.
+- **The BEAM doesn't know its app.** Apple's published CoreFoundation finds an app's `Info.plist`
+  from the running program's path, and only if that is in `Contents/MacOS`. The emulator is in the
+  release. So `NSBundle.mainBundle` should have no identifier, and what depends on it, such as
+  notifications and URL schemes, should fail. This follows from the source; it wasn't seen.
+- **Not known:** whether the Dock and menu bar show the app's name, whether a document opened in
+  Finder reaches the app, and which program a camera or microphone prompt names.
 
-`entitlements_plist/1` enables the three entitlements the BEAM needs under the Hardened
-Runtime (required for notarization):
+A small native launcher that `exec`s the release would settle Rosetta, but not the third point: the
+emulator itself would have to run from `Contents/MacOS`. Settle this on a Mac before shipping.
 
-- `com.apple.security.cs.allow-jit` — lets the BEAM JIT allocate `MAP_JIT` pages.
-- `com.apple.security.cs.allow-unsigned-executable-memory` — allows executable memory outside
-  `MAP_JIT` if an OTP code path falls back.
-- `com.apple.security.cs.disable-library-validation` — allows `dlopen` of bundled NIFs (`.so`)
-  and `.dylib` files not signed by Apple or the same Team ID.
+## Signing
 
-Signing applies entitlements only to `beam.smp` and the outer `.app` bundle, not to nested
-`.so` or `.dylib` libraries.
+Every Mach-O file is signed, found by its header and not its name. Contents come before what holds
+them, and the app last. Apple accepts only programs with the *hardened runtime*, which forbids things
+the BEAM does. `beam.smp` gets these exceptions, and so does the app:
 
-## Signing order, notarizing and distribution
+| Entitlement (`com.apple.security.cs.`) | Why |
+| --- | --- |
+| `allow-jit` | The JIT's memory on Apple silicon, and its second choice on Intel |
+| `allow-unsigned-executable-memory` | On Intel the JIT first maps memory twice, which `allow-jit` doesn't cover |
+| `disable-library-validation` | NIFs, and libraries they need, that your team didn't sign; every NIF, with an ad-hoc signature |
 
-`HobDev.Release.MacOS.sign/3` finds Mach-O files by reading headers directly in Elixir
-(`HobDev.Release.MachO`, skipping symlinks) and signs inside-out:
+The fourth argument of `sign/4` changes them. The camera and microphone need
+`com.apple.security.device.camera` and `com.apple.security.device.audio-input` as well as a usage
+description. Other programs in the release get the hardened runtime without exceptions, so one with a
+JIT of its own may not run.
 
-1. Mach-O libraries and bundles (`.dylib`, `.so`) — deepest paths first, no entitlements
-2. Mach-O executables (helpers, `erlexec`, `beam.smp`) — deepest paths first; BEAM gets
-   entitlements
-3. Nested bundles (`.framework`, `.xpc`, `.appex`, `.bundle`, `.app`) — deepest first
-4. Outer `<Name>.app` bundle — with entitlements
+**Libraries from outside.** Erlang's `crypto` often links to Homebrew's OpenSSL by its full path, and
+then fails on other Macs. Before shipping, look for paths outside `/usr/lib` and `/System`:
 
-Never pass `--deep` when signing; use `verify_command/1` (`codesign --verify --deep --strict`)
-after signing.
+```sh
+find "dist/My Notes.app" -name '*.so' -exec otool -L {} + | grep -E '/(opt|usr/local|Users)/'
+```
 
-To distribute:
+## From Linux
 
-- **DMG:** `create_dmg/3` stages the signed `.app` and an `/Applications` symlink and runs
-  `hdiutil create`. Submit with `notarize/3`, then run `staple/2` on the `.dmg`.
-- **ZIP:** `create_zip/3` uses `ditto -c -k --sequesterRsrc --keepParent` (plain `zip -r` can
-  break symlinks and extended attributes). Apple cannot staple `.zip` files: notarize and
-  staple the `.app` first or ship a `.dmg`.
-
-## Signing from Linux with `rcodesign`
-
-According to the `apple-codesign` (`rcodesign`) documentation, signing `.app` bundles,
-submitting `.zip`/`.dmg` for notarization with an App Store Connect API key, and stapling work
-from Linux. Two caveats apply:
-
-- `rcodesign` cannot create `.dmg` files or inspect/sign inside an existing `.dmg` on Linux;
-  sign the `.app` before building the `.dmg` on macOS.
-- Since `rcodesign` 0.25.0, `--entitlements-xml-file` and `--code-signature-flags` do not
-  inherit to nested binaries. Use a TOML config file to scope entitlements to `beam.smp` and
-  the outer `.app`.
-
-`HobDev.Release.MacOS` runs Apple's macOS tools; `rcodesign` is not wired in yet.
+[`rcodesign`](https://github.com/indygreg/apple-platform-rs) is a separate tool that signs and
+notarizes without a Mac. It isn't used or tested here.
