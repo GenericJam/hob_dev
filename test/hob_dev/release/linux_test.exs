@@ -285,7 +285,7 @@ defmodule HobDev.Release.LinuxTest do
         )
 
       assert [{:ok, same}, {:ok, same}] = results
-      assert length(File.ls!(output)) == 2
+      assert [_deb, _tarball] = File.ls!(output)
     end
   end
 
@@ -653,22 +653,26 @@ defmodule HobDev.Release.LinuxTest do
       assert {_said, 0} = install(context.older, [prefix])
 
       File.write!(entry, "Exec=env GDK_SCALE=2 my_notes\n")
-      File.rm!(icon)
-      File.ln_s!("/nowhere", icon)
+      # Moved elsewhere and linked, as people do with dotfiles: the same content, but theirs.
+      File.rename!(icon, Path.join(prefix, "dotfile"))
+      File.ln_s!(Path.join(prefix, "dotfile"), icon)
 
       assert {said, 0} = install(context.newer, [prefix])
       assert said =~ entry <> " was changed since"
       assert said =~ icon <> " was changed since"
       assert File.read!(entry) == "Exec=env GDK_SCALE=2 my_notes\n"
-      assert File.read_link!(icon) == "/nowhere"
+      assert File.read_link!(icon) == Path.join(prefix, "dotfile")
 
       assert {said, 0} = uninstall(prefix)
       assert said =~ entry <> " was changed since"
 
-      assert prefix
-             |> files_in()
-             |> Map.reject(fn {_path, {type, _, _}} -> type == :directory end)
-             |> map_size() == 2
+      left = for {path, {type, _mode, _content}} <- files_in(prefix), type != :directory, do: path
+
+      assert Enum.sort(left) == [
+               "dotfile",
+               "share/applications/#{@id}.desktop",
+               "share/icons/" <> icon(256)
+             ]
     end
 
     test "leaves another app with the same otp_app alone", context do
@@ -811,7 +815,7 @@ defmodule HobDev.Release.LinuxTest do
 
         cases
         |> Task.async_stream(&stopped(context, &1), timeout: :infinity)
-        |> Enum.each(fn {:ok, at} -> assert is_binary(at) end)
+        |> Enum.each(fn result -> assert {:ok, :ok} = result end)
       end
     end
   end
@@ -839,7 +843,7 @@ defmodule HobDev.Release.LinuxTest do
     assert {_command, _env} = started(Path.join(prefix, "bin/my_notes"))
     assert_removable(prefix, at)
     File.rm_rf!(Path.dirname(prefix))
-    at
+    :ok
   end
 
   defp assert_removable(prefix, at) do

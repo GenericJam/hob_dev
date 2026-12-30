@@ -74,9 +74,10 @@ why when it finds:
 folders that `install.sh` had to make if they are empty. Settings, data and logs stay. So does a menu
 entry or icon that the person changed: an update leaves it as it is too, and both scripts say so.
 
-Everything is really in the hidden `lib/.<id>/`, and `lib/my_notes` is a link into it. Whenever either
-script is stopped, by a full disk or a power cut, the old version or the new one is there, and running
-either again finishes the work. The one trace that can stay is an empty `lib/`.
+Everything is really in the hidden `lib/.<id>/`, and `lib/my_notes` is a link into it. When
+`install.sh` fails or is killed, the old version or the new one is there, whole. Running either script
+again clears up what the last run left. If `uninstall.sh` is killed in its last moment, it is gone
+itself: then a small hidden folder can stay until `install.sh` runs again, or an empty `lib/`.
 
 ## AppImage and Flatpak
 

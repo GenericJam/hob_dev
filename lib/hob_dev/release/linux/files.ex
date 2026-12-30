@@ -267,10 +267,8 @@ defmodule HobDev.Release.Linux.Files do
   refresh_icons
 
   # This script and the copies in install/ go last, so that it can be run again if it is stopped.
-  for version in a b; do
-    if [ ! "$own/$version" -ef "$here" ]; then rm -rf "$own/$version"; fi
-  done
-  find "$here" -mindepth 1 -maxdepth 1 ! -name uninstall.sh ! -name install -exec rm -rf {} +
+  find "$own" -mindepth 2 -maxdepth 2 ! -samefile "$here/uninstall.sh" ! -samefile "$here/install" \
+    -exec rm -rf {} +
   case $(readlink "$home") in
     ".$id/a" | ".$id/b") rm -f "$home" ;;
   esac
