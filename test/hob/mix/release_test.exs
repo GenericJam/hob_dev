@@ -149,8 +149,9 @@ defmodule Mix.Tasks.Hob.ReleaseTest do
       if Mix.env() == :prod do
         File.write!("#{building}.new", System.pid())
         File.rename!("#{building}.new", "#{building}")
-        wait = fn wait -> File.exists?("#{go}") || (Process.sleep(50) && wait.(wait)) end
-        wait.(wait)
+        # Not for ever, in case the test ends before it.
+        Enum.find(1..1200, fn _try -> File.exists?("#{go}") || Process.sleep(50) == :never end) ||
+          raise "nobody said go"
       end
       """
     })

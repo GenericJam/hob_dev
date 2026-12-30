@@ -84,12 +84,19 @@ defmodule HobDev.Release.FactsTest do
   end
 
   property "only a name that is one plain folder passes, on every system" do
-    awkward = one_of([string(:printable, max_length: 8), string([?., ?/, ?\\, ?a, ?_, ?\n])])
+    # Something that doesn't belong in a name, wherever it is, or a start that isn't a letter.
+    plain = string([?a..?z, ?0..?9, ?_], max_length: 4)
+    wrong = member_of(["/", "\\", ".", "..", "../", "-", " ", "\n", "A", "é"])
+
+    name =
+      one_of([
+        map({plain, wrong, plain}, fn {first, wrong, last} -> first <> wrong <> last end),
+        map({member_of(["1", "_", ""]), member_of(["", "1", "_"])}, &(elem(&1, 0) <> elem(&1, 1)))
+      ])
 
     check all(
-            name <- awkward,
-            system <- member_of([:linux, :macos, :windows]),
-            name == "" or name =~ ~r/[^a-z0-9_]/ or name =~ ~r/\A[^a-z]/
+            name <- name,
+            system <- member_of([:linux, :macos, :windows])
           ) do
       {app, problems} = gather(system, [{:project, :app, String.to_atom(name)}])
       assert [sentence] = problems
