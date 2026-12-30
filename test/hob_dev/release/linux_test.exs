@@ -869,8 +869,9 @@ defmodule HobDev.Release.LinuxTest do
         before = files_in(prefix)
 
         assert {said, 1} = install(context.newer, [prefix]), "#{kind} at #{path}"
-        # mkdir's own words for lib/, which is needed for the lock.
         assert said =~ prefix <> "/" <> path
+        # Our own words too: some systems' mkdir doesn't name the folder.
+        if path == "lib", do: assert(said =~ "Can't use #{prefix}/lib.")
         assert files_in(prefix) == before, "#{kind} at #{path}"
       end
     end

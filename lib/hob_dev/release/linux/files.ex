@@ -303,7 +303,7 @@ defmodule HobDev.Release.Linux.Files do
   do
     tries=$((tries + 1))
     if [ "$tries" = 20 ]; then
-      mkdir -p "$prefix/lib"
+      mkdir -p "$prefix/lib" || true
       fail "Can't use $prefix/lib."
     fi
   done
