@@ -64,7 +64,12 @@ defmodule HobDev.MixProject do
         "GitHub" => @source_url,
         "Changelog" => @source_url <> "/blob/main/CHANGELOG.md"
       },
-      files: ~w(lib .formatter.exs mix.exs README.md CHANGELOG.md LICENSE)
+      # The launcher file by file: cargo's target/ may be beside its source.
+      files:
+        ~w(lib .formatter.exs mix.exs README.md CHANGELOG.md LICENSE) ++
+          ~w(priv/windows_launcher/.cargo priv/windows_launcher/src) ++
+          ~w(priv/windows_launcher/Cargo.toml priv/windows_launcher/Cargo.lock) ++
+          ~w(priv/windows_launcher/build.rs)
     ]
   end
 
