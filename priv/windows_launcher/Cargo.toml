@@ -1,0 +1,18 @@
+[package]
+name = "hob_launcher"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Starts a hob app's release on Windows without a console window"
+publish = false
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true

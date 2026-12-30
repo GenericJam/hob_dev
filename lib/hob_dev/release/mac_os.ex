@@ -13,7 +13,7 @@ defmodule HobDev.Release.MacOS do
 
   require Logger
 
-  alias HobDev.Release.{App, MachO}
+  alias HobDev.Release.{App, MachO, XML}
 
   @typedoc """
   A document type the app opens. `:extensions` and `:content_types` (uniform type identifiers)
@@ -305,19 +305,6 @@ defmodule HobDev.Release.MacOS do
   @spec sh_quote(String.t()) :: String.t()
   def sh_quote(value), do: "'" <> String.replace(value, "'", "'\\''") <> "'"
 
-  # Without the characters XML can't hold.
-  defp xml_escape(value) do
-    value
-    |> String.replace_invalid("")
-    |> String.replace(
-      ~r/[^\x{9}\x{A}\x{D}\x{20}-\x{D7FF}\x{E000}-\x{FFFD}\x{10000}-\x{10FFFF}]/u,
-      ""
-    )
-    |> String.replace("&", "&amp;")
-    |> String.replace("<", "&lt;")
-    |> String.replace(">", "&gt;")
-  end
-
   # A dictionary is a list of pairs, so that keys keep their order.
   defp plist(pairs) do
     """
@@ -334,7 +321,7 @@ defmodule HobDev.Release.MacOS do
 
     entries =
       Enum.map_join(pairs, "\n", fn {key, value} ->
-        "#{inner}<key>#{xml_escape(key)}</key>\n#{plist_value(value, inner)}"
+        "#{inner}<key>#{XML.escape(key)}</key>\n#{plist_value(value, inner)}"
       end)
 
     "#{indent}<dict>\n#{entries}\n#{indent}</dict>"
@@ -348,7 +335,7 @@ defmodule HobDev.Release.MacOS do
   defp plist_value(false, indent), do: "#{indent}<false/>"
 
   defp plist_value(text, indent) when is_binary(text),
-    do: "#{indent}<string>#{xml_escape(text)}</string>"
+    do: "#{indent}<string>#{XML.escape(text)}</string>"
 
   # ── The bundle ─────────────────────────────────────────────────────────────
 
