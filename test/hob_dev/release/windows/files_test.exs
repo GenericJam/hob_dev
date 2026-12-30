@@ -232,7 +232,7 @@ defmodule HobDev.Release.Windows.FilesTest do
         "erl_crash.dump",
         "bin/erl_crash.dump",
         "tmp/sample_notes-1.0.0.runtime.config",
-        "lib/gpui_native-0.1.0/priv/native/gpui_nif.dll"
+        "lib/hob_native-0.1.0/priv/native/hob_nif.dll"
       ]
 
       wanted = [
@@ -241,15 +241,15 @@ defmodule HobDev.Release.Windows.FilesTest do
         "lib/notes-1.0.0/priv/tmp/default.txt",
         "lib/notes-1.0.0/priv/inspector.dll",
         "lib/notes-1.0.0/priv/erl_crash.dump",
-        "lib/gpui_native-0.1.0/priv/native/gpui_nif_vanilla.dll",
-        "lib/gpui_native-0.1.0/priv/native/gpui_nif_vanilla-inspect.dll"
+        "lib/hob_native-0.1.0/priv/native/hob_nif_vanilla.dll",
+        "lib/hob_native-0.1.0/priv/native/hob_nif_vanilla-inspect.dll"
       ]
 
       assert Enum.sort(Files.unwanted(Enum.shuffle(unwanted ++ wanted))) == Enum.sort(unwanted)
     end
 
     test "a plain library that is the only one stays" do
-      assert Files.unwanted(["lib/gpui_native-0.1.0/priv/native/gpui_nif.dll"]) == []
+      assert Files.unwanted(["lib/hob_native-0.1.0/priv/native/hob_nif.dll"]) == []
     end
   end
 

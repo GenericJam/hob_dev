@@ -311,7 +311,7 @@ defmodule HobDev.Release.MacOSTest do
   end
 
   describe "unshipped/1" do
-    @native "lib/gpui_native-0.2.0/priv/native/"
+    @native "lib/hob_native-0.2.0/priv/native/"
 
     test "drops crash dumps, instrumented emulators and Rustler's spare copy" do
       dropped = [
@@ -319,7 +319,7 @@ defmodule HobDev.Release.MacOSTest do
         "erl_crash.dump",
         "erts-17.1/bin/beam.debug.smp",
         "erts-17.1/bin/beam.lcnt.emu",
-        @native <> "gpui_nif.so"
+        @native <> "hob_nif.so"
       ]
 
       kept = [
@@ -328,17 +328,17 @@ defmodule HobDev.Release.MacOSTest do
         "lib/notes-1.0/ebin/Elixir.Notes.Debug.beam",
         "lib/notes-1.0/priv/beam.debug.smp",
         "lib/notes-1.0/priv/erl_crash.dump",
-        "lib/notes-1.0/priv/native/gpui_nif.so",
-        "lib/notes-1.0/priv/native/gpui_nif_x.so",
-        @native <> "gpui_nif_vanilla.so"
+        "lib/notes-1.0/priv/native/hob_nif.so",
+        "lib/notes-1.0/priv/native/hob_nif_x.so",
+        @native <> "hob_nif_vanilla.so"
       ]
 
       assert Enum.sort(MacOS.unshipped(dropped ++ kept)) == Enum.sort(dropped)
     end
 
     test "keeps the inspector's library beside a production one: a dev release loads it" do
-      files = for name <- ~w(vanilla vanilla-inspect), do: @native <> "gpui_nif_#{name}.so"
-      assert MacOS.unshipped([@native <> "gpui_nif.so" | files]) == [@native <> "gpui_nif.so"]
+      files = for name <- ~w(vanilla vanilla-inspect), do: @native <> "hob_nif_#{name}.so"
+      assert MacOS.unshipped([@native <> "hob_nif.so" | files]) == [@native <> "hob_nif.so"]
     end
 
     property "whichever library a release loads stays, whatever else was built" do
@@ -354,21 +354,21 @@ defmodule HobDev.Release.MacOSTest do
               source_build? <- boolean(),
               spare? <- boolean()
             ) do
-        source = &"#{@native}gpui_nif_#{&1}.so"
-        downloaded = &"#{@native}libgpui_nif-v1-nif-2.15-aarch64-apple-darwin--#{&1}.so"
+        source = &"#{@native}hob_nif_#{&1}.so"
+        downloaded = &"#{@native}libhob_nif-v1-nif-2.15-aarch64-apple-darwin--#{&1}.so"
         name = if source_build?, do: source, else: downloaded
 
         files =
           [name.(loaded)] ++
             Enum.flat_map(others, &[source.(&1), downloaded.(&1)]) ++
-            if(spare?, do: [@native <> "gpui_nif.so"], else: [])
+            if(spare?, do: [@native <> "hob_nif.so"], else: [])
 
         refute name.(loaded) in MacOS.unshipped(files)
       end
     end
 
     test "keeps a plain library that is the only one" do
-      assert MacOS.unshipped([@native <> "gpui_nif.so"]) == []
+      assert MacOS.unshipped([@native <> "hob_nif.so"]) == []
     end
   end
 
@@ -722,7 +722,7 @@ defmodule HobDev.Release.MacOSTest do
       icon = Path.join(app.icons_dir, "icon.icns")
       File.rm!(icon)
       assert {:error, "There is no icon at " <> rest} = MacOS.package(app, out)
-      assert String.starts_with?(rest, icon <> ". mix gpui.icon --platforms")
+      assert String.starts_with?(rest, icon <> ". mix hob.icon --platforms")
     end
 
     test "keeps the earlier bundle when it can't make a new one", %{
