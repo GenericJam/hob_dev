@@ -7,5 +7,6 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- The repository: project file, checks (`mix ci`), CI, and the first decision record. There is
-  no library code yet.
+- The repository: project file, checks (`mix ci`), CI, and the first decision record.
+- `HobDev.Release.MacOS`: a macOS app bundle from a finished `mix release`, with signing,
+  notarizing, and a disk image or zip. Not yet run on a Mac.

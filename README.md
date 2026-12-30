@@ -6,8 +6,13 @@ hob_dev is to hob what mob_dev is to mob.
 
 ## Status
 
-**Nothing described here is implemented in this repository yet.** It holds the project setup and a
-decision record. There is no package on Hex and no `mix hob.*` task to run.
+**Only packaging has begun.** There is no package on Hex and no `mix hob.*` task to run.
+
+- `HobDev.Release.MacOS` makes a macOS app bundle from a finished `mix release`, with the steps to
+  sign, notarize and wrap it. **It has not run on a Mac yet**; see
+  [docs/release-macos.md](https://github.com/GenericJam/hob_dev/blob/main/docs/release-macos.md).
+
+Nothing else described on this page is implemented here yet.
 
 - The tools hob_dev will inherit work today, under their old names, in the GPUI fork that hob starts
   from: [GenericJam/gpui, `apps/gpui_dev`](https://github.com/GenericJam/gpui/tree/carascan/apps/gpui_dev).

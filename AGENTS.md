@@ -3,9 +3,11 @@
 You're in **hob_dev**, the development tools for hob, a desktop UI framework for Elixir drawn with
 GPUI. Read this before changing anything.
 
-**There is no library code here yet.** It arrives when `apps/gpui_dev` is imported from the GPUI fork
-(step 2 of the [roadmap](https://github.com/GenericJam/hob/issues/1)). Don't add modules, tasks or
-stubs to stand in for it. The README describes the goal; its Status section says what exists.
+**Most of the library isn't here yet.** The packagers in `lib/hob_dev/release/` are the first part;
+their pages in `docs/` say what has never run on the system it is for. The rest arrives when
+`apps/gpui_dev` is imported from the GPUI fork (step 2 of the
+[roadmap](https://github.com/GenericJam/hob/issues/1)). Don't add modules, tasks or stubs to stand in
+for it. The README describes the goal; its Status section says what exists.
 
 ## Three repositories
 
