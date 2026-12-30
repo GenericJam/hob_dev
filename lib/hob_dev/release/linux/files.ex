@@ -61,8 +61,9 @@ defmodule HobDev.Release.Linux.Files do
   here=$(dirname "$0")
   # erlexec starts epmd as soon as it reads a name, also when it only lists the arguments.
   arguments=$("$here/erl-start" -start_epmd false -emu_args_exit "$@")
-  # What follows -extra is for the app.
-  if printf '%s\n' "$arguments" | sed '/^-extra$/q' | grep -qxE -e '-s?name'; then
+  # Everywhere, also after -extra, where a name would only be the app's: an argument with a line
+  # break in it can look like -extra, and launch passes none on.
+  if printf '%s\n' "$arguments" | grep -qxE -e '-s?name'; then
     echo "Not started: env.sh, vm.args or a variable turns Erlang distribution on (-name or -sname)." >&2
     exit 1
   fi
@@ -117,9 +118,13 @@ defmodule HobDev.Release.Linux.Files do
           *) return 1 ;;
         esac
         ;;
-      # Written down before it was made. The name is looked at too, as a full disk can cut the
-      # path short, to that of a folder.
-      "$temp") case ${1##*/} in ".$id."??????????) ;; *) return 1 ;; esac ;;
+      # Written down before it was made. The path is looked at too, as a full disk can cut it
+      # short, to that of a folder.
+      "$temp")
+        case $1 in */../*) return 1 ;; "$prefix"/*) ;; *) return 1 ;; esac
+        case ${1##*/} in ".$id."??????????) ;; *) return 1 ;; esac
+        [ -L "$1" ] || [ ! -d "$1" ]
+        ;;
       # In share/: as it was put there. Otherwise it is the person's, also if it began as ours.
       *)
         [ -f "$1" ] && [ ! -L "$1" ] &&
@@ -131,12 +136,21 @@ defmodule HobDev.Release.Linux.Files do
 
   remove() { if ours "$1"; then rm -rf "$1"; fi; }
 
+  # `note FILE LINE...` writes a file of our own folder, and never through a link.
+  note() {
+    note=$1
+    shift
+    if [ -L "$note" ]; then remove "$note"; fi
+    printf '%s\n' "$@" > "$note"
+  }
+
   # `put file SOURCE PATH` or `put link TEXT PATH`, in one step. What isn't ours stays.
   put() {
     free "$3" || ours "$3" || return 0
+    if [ "$1" = file ] && cmp -s "$2" "$3"; then return; fi
     mkdir -p "${3%/*}"
     temp=$(mktemp -u "${3%/*}/.$id.XXXXXXXXXX")
-    printf '%s\n' "$temp" > "$own/temp"
+    note "$own/temp" "$temp"
     if [ "$1" = link ]; then ln -sT "$2" "$temp"; else cp -T "$2" "$temp"; fi
     mv -fT "$temp" "$3"
     remove "$own/temp"
@@ -159,9 +173,10 @@ defmodule HobDev.Release.Linux.Files do
     was=$prefix made= temp= current=
     if recorded; then
       was=$(sed -n 2p "$own/record")
+      was=${was:-$prefix}
       made=$(sed 1,2d "$own/record" | moved)
     fi
-    if ours "$own" && [ -f "$own/temp" ]; then temp=$(moved < "$own/temp"); fi
+    if ours "$own" && [ -f "$own/temp" ] && [ ! -L "$own/temp" ]; then temp=$(moved < "$own/temp"); fi
     case $(readlink "$home") in
       ".$id/a") current=a ;;
       ".$id/b") current=b ;;
@@ -303,7 +318,7 @@ defmodule HobDev.Release.Linux.Files do
     lacking "bin/$app" $(shared "$source") $(shared "$own/a") $(shared "$own/b")
   } | sed '/^$/d' | LC_ALL=C sort -ru)
   record() {
-    printf '%s\n' "$mark" "$1" "$made" > "$own/record.new"
+    note "$own/record.new" "$mark" "$1" "$made"
     mv -fT "$own/record.new" "$own/record"
   }
 
@@ -548,8 +563,8 @@ defmodule HobDev.Release.Linux.Files do
     homepage = if app.homepage, do: "Homepage: #{app.homepage}\n", else: ""
     body = app |> paragraphs() |> Enum.map_join("\n .", &"\n #{&1}")
 
-    # GPUI opens the Vulkan loader while running, so dpkg-shlibdeps can't see it. By name, as
-    # NVIDIA's driver doesn't bring it. Not in Depends, as GPUI can also draw with OpenGL.
+    # hob opens the Vulkan loader while running, so dpkg-shlibdeps can't see it. By name, as
+    # NVIDIA's driver doesn't bring it. Not in Depends, as hob can also draw with OpenGL.
     """
     Package: #{package_name(app)}
     Version: #{debian_version(app.version)}

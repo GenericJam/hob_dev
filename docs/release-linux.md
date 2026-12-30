@@ -37,7 +37,7 @@ The packaged app never starts with a node name, so other programs can't connect 
 - **Refused when packaging:** the same check, by running the packaged copy's `launch` up to where
   Erlang would start. This runs your `env.sh`, in an empty home folder.
 
-The app's own code can still call `Node.start/2`. That isn't checked, and has no `epmd` to find.
+The app's own code can still call `Node.start/2`, which works if some program has an `epmd` running.
 
 ## What is in them
 
@@ -61,7 +61,7 @@ The app's own code can still call `Node.start/2`. That isn't checked, and has no
 - The `.deb`'s maintainer is the app's publisher. Debian expects `Name <address>`; pass
   `maintainer:` if the publisher has no address.
 
-`launch` sets `RELEASE_TMP` to a private folder in `$XDG_RUNTIME_DIR`, or in `~/.cache/my_notes`
+`launch` sets `RELEASE_TMP` to a private folder in `$XDG_RUNTIME_DIR`, or to `~/.cache/my_notes/tmp`
 without one, and crash dumps go to `~/.cache/my_notes/erl_crash.dump`: the installed release can be
 read-only. It takes no arguments, because the release's `start` command drops them.
 
@@ -92,7 +92,7 @@ itself: then a small hidden folder can stay until `install.sh` runs again, or an
 That folder is the app's. What you add in its `a` or `b` goes with the next update.
 
 Two runs at once take turns, by a lock on `lib/`. It ends with the script, also when that is killed.
-A few network drives have no such locks; the scripts say so and go on.
+Where that can't be had, on some network drives or without `flock`, the scripts say so and go on.
 
 ## AppImage and Flatpak
 

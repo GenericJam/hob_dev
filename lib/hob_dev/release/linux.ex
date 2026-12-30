@@ -17,7 +17,7 @@ defmodule HobDev.Release.Linux do
   }
 
   # The machine number in a program's ELF header, with Debian's name for it, the one in the
-  # tarball's name and the one of the folder with its libraries. GPUI has no builds for others.
+  # tarball's name and the one of the folder with its libraries. hob has no builds for others.
   @machines %{
     0x3E => {"amd64", "x64", "x86_64-linux-gnu"},
     0xB7 => {"arm64", "arm64", "aarch64-linux-gnu"}
@@ -273,7 +273,8 @@ defmodule HobDev.Release.Linux do
     write!(Path.join(bin, "erl"), Files.erl_script("echo '#{reached}'"), 0o755)
 
     # Nothing goes to the folders of whoever is packaging.
-    env = [{"HOME", home}, {"XDG_CACHE_HOME", nil}, {"XDG_RUNTIME_DIR", nil}]
+    xdg = for {"XDG_" <> _rest = name, _value} <- System.get_env(), do: {name, nil}
+    env = [{"HOME", home} | xdg]
     result = run("timeout", ["60", Path.join(release, "launch")], env: env)
     write!(Path.join(bin, "erl"), Files.erl_script(), 0o755)
 
@@ -522,6 +523,8 @@ defmodule HobDev.Release.Linux do
 
   # It fails when it doesn't know one of the files, and lists the others all the same, as
   # `libc6:amd64: /lib/x86_64-linux-gnu/libc.so.6`.
+  defp packaged([]), do: MapSet.new()
+
   defp packaged(files) do
     {_result, output} = run("dpkg-query", ["--search" | files])
 

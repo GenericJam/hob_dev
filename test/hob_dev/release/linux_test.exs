@@ -460,7 +460,10 @@ defmodule HobDev.Release.LinuxTest do
             {"env.sh", ~S(export ELIXIR_ERL_OPTIONS="-sname notes")},
             {"vm.args", "-sname notes"},
             {"vm.args", "+Bd -name notes@127.0.0.1"},
-            {"vm.args", "-args_file #{Path.join(tmp, "outer.args")}"}
+            {"vm.args", "-args_file #{Path.join(tmp, "outer.args")}"},
+            # As erlexec lists them, the line break makes a line that is -extra.
+            {"vm.args", ~s(-config "a\n-extra"\n-sname notes)},
+            {"env.sh", ~S(export ERL_FLAGS="-extra -sname notes")}
           ] do
         with_line(app, file, line, fn ->
           assert {:error, message} = Linux.package(app, output), "accepted #{line}"
@@ -474,7 +477,7 @@ defmodule HobDev.Release.LinuxTest do
       for {file, line} <- [
             {"env.sh", ~s(export RELEASE_DISTRIBUTION="none")},
             {"env.sh", ~S(export RELEASE_DISTRIBUTION="${RELEASE_DISTRIBUTION:-none}")},
-            {"env.sh", ~S(export ERL_FLAGS="+Bd -kernel name -extra -sname notes")},
+            {"env.sh", ~S(export ERL_FLAGS="+Bd -kernel name sname")},
             {"vm.args", "# -sname notes"}
           ] do
         with_line(app, file, line, fn ->
@@ -483,6 +486,26 @@ defmodule HobDev.Release.LinuxTest do
 
         File.rm_rf!(output)
       end
+    end
+
+    test "to give env.sh a folder of whoever is packaging", context do
+      theirs = Path.join(context.tmp_dir, "theirs")
+      File.mkdir_p!(theirs)
+
+      names = ~w(HOME XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR XDG_STATE_HOME)
+
+      probe =
+        ~S{for d in "$HOME" $(env | sed -n 's/^XDG_[A-Z_]*=//p'); do touch "$d/leaked"; done}
+
+      env = Map.new(names, &{&1, theirs})
+      before = Map.new(names, &{&1, System.get_env(&1)})
+      System.put_env(env)
+      on_exit(fn -> System.put_env(before) end)
+
+      with_line(context.app, "env.sh", probe, fn ->
+        assert {:ok, _result} = Linux.package(context.app, context.output)
+        assert File.ls!(theirs) == []
+      end)
     end
 
     test "a release that doesn't start, or doesn't start Erlang", %{app: app, output: output} do
@@ -881,6 +904,57 @@ defmodule HobDev.Release.LinuxTest do
       assert File.read!(Path.join(prefix, "bin/mine")) == "theirs"
     end
 
+    test "follows no link in lib/.<id>, and no path out of the folder", context do
+      name = ".#{@id}.1234567890"
+      outside = Path.join(context.tmp_dir, "outside")
+      put(outside, name, "theirs", 0o644)
+      put(outside, "noted", Path.join(outside, name) <> "\n", 0o644)
+      before = files_in(outside)
+
+      for path <- [Path.join(outside, name), :up, :link], script <- [:install, :uninstall] do
+        prefix = Path.join(context.tmp_dir, "prefix")
+        own = Path.join(prefix, "lib/.#{@id}")
+        assert {_said, 0} = install(context.older, [prefix])
+
+        case path do
+          :up -> File.write!(Path.join(own, "temp"), prefix <> "/../outside/#{name}\n")
+          :link -> File.ln_s!(Path.join(outside, "noted"), Path.join(own, "temp"))
+          path -> File.write!(Path.join(own, "temp"), path <> "\n")
+        end
+
+        File.ln_s!(Path.join(outside, "noted"), Path.join(own, "record.new"))
+        if script == :install, do: assert({_said, 0} = install(context.newer, [prefix]))
+        assert {_said, 0} = uninstall(prefix)
+        assert files_in(outside) == before, "#{path}, #{script}"
+        refute File.exists?(prefix)
+      end
+    end
+
+    test "a folder by the name of a file being put stays", context do
+      prefix = Path.join(context.tmp_dir, "prefix")
+      folder = "bin/.#{@id}.1234567890"
+      assert {_said, 0} = install(context.newer, [prefix])
+      put(prefix, folder <> "/mine", "theirs", 0o644)
+      put(prefix, "lib/.#{@id}/temp", Path.join(prefix, folder) <> "\n", 0o644)
+      assert {_said, 0} = uninstall(prefix)
+      assert File.read!(Path.join(prefix, folder <> "/mine")) == "theirs"
+    end
+
+    test "a record without its folder doesn't make /lib/<app> the app's", context do
+      prefix = Path.join(context.tmp_dir, "prefix")
+      assert {_said, 0} = install(context.newer, [prefix])
+      record = Path.join(prefix, "lib/.#{@id}/record")
+      [mark, _prefix | made] = record |> File.read!() |> String.split("\n")
+      File.write!(record, Enum.join([mark, "" | made], "\n"))
+      link = Path.join(prefix, "bin/sample_notes")
+      File.rm!(link)
+      File.ln_s!("/lib/sample_notes/launch", link)
+
+      assert {said, 1} = install(context.newer, [prefix])
+      assert said =~ "bin/sample_notes is there already"
+      assert File.read_link!(link) == "/lib/sample_notes/launch"
+    end
+
     defp foreign(prefix, path, kind) do
       full = Path.join(prefix, path)
       File.mkdir_p!(Path.dirname(full))
@@ -977,6 +1051,17 @@ defmodule HobDev.Release.LinuxTest do
 
       assert {_said, 0} = uninstall(prefix)
       refute File.exists?(prefix)
+    end
+
+    test "an update doesn't write a file again that is the same", context do
+      prefix = Path.join(context.tmp_dir, "prefix")
+      metainfo = Path.join(prefix, "share/metainfo/#{@id}.metainfo.xml")
+      icon = Path.join(prefix, "share/icons/" <> icon(256))
+      assert {_said, 0} = install(context.newer, [prefix])
+      before = for file <- [metainfo, icon], do: File.stat!(file).inode
+
+      assert {_said, 0} = install(context.newer, [prefix])
+      assert for(file <- [metainfo, icon], do: File.stat!(file).inode) == before
     end
 
     test "uninstall.sh does nothing where the app wasn't installed", context do

@@ -24,15 +24,18 @@ that runs as somebody else's user deletes folders, so what it may delete had to 
 - **`uninstall.sh` takes no folder.** An argument could name the wrong one, and an empty variable is
   one. It is installed with the app and finds the rest from its own place.
 - **All that `install.sh` owns is in `lib/.<identifier>/`:** the release in `a` or `b`, and a record of
-  the folders it had to make, written before they are made. `lib/<app>` is a link to `a` or `b`, so an
+  the folders it had to make. All but `lib/` and those above it, where the record itself goes, are
+  written down before they are made. `lib/<app>` is a link to `a` or `b`, so an
   update switches in one step. A first version deleted the old folder in place; stopped there, it
   left a half that neither script recognised.
 - **A file in `share/` is ours if it is what we wrote,** which a copy inside the release tells.
   Anything else there is the person's, also an entry of ours that they edited: it is never replaced or
   removed. A list of names wouldn't tell the two apart.
-- **One function, `ours`, decides what the scripts may write to or remove,** by what is at the path
-  itself: the text of a link, the first line of the record, the content of a file. A name proves
-  nothing, and links aren't followed. Everything is checked before the first change.
+- **One function, `ours`, decides what the scripts may write to or remove** outside
+  `lib/.<identifier>/`, and whether that folder is theirs. It goes by what is at the path itself: the text of a link, the
+  first line of the record, the content of a file. Only for a file that was being put when a run was
+  stopped, and so can be half written, does it go by the path, which was noted before. Links aren't
+  followed. Everything is checked before the first change.
 - **The lock is `flock` on `lib/`** rather than a file or folder: it can't be left behind by a crash.
 - **A library that only the build machine has is an error,** not a warning: the app wouldn't start.
   The packager looks each one up itself, from `readelf` and `dpkg-query`, because `dpkg-shlibdeps`
