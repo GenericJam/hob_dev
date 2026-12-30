@@ -7,6 +7,10 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The development server from hob's repository: `mix hob.server` (MCP and dashboard), `hob.smoke`,
+  `hob.monkey`, `hob.record` and `hob.gen.flow_test`. Names and behaviour are unchanged; apps now
+  depend on this repository for them. What changed before the move is in
+  [docs/changelog-before-the-import.md](https://github.com/GenericJam/hob_dev/blob/main/docs/changelog-before-the-import.md).
 - The repository: project file, checks (`mix ci`), CI, and the first decision record.
 - `HobDev.Release.MacOS`: a macOS app bundle from a finished `mix release`, with signing,
   notarizing, and a disk image or zip. Frameworks in an app's `priv` are signed too. Signing with a

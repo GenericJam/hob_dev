@@ -32,26 +32,21 @@ send one report and I'll coordinate the fixes.
 
 ## Supported versions
 
-hob_dev has no release and no library code yet. Until the first release, fixes go
+hob_dev has no release yet. Until the first one, fixes go
 to the `main` branch. After it, while hob_dev is pre-1.0, they go into the next
 release only, and older versions don't get backports.
-
-The tools it will inherit are in
-[GenericJam/gpui](https://github.com/GenericJam/gpui/tree/carascan/apps/gpui_dev)
-for now. Report problems in them to the same email address.
 
 ## Scope
 
 hob_dev is meant to run on a developer's machine with their permissions, start
-apps, drive them, and later push code to other machines. This is the scope for
-those tools as they arrive.
+apps, drive them, and later push code to other machines.
 
 **In scope:**
 
 - **The development server and dashboard:** access without the token, listeners
   bound more widely than intended, and requests that a web page in the
   developer's browser can make to them.
-- **Pushing code to a target,** once it exists: a host program that accepts code
+- **Pushing code to a target:** a host program that accepts code
   or commands from someone it shouldn't, and leaked or predictable credentials.
 - **Data that comes from an app, a target or a recorded file:** unsafe handling
   in the dashboard, trace viewer or flow runner.

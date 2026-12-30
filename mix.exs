@@ -4,6 +4,9 @@ defmodule HobDev.MixProject do
   @version "0.1.0-dev"
   @source_url "https://github.com/GenericJam/hob_dev"
 
+  # hob isn't on Hex yet. To move to a newer one: change the commit, `mix deps.update hob`.
+  @hob_ref "c70a476a75462fd5b55ce9b8640f72dba98e04c1"
+
   def project do
     [
       app: :hob_dev,
@@ -44,6 +47,12 @@ defmodule HobDev.MixProject do
   # mix_unused is left out on purpose: 0.4.1 crashes on OTP 28 and later.
   defp deps do
     [
+      hob(),
+      {:phoenix, "~> 1.8"},
+      {:phoenix_live_view, "~> 1.2.8"},
+      # The HTTP server for `mix hob.server` only: the other tasks need none, so an app
+      # that runs the server adds Bandit itself.
+      {:bandit, "~> 1.5", optional: true},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:ex_slop, "~> 0.4", only: [:dev, :test], runtime: false},
       {:jump_credo_checks, "~> 0.1.0", only: [:dev, :test], runtime: false},
@@ -57,6 +66,17 @@ defmodule HobDev.MixProject do
     ]
   end
 
+  # HOB_CHECKOUT names a checkout of the hob repository, for work on both at once.
+  defp hob do
+    case System.get_env("HOB_CHECKOUT") do
+      unset when unset in [nil, ""] ->
+        {:hob, git: "https://github.com/GenericJam/hob.git", ref: @hob_ref, sparse: "apps/hob"}
+
+      checkout ->
+        {:hob, path: Path.join(Path.expand(checkout), "apps/hob")}
+    end
+  end
+
   defp package do
     [
       licenses: ["MIT"],
@@ -66,7 +86,7 @@ defmodule HobDev.MixProject do
       },
       # The launcher file by file: cargo's target/ may be beside its source.
       files:
-        ~w(lib .formatter.exs mix.exs README.md CHANGELOG.md LICENSE) ++
+        ~w(lib docs .formatter.exs mix.exs README.md CHANGELOG.md LICENSE) ++
           ~w(priv/windows_launcher/src priv/windows_launcher/build.rs) ++
           ~w(priv/windows_launcher/Cargo.toml priv/windows_launcher/Cargo.lock)
     ]
@@ -78,6 +98,7 @@ defmodule HobDev.MixProject do
       source_url_pattern: @source_url <> "/blob/main/%{path}#L%{line}",
       extras: [
         "README.md": [title: "hob_dev"],
+        "docs/dev-server.md": [title: "Server, smoke, monkey and recorder"],
         "CHANGELOG.md": [title: "Changelog"]
       ]
     ]
