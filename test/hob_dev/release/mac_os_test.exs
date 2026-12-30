@@ -46,7 +46,7 @@ defmodule HobDev.Release.MacOSTest do
       plist =
         [version: "1.2.3"]
         |> sample_app()
-        |> MacOS.info_plist(
+        |> info_plist(
           [
             minimum_system_version: "14.0",
             build_version: "42",
@@ -58,7 +58,6 @@ defmodule HobDev.Release.MacOSTest do
           ],
           [:x86_64, :arm64]
         )
-        |> read_plist!()
 
       assert plist == %{
                "CFBundleName" => "Sample Notes",
@@ -90,7 +89,7 @@ defmodule HobDev.Release.MacOSTest do
     end
 
     test "leaves out what it isn't given" do
-      plist = read_plist!(MacOS.info_plist(sample_app()))
+      plist = info_plist(sample_app())
       assert plist["LSMinimumSystemVersion"] == "13.0"
 
       for key <- ["LSArchitecturePriority", "CFBundleDocumentTypes"],
@@ -99,18 +98,17 @@ defmodule HobDev.Release.MacOSTest do
 
     property "any text comes back as it was, less what XML can't hold" do
       check all(
-              name <- string(:printable, max_length: 40),
+              name <- string(:printable, min_length: 1, max_length: 40),
               reason <- awkward_text(),
               extension <- string([?a..?z, ?&, ?<], min_length: 1)
             ) do
         plist =
           [name: name]
           |> sample_app()
-          |> MacOS.info_plist(
+          |> info_plist(
             usage_descriptions: %{"NSCameraUsageDescription" => reason},
             document_types: [%{name: name, extensions: [extension]}]
           )
-          |> read_plist!()
 
         assert plist["CFBundleName"] == representable(name)
         assert plist["NSCameraUsageDescription"] == representable(reason)
@@ -133,32 +131,43 @@ defmodule HobDev.Release.MacOSTest do
             ) do
         numbers = "#{major}.#{minor}.#{patch}"
         app = sample_app(version: numbers <> pre <> build)
-        plist = read_plist!(MacOS.info_plist(app))
+        plist = info_plist(app)
 
         assert plist["CFBundleShortVersionString"] == numbers
         assert plist["CFBundleVersion"] == numbers
       end
     end
 
-    test "refuses what macOS would misread" do
+    test "refuses what macOS would misread, and says what it wants instead" do
       app = sample_app()
 
-      for options <- [
-            [build_version: "1.0.0-rc.1"],
-            [build_version: "1.2.3.4"],
-            [build_version: "1\n"],
-            [minimum_system_version: "Ventura"],
-            [usage_descriptions: %{"NSCameraUsage" => "typo"}],
-            [document_types: [%{name: "Nothing"}]],
-            [document_types: [%{name: "Note", extentions: ["note"], extensions: ["note"]}]],
-            [minimum_sytem_version: "14.0"]
-          ],
-          do: assert_raise(ArgumentError, fn -> MacOS.info_plist(app, options) end)
+      for {options, said} <- [
+            {[build_version: "1.0.0-rc.1"], ~s(build_version must be one to three numbers)},
+            {[build_version: "1.2.3.4"], ~s(not "1.2.3.4")},
+            {[build_version: "1\n"], "one to three numbers"},
+            {[minimum_system_version: "Ventura"], "minimum_system_version must be"},
+            {[usage_descriptions: %{"NSCameraUsage" => "typo"}], ~s("NSCameraUsage")},
+            {[document_types: [%{name: "Nothing"}]], ":extensions or :content_types"},
+            {[document_types: [%{name: "Nothing", extensions: [], content_types: []}]],
+             "Nothing"},
+            {[document_types: [%{name: "Any", extensions: ["."]}]], "Any"},
+            {[document_types: [%{extensions: ["note"]}]], "needs a :name"},
+            {[document_types: [%{name: "Note", extentions: ["note"], extensions: ["note"]}]],
+             "extentions"},
+            {[minimum_sytem_version: "14.0"],
+             "Unknown options for a Mac app: minimum_sytem_version"}
+          ] do
+        assert {:error, sentence} = MacOS.info_plist(app, options)
+        assert sentence =~ said
+      end
+
+      assert MacOS.info_plist(sample_app(version: "1.0")) ==
+               {:error, ~s(The app's version must be like 1.2.3, not "1.0".)}
 
       for identifier <- ["", "notes", "com.example.my_notes", "com..notes", "com.example.x\n"] do
-        assert_raise ArgumentError, ~r/bundle identifier/, fn ->
-          MacOS.info_plist(sample_app(identifier: identifier))
-        end
+        assert {:error, sentence} = MacOS.info_plist(sample_app(identifier: identifier))
+        assert sentence =~ "like com.example.my-notes"
+        assert sentence =~ inspect(identifier)
       end
     end
   end
@@ -210,7 +219,7 @@ defmodule HobDev.Release.MacOSTest do
         paths = MacOS.layout(app, Path.join(dir, folder))
 
         write_tree!("/", %{
-          paths.launcher => MacOS.launcher_script(app),
+          paths.launcher => launcher(app),
           Path.join([paths.release, "bin", otp_app]) => @report
         })
 
@@ -234,7 +243,7 @@ defmodule HobDev.Release.MacOSTest do
       paths = MacOS.layout(app, dir)
 
       write_tree!("/", %{
-        paths.launcher => MacOS.launcher_script(app),
+        paths.launcher => launcher(app),
         Path.join([paths.release, "bin", app.otp_app]) => @report
       })
 
@@ -251,10 +260,47 @@ defmodule HobDev.Release.MacOSTest do
       assert output |> String.split("\n") |> hd() == Integer.to_string(pid)
     end
 
+    test "finds its app when started by a relative path under a CDPATH", %{tmp_dir: dir} do
+      app = sample_app()
+      launcher = "Sample Notes.app/Contents/MacOS/Sample Notes"
+
+      write_tree!(dir, %{
+        launcher => launcher(app),
+        "Sample Notes.app/Contents/Resources/release/bin/sample_notes" => @report
+      })
+
+      assert {output, 0} =
+               System.cmd("sh", ["-c", ~s("$0"), launcher],
+                 cd: dir,
+                 env: [{"CDPATH", dir}, {"TMPDIR", dir}]
+               )
+
+      assert output =~ "start\nnone\n"
+    end
+
+    test "doesn't start the release without its temporary folder", %{tmp_dir: dir} do
+      app = sample_app()
+      paths = MacOS.layout(app, dir)
+
+      write_tree!("/", %{
+        paths.launcher => launcher(app),
+        Path.join([paths.release, "bin", app.otp_app]) => @report,
+        Path.join(dir, "file") => ""
+      })
+
+      {output, status} =
+        System.cmd(paths.launcher, [],
+          env: [{"TMPDIR", Path.join(dir, "file")}],
+          stderr_to_stdout: true
+        )
+
+      assert status != 0
+      refute output =~ "none"
+    end
+
     test "refuses an identifier the shell would run" do
-      assert_raise ArgumentError, fn ->
-        MacOS.launcher_script(sample_app(identifier: "com.example.$(touch owned)"))
-      end
+      app = sample_app(identifier: "com.example.$(touch owned)")
+      assert {:error, "macOS takes an app identifier" <> _rest} = MacOS.launcher_script(app)
     end
   end
 
@@ -267,15 +313,13 @@ defmodule HobDev.Release.MacOSTest do
   describe "unshipped/1" do
     @native "lib/gpui_native-0.2.0/priv/native/"
 
-    test "drops crash dumps, instrumented emulators and unused native libraries" do
+    test "drops crash dumps, instrumented emulators and Rustler's spare copy" do
       dropped = [
         "bin/erl_crash.dump",
         "erl_crash.dump",
         "erts-17.1/bin/beam.debug.smp",
         "erts-17.1/bin/beam.lcnt.emu",
-        @native <> "gpui_nif.so",
-        @native <> "gpui_nif_vanilla-inspect.so",
-        @native <> "libgpui_nif-v0.2.0-nif-2.15-aarch64-apple-darwin--vanilla-inspect.so"
+        @native <> "gpui_nif.so"
       ]
 
       kept = [
@@ -285,35 +329,46 @@ defmodule HobDev.Release.MacOSTest do
         "lib/notes-1.0/priv/beam.debug.smp",
         "lib/notes-1.0/priv/erl_crash.dump",
         "lib/notes-1.0/priv/native/gpui_nif.so",
-        "lib/notes-1.0/priv/native/x-inspect.so",
+        "lib/notes-1.0/priv/native/gpui_nif_x.so",
         @native <> "gpui_nif_vanilla.so"
       ]
 
       assert Enum.sort(MacOS.unshipped(dropped ++ kept)) == Enum.sort(dropped)
     end
 
-    test "leaves a development build the only library it can load" do
-      files = [@native <> "gpui_nif.so", @native <> "gpui_nif_vanilla-inspect.so"]
-      assert MacOS.unshipped(files) == []
+    test "keeps the inspector's library beside a production one: a dev release loads it" do
+      files = for name <- ~w(vanilla vanilla-inspect), do: @native <> "gpui_nif_#{name}.so"
+      assert MacOS.unshipped([@native <> "gpui_nif.so" | files]) == [@native <> "gpui_nif.so"]
     end
 
-    property "a release always keeps a native library, an emulator and every module" do
-      name =
-        one_of([
-          constant("gpui_nif.so"),
-          map(member_of(~w(vanilla gpui-component)), &"gpui_nif_#{&1}.so"),
-          map(member_of(~w(vanilla desktop)), &"gpui_nif_#{&1}-inspect.so"),
-          map(member_of(~w(vanilla vanilla-inspect)), &"libgpui_nif-v1-darwin--#{&1}.so")
-        ])
+    property "whichever library a release loads stays, whatever else was built" do
+      variant =
+        map(
+          {member_of(~w(vanilla gpui-component)), member_of(["", "-inspect"])},
+          &Tuple.to_list/1
+        )
 
-      check all(names <- map(list_of(name, min_length: 1, max_length: 8), &Enum.uniq/1)) do
-        libraries = Enum.map(names, &(@native <> &1))
-        others = ["erts-17.1/bin/beam.smp", "lib/a-1/ebin/Elixir.A.Debug.beam"]
-        left = (libraries ++ others) -- MacOS.unshipped(libraries ++ others)
+      check all(
+              loaded <- variant,
+              others <- list_of(variant, max_length: 4),
+              source_build? <- boolean(),
+              spare? <- boolean()
+            ) do
+        source = &"#{@native}gpui_nif_#{&1}.so"
+        downloaded = &"#{@native}libgpui_nif-v1-nif-2.15-aarch64-apple-darwin--#{&1}.so"
+        name = if source_build?, do: source, else: downloaded
 
-        assert others -- left == []
-        assert Enum.any?(libraries, &(&1 in left))
+        files =
+          [name.(loaded)] ++
+            Enum.flat_map(others, &[source.(&1), downloaded.(&1)]) ++
+            if(spare?, do: [@native <> "gpui_nif.so"], else: [])
+
+        refute name.(loaded) in MacOS.unshipped(files)
       end
+    end
+
+    test "keeps a plain library that is the only one" do
+      assert MacOS.unshipped([@native <> "gpui_nif.so"]) == []
     end
   end
 
@@ -422,34 +477,87 @@ defmodule HobDev.Release.MacOSTest do
       {:ok, bundle} = MacOS.package(app, out)
       inner = Path.join(bundle, "Contents/Resources/release")
       File.ln_s!(inner, Path.join(app.icons_dir, "shipped"))
+      File.ln_s!(app.release_dir, app.release_dir <> "-current")
+      before = {tree(app.release_dir), tree(bundle)}
 
       for {app, output_dir} <- [
             {%{app | release_dir: inner}, out},
             {%{app | release_dir: Path.join(app.icons_dir, "shipped")}, out},
             {%{app | icons_dir: Path.join(bundle, "Contents/Resources")}, out},
-            {app, Path.join(app.release_dir, "dist")}
+            {app, app.release_dir},
+            {app, Path.join(app.release_dir, "dist/deep")},
+            {app, Path.join(app.release_dir <> "-current", "dist/deep")},
+            {%{app | release_dir: app.release_dir <> "-current"},
+             Path.join(app.release_dir, "dist")}
           ] do
-        assert {:error, {:overlapping_folders, _inner, _outer}} = MacOS.package(app, output_dir)
+        assert {:error, sentence} = MacOS.package(app, output_dir)
+        assert sentence =~ "Choose another folder"
       end
 
-      assert File.exists?(Path.join(inner, "bin/sample_notes"))
+      assert {tree(app.release_dir), tree(bundle)} == before
     end
 
     test "names a missing release, icon and broken link", %{app: app, out: out} do
-      assert MacOS.package(%{app | otp_app: "other"}, out) ==
-               {:error, {:missing_file, Path.join(app.release_dir, "bin/other")}}
+      assert {:error, sentence} = MacOS.package(%{app | otp_app: "other"}, out)
+      assert sentence =~ "bin/other is missing. Run mix release."
 
-      File.ln_s!("/nowhere", Path.join(app.release_dir, "lib/link"))
-      assert {:error, {:broken_links, [link]}} = MacOS.package(app, out)
-      assert Path.basename(link) == "link"
+      link = Path.join(app.release_dir, "lib/link")
+      File.ln_s!("/nowhere", link)
+      assert {:error, sentence} = MacOS.package(app, out)
+      assert String.ends_with?(sentence, "out of the app: " <> link)
 
       icon = Path.join(app.icons_dir, "icon.icns")
       File.rm!(icon)
-      assert MacOS.package(app, out) == {:error, {:missing_file, icon}}
+      assert {:error, "There is no icon at " <> rest} = MacOS.package(app, out)
+      assert String.starts_with?(rest, icon <> ". mix gpui.icon --platforms")
     end
 
-    test "raises for a bad option before touching anything", %{app: app, out: out} do
-      assert_raise ArgumentError, fn -> MacOS.package(app, out, build_version: "rc1") end
+    test "keeps the earlier bundle when it can't make a new one", %{
+      app: app,
+      out: out,
+      tmp_dir: dir
+    } do
+      # Or a failure here would leave folders that the next run can't clear.
+      on_exit(fn -> System.cmd("chmod", ["-R", "u+w", dir]) end)
+      {:ok, bundle} = MacOS.package(app, out)
+      before = tree(out)
+
+      File.ln_s!("/nowhere", Path.join(app.release_dir, "lib/link"))
+      # The copy of a folder nobody may write to has to be cleared away too.
+      File.chmod!(Path.join(app.release_dir, "lib/notes-1.0"), 0o555)
+      assert {:error, "macOS doesn't accept symlinks" <> _rest} = MacOS.package(app, out)
+      assert tree(out) == before
+
+      File.rm!(Path.join(app.release_dir, "lib/link"))
+      assert MacOS.package(app, out) == {:ok, bundle}
+      File.chmod!(Path.join(app.release_dir, "lib/notes-1.0"), 0o755)
+      assert tree(out) == before
+    end
+
+    test "can take the icon from the bundle it replaces", %{app: app, out: out} do
+      {:ok, bundle} = MacOS.package(app, out)
+      icon = Path.join(app.icons_dir, "icon.icns")
+      File.rm!(icon)
+      File.ln_s!(Path.join(bundle, "Contents/Resources/icon.icns"), icon)
+
+      assert {:ok, ^bundle} = MacOS.package(app, out)
+      assert File.read!(Path.join(bundle, "Contents/Resources/icon.icns")) == "icns"
+    end
+
+    test "replaces a bundle that is a symlink, not what it points to", %{app: app, out: out} do
+      File.mkdir_p!(out)
+      File.ln_s!(app.release_dir, Path.join(out, "Sample Notes.app"))
+      before = tree(app.release_dir)
+
+      assert {:ok, bundle} = MacOS.package(app, out)
+      assert File.lstat!(bundle).type == :directory
+      assert tree(app.release_dir) == before
+    end
+
+    test "refuses a bad option before touching anything", %{app: app, out: out} do
+      assert {:error, "build_version must be" <> _rest} =
+               MacOS.package(app, out, build_version: "rc1")
+
       refute File.exists?(out)
     end
   end
@@ -529,13 +637,30 @@ defmodule HobDev.Release.MacOSTest do
                for(step <- MacOS.signing_order("/out/N.app", code), do: Path.basename(step.path))
     end
 
-    test "gives an emulator of another flavour the entitlements too" do
+    test "gives an emulator of another flavour the entitlements, but not a program like it" do
       emulator = "/out/N.app/Contents/Resources/release/erts-17.1/bin/beam.emu"
+      other = "/out/N.app/Contents/Resources/release/erts-17.1/bin/beam_helper"
+
+      assert [%{entitlements?: false}, _app] =
+               MacOS.signing_order("/out/N.app", [{other, :executable}])
 
       assert [%{entitlements?: true}, _app] =
                MacOS.signing_order("/out/N.app", [{emulator, :executable}])
     end
   end
+
+  defp info_plist(app, options \\ [], architectures \\ []) do
+    {:ok, plist} = MacOS.info_plist(app, options, architectures)
+    read_plist!(plist)
+  end
+
+  defp launcher(app) do
+    {:ok, script} = MacOS.launcher_script(app)
+    script
+  end
+
+  # Folders too, also empty ones.
+  defp tree(dir), do: {files(dir), dir |> Path.join("**") |> Path.wildcard(match_dot: true)}
 
   # Every file with its permissions, or where a symlink points.
   defp files(dir) do
@@ -576,11 +701,20 @@ defmodule HobDev.Release.MacOSToolsTest do
 
   @moduletag :tmp_dir
 
+  setup_all do
+    Mix.ensure_application!(:xmerl)
+    :ok
+  end
+
   setup %{tmp_dir: dir} do
     tools = %{
       "codesign" => ~S"""
+      for last; do :; done
       case "$*" in *"$REFUSE"*) echo "refused: $REFUSE"; exit 1;; esac
-      case "$*" in *--entitlements*) grep -c "<true/>" "$(echo "$*" | sed 's/.*--entitlements \([^ ]*\).*/\1/')" >> "$LOG.entitlements";; esac
+      while [ $# -gt 0 ]; do
+        if [ "$1" = --entitlements ]; then cp "$2" "$LOG.$(basename "$last").plist"; fi
+        shift
+      done
       """,
       "ditto" => ~S"""
       if [ "$1" = -c ]; then for last; do :; done; echo zip > "$last"; else cp -RP "$1" "$2"; fi
@@ -592,6 +726,7 @@ defmodule HobDev.Release.MacOSToolsTest do
       """,
       "plutil" => ~S"""
       for last; do :; done
+      grep -q "<key>CFBundleExecutable" "$last" || { echo "no value"; exit 1; }
       sed -n 's|.*<key>CFBundleExecutable</key><string>\(.*\)</string>.*|\1|p' "$last"
       """,
       "xcrun" => ~S"""
@@ -658,20 +793,89 @@ defmodule HobDev.Release.MacOSToolsTest do
            ]
 
     calls = Enum.filter(calls(context.log), &(hd(&1) == "codesign"))
-    {signing, [verifying]} = Enum.split(calls, -1)
-    assert Enum.map(signing, &List.last/1) == signed
-    assert verifying == ["codesign", "--verify", "--deep", "--strict", bundle]
+    {signing, verifying} = Enum.split(calls, length(signed))
 
     common = ["codesign", "--force", "--sign", identity, "--timestamp"]
+    runtime = common ++ ["--options", "runtime"]
+    id = "com.example.sample-notes."
+    [other, node, helper, beam, erlexec, ^bundle] = signed
 
-    assert Enum.at(signing, 1) ==
-             common ++ ["--identifier", "com.example.sample-notes.a.node", Enum.at(signed, 1)]
+    file = signing |> Enum.at(3) |> Enum.at(8)
+    refute File.exists?(file)
+    entitled = runtime ++ ["--entitlements", file]
 
-    assert Enum.at(signing, 2) == common ++ ["--options", "runtime", Enum.at(signed, 2)]
+    assert signing == [
+             runtime ++ ["--identifier", id <> "Other", other],
+             common ++ ["--identifier", id <> "a.node", node],
+             runtime ++ [helper],
+             entitled ++ ["--identifier", id <> "beam.smp", beam],
+             runtime ++ ["--identifier", id <> "erlexec", erlexec],
+             entitled ++ [bundle]
+           ]
 
-    with_entitlements = for call <- signing, "--entitlements" in call, do: List.last(call)
-    assert with_entitlements == [release <> "erts-17.1/bin/beam.smp", bundle]
-    assert File.read!(context.log <> ".entitlements") == "3\n3\n"
+    # The app's check leaves out the signatures of the programs in it.
+    assert verifying ==
+             Enum.map(signed, &["codesign", "--verify", "--strict", &1]) ++
+               [["codesign", "--verify", "--deep", "--strict", bundle]]
+  end
+
+  test "sign/4 gives the emulator and the app the caller's entitlements", context do
+    microphone = "com.apple.security.device.audio-input"
+    unsigned = "com.apple.security.cs.allow-unsigned-executable-memory"
+    changes = %{microphone => true, unsigned => false}
+    assert {:ok, _signed} = MacOS.sign(context.app, context.bundle, "-", changes)
+
+    for name <- ["beam.smp", "N.app"] do
+      assert read_plist!(File.read!("#{context.log}.#{name}.plist")) == %{
+               "com.apple.security.cs.allow-jit" => true,
+               "com.apple.security.cs.disable-library-validation" => true,
+               microphone => true,
+               unsigned => false
+             }
+    end
+  end
+
+  test "sign/4 leaves a framework's own library to the framework", context do
+    # As Apple lays them out. What is beside the library has to be signed before both.
+    framework = context.release <> "lib/a-1/priv/F.framework"
+
+    write_tree!(framework, %{
+      "Versions/A/F" => thin(:dylib),
+      "Versions/A/helper" => thin(:executable),
+      "Versions/A/Resources/Info.plist" => "<key>CFBundleExecutable</key><string>F</string>",
+      "Versions/Current" => {:link, "A"},
+      "Resources" => {:link, "Versions/Current/Resources"},
+      "F" => {:link, "Versions/Current/F"}
+    })
+
+    assert {:ok, signed} = MacOS.sign(context.app, context.bundle, "-")
+
+    assert Enum.filter(signed, &String.starts_with?(&1, framework)) ==
+             [framework <> "/Versions/A/helper", framework]
+  end
+
+  test "sign/4 signs every kind of nested bundle as one", context do
+    priv = context.release <> "lib/a-1/priv/"
+
+    for type <- ~w(.app .appex .bundle .xpc) do
+      write_tree!(priv <> "B" <> type, %{
+        "Contents/Info.plist" => "<key>CFBundleExecutable</key><string>B</string>",
+        "Contents/MacOS/B" => thin(:executable)
+      })
+    end
+
+    assert {:ok, signed} = MacOS.sign(context.app, context.bundle, "-")
+    of_b = Enum.filter(signed, &String.starts_with?(&1, priv <> "B."))
+    assert of_b == for(type <- ~w(.app .appex .bundle .xpc), do: priv <> "B" <> type)
+  end
+
+  test "sign/4 stops when it can't tell a nested bundle's main program", context do
+    File.write!(context.release <> "lib/a-1/priv/H.app/Contents/Info.plist", "<dict/>")
+
+    assert MacOS.sign(context.app, context.bundle, "-") ==
+             {:error, "plutil failed (exit 1):\nno value"}
+
+    refute Enum.any?(calls(context.log), &(hd(&1) == "codesign"))
   end
 
   test "sign/4 asks for no timestamp with an ad-hoc signature", context do
@@ -683,22 +887,26 @@ defmodule HobDev.Release.MacOSToolsTest do
     System.put_env("REFUSE", "a.node")
 
     assert MacOS.sign(context.app, context.bundle, "-") ==
-             {:error, {:command_failed, "codesign", 1, "refused: a.node\n"}}
+             {:error, "codesign failed (exit 1):\nrefused: a.node"}
 
     assert ["codesign" | _args] = last = List.last(calls(context.log))
     assert List.last(last) =~ "a.node"
 
-    System.put_env("REFUSE", "--verify")
+    emulator = context.release <> "erts-17.1/bin/beam.smp"
 
-    assert {:error, {:command_failed, "codesign", 1, _output}} =
-             MacOS.sign(context.app, context.bundle, "-")
+    for refused <- ["--verify --strict " <> emulator, "--verify --deep"] do
+      System.put_env("REFUSE", refused)
+
+      assert MacOS.sign(context.app, context.bundle, "-") ==
+               {:error, "codesign failed (exit 1):\nrefused: #{refused}"}
+    end
   end
 
   test "sign/4 refuses a release built for another system", context do
     File.write!(context.release <> "erts-17.1/bin/beam.smp", "\x7FELF" <> <<0::256>>)
 
-    assert MacOS.sign(context.app, context.bundle, "-") ==
-             {:error, {:no_emulator, context.bundle}}
+    assert {:error, sentence} = MacOS.sign(context.app, context.bundle, "-")
+    assert sentence =~ "#{context.bundle} holds no Erlang for macOS. Run mix release on a Mac"
   end
 
   test "create_dmg/4 puts the app beside a link to Applications and signs the image", context do
@@ -706,9 +914,13 @@ defmodule HobDev.Release.MacOSToolsTest do
     assert MacOS.create_dmg(context.app, context.bundle, dmg, "Me") == {:ok, dmg}
     assert File.read!(dmg) == "Applications\nN.app\n"
 
-    assert [_ditto, ["hdiutil" | hdiutil], signing, verifying] = calls(context.log)
-    assert ["create", "-volname", "Sample Notes", "-srcfolder", staging | _rest] = hdiutil
+    assert [_ditto, hdiutil, signing, verifying] = calls(context.log)
+    staging = Enum.at(hdiutil, 5)
     refute File.exists?(staging)
+
+    assert hdiutil ==
+             ["hdiutil", "create", "-volname", "Sample Notes", "-srcfolder", staging] ++
+               ["-format", "UDZO", "-ov", dmg]
 
     assert signing ==
              ["codesign", "--force", "--sign", "Me", "--timestamp"] ++
@@ -734,34 +946,49 @@ defmodule HobDev.Release.MacOSToolsTest do
       System.delete_env("PROGRESS")
       System.put_env("ANSWER", ~s({"id":"1-2","status":"Invalid","message":"done"}))
 
-      assert {:error, {:not_accepted, %{"id" => "1-2", "status" => "Invalid"}}} =
-               MacOS.notarize("N.dmg", login)
+      assert MacOS.notarize("N.dmg", login) ==
+               {:error,
+                "Apple didn't accept N.dmg: Invalid. To see why, run " <>
+                  "xcrun notarytool log 1-2 with the same login."}
 
       System.put_env("ANSWER", "Processing complete")
-
-      assert MacOS.notarize("N.dmg", login) ==
-               {:error, {:unreadable_answer, "Processing complete"}}
+      assert {:error, sentence} = MacOS.notarize("N.dmg", login)
+      assert sentence =~ "can't be read:\nProcessing complete"
     end
 
-    test "logs in with a stored profile or an API key" do
-      assert MacOS.notary_command("N.dmg", {:keychain_profile, "p"}) ==
-               {"xcrun",
-                ~w(notarytool submit N.dmg --keychain-profile p --wait --output-format json)}
-
+    test "logs in with a stored profile or an API key", %{log: log} do
       key = %{key_path: "k.p8", key_id: "ID"}
-      {"xcrun", team} = MacOS.notary_command("N.dmg", {:api_key, Map.put(key, :issuer, "I")})
-      {"xcrun", individual} = MacOS.notary_command("N.dmg", {:api_key, key})
 
-      assert Enum.slice(team, 3, 6) == ~w(--key k.p8 --key-id ID --issuer I)
-      assert Enum.slice(individual, 3, 5) == ~w(--key k.p8 --key-id ID --wait)
+      for login <- [
+            {:keychain_profile, "p"},
+            {:api_key, Map.put(key, :issuer, "I")},
+            {:api_key, key}
+          ],
+          do: MacOS.notarize("N.dmg", login)
+
+      submit = &(~w(xcrun notarytool submit N.dmg) ++ &1 ++ ~w(--wait --output-format json))
+
+      assert calls(log) == [
+               submit.(~w(--keychain-profile p)),
+               submit.(~w(--key k.p8 --key-id ID --issuer I)),
+               submit.(~w(--key k.p8 --key-id ID))
+             ]
     end
 
-    test "an error says nothing about the login", %{tmp_dir: dir} do
-      write_tree!(dir, %{"failing/xcrun" => "#!/bin/sh\nexit 69\n"})
-      System.put_env("PATH", Path.join(dir, "failing"))
+    test "an error says nothing about the login, even if notarytool does", %{tmp_dir: dir} do
       login = {:api_key, %{key_path: "/secret/key.p8", key_id: "KEYID", issuer: "ISSUER"}}
+      System.put_env("ANSWER", "no KEYID of ISSUER in /secret/key.p8")
+      assert {:error, unreadable} = MacOS.notarize("N.dmg", login)
 
-      assert MacOS.notarize("N.dmg", login) == {:error, {:command_failed, "xcrun", 69, ""}}
+      write_tree!(dir, %{"failing/xcrun" => "#!/bin/sh\necho \"$@\"\nexit 69\n"})
+      System.put_env("PATH", Path.join(dir, "failing"))
+
+      assert {:error, "xcrun failed (exit 69):" <> _rest = failed} =
+               MacOS.notarize("N.dmg", login)
+
+      for sentence <- [unreadable, failed],
+          secret <- ["KEYID", "ISSUER", "/secret"],
+          do: refute(sentence =~ secret)
     end
   end
 
@@ -774,14 +1001,17 @@ defmodule HobDev.Release.MacOSToolsTest do
     System.put_env("PATH", Path.dirname(context.bundle))
     %{app: app, bundle: bundle} = context
 
-    assert MacOS.sign(app, bundle, "-") ==
-             {:error, {:missing_tool, "codesign", "It comes with macOS."}}
-
-    assert {:error, {:missing_tool, "ditto", _hint}} = MacOS.create_zip(bundle, "N.zip")
-    assert {:error, {:missing_tool, "ditto", _hint}} = MacOS.create_dmg(app, bundle, "N.dmg", "-")
+    for {tool, result} <- [
+          {"codesign", MacOS.sign(app, bundle, "-")},
+          {"ditto", MacOS.create_zip(bundle, "N.zip")},
+          {"ditto", MacOS.create_dmg(app, bundle, "N.dmg", "-")}
+        ] do
+      assert result ==
+               {:error, "#{tool} not found. It comes with macOS, and this step needs a Mac."}
+    end
 
     for result <- [MacOS.staple(bundle), MacOS.notarize("N.zip", {:keychain_profile, "p"})] do
-      assert {:error, {:missing_tool, "xcrun", hint}} = result
+      assert {:error, "xcrun not found. " <> hint} = result
       assert hint =~ "xcode-select --install"
     end
   end

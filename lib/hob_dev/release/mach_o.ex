@@ -90,9 +90,9 @@ defmodule HobDev.Release.MachO do
     entry_size = if bits == 64, do: 32, else: 20
     table_end = 8 + count * entry_size
 
-    with true <- table_end < size,
-         slices = slices(read.(8, count * entry_size), bits),
-         true <- length(slices) == count and apart?(slices, table_end, size),
+    slices = slices(read.(8, count * entry_size), bits)
+
+    with true <- length(slices) == count and apart?(slices, table_end, size),
          [{:ok, first} | _rest] = infos <- Enum.map(slices, &slice(&1, read)),
          true <- Enum.all?(infos, &match?({:ok, _info}, &1)) do
       {:ok, %{first | arches: Enum.flat_map(infos, fn {:ok, info} -> info.arches end)}}

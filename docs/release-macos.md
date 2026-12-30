@@ -28,6 +28,7 @@ identity = "Developer ID Application: Example (TEAMID)"
 :ok = MacOS.staple(dmg)
 ```
 
+- What goes wrong comes back as `{:error, sentence}`, to be shown to the person as it is.
 - With `"-"` as the identity the app is signed for this Mac only and can't be notarized.
 - Store the notary login once: `xcrun notarytool store-credentials notary`. It asks for the
   password. There is no way to give a password here, because it would show in the process list.
@@ -35,7 +36,11 @@ identity = "Developer ID Application: Example (TEAMID)"
   again. A zip can't hold Apple's ticket.
 - Apple allows digits and dots in versions. `1.0.0-rc.1` becomes `1.0.0`; pass `build_version:` to
   tell the two apart.
-- `package/3` refuses symlinks that leave the bundle or lead nowhere, because `codesign` does.
+- `package/3` refuses symlinks that leave the bundle or lead nowhere, because `codesign` does. It
+  replaces an earlier bundle only once the new one is complete.
+- Every GPUI library in the release is shipped, also the inspector's, at about 50 MB each: their
+  names don't show which one the release loads. Delete the others from `gpui_native`'s
+  `priv/native` before `mix release`.
 
 ## In the bundle
 
@@ -76,8 +81,11 @@ emulator itself would have to run from `Contents/MacOS`. Settle this on a Mac be
 ## Signing
 
 Every Mach-O file is signed, found by its header and not its name. Contents come before what holds
-them, and the app last. Apple accepts only programs with the *hardened runtime*, which forbids things
-the BEAM does. `beam.smp` gets these exceptions, and so does the app:
+them, and the app last. Then `codesign` verifies each of them, because checking the app doesn't check
+the signatures of programs in `Contents/Resources`.
+
+Apple accepts only programs with the *hardened runtime*, which forbids things the BEAM does.
+`beam.smp` gets these exceptions, and so does the app:
 
 | Entitlement (`com.apple.security.cs.`) | Why |
 | --- | --- |
@@ -91,11 +99,17 @@ description. Other programs in the release get the hardened runtime without exce
 JIT of its own may not run.
 
 **Libraries from outside.** Erlang's `crypto` often links to Homebrew's OpenSSL by its full path, and
-then fails on other Macs. Before shipping, look for paths outside `/usr/lib` and `/System`:
+then fails on other Macs. Before shipping, look for libraries that aren't macOS's own or found
+relative to the app:
 
 ```sh
-find "dist/My Notes.app" -name '*.so' -exec otool -L {} + | grep -E '/(opt|usr/local|Users)/'
+find "dist/My Notes.app" -type f -exec sh -c \
+  'file -b "$1" | grep -q Mach-O && otool -L "$1"' _ {} \; |
+  awk '/^[^\t]/ {file = $0} /^\t/ && $1 !~ "^(/usr/lib/|/System/|@)" {print file, $1}'
 ```
+
+It should print nothing. A `.dylib` also lists itself first, by the path it was built for; that line
+does no harm.
 
 ## From Linux
 

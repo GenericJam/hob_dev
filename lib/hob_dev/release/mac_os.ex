@@ -7,11 +7,11 @@ defmodule HobDev.Release.MacOS do
 
   None of it has run on a Mac yet. `docs/release-macos.md` says what is checked, what isn't, and
   what is known to be weak about an app whose main program is a shell script.
+
+  What can go wrong comes back as `{:error, sentence}`, to be shown to the person as it is.
   """
 
   alias HobDev.Release.{App, MachO}
-
-  @type command :: {String.t(), [String.t()]}
 
   @typedoc """
   A document type the app opens. `:extensions` and `:content_types` (uniform type identifiers)
@@ -47,10 +47,6 @@ defmodule HobDev.Release.MacOS do
           entitlements?: boolean()
         }
 
-  @type tool_error ::
-          {:missing_tool, String.t(), String.t()}
-          | {:command_failed, String.t(), non_neg_integer(), String.t()}
-
   @info_options [
     :build_version,
     :document_types,
@@ -77,12 +73,14 @@ defmodule HobDev.Release.MacOS do
   # What erlexec runs: `beam.smp`, or `beam.emu` and the like when vm.args names a flavour.
   @emulator ~r"/erts-[^/]+/bin/beam(\.[^/]+)?\z"
 
+  @from_apple "It comes with macOS, and this step needs a Mac."
+
   @hints %{
-    "codesign" => "It comes with macOS.",
-    "ditto" => "It comes with macOS.",
-    "hdiutil" => "It comes with macOS.",
-    "plutil" => "It comes with macOS.",
-    "xcrun" => "Install Xcode, or its command line tools with `xcode-select --install`."
+    "codesign" => @from_apple,
+    "ditto" => @from_apple,
+    "hdiutil" => @from_apple,
+    "plutil" => @from_apple,
+    "xcrun" => "Install Xcode, or its command line tools: xcode-select --install"
   }
 
   # ── File contents ──────────────────────────────────────────────────────────
@@ -138,7 +136,7 @@ defmodule HobDev.Release.MacOS do
   end
 
   @doc """
-  `Contents/Info.plist` for `app`. Raises `ArgumentError` for something macOS would misread.
+  `Contents/Info.plist` for `app`, or a sentence about what macOS would misread.
 
     * `:minimum_system_version` - `"13.0"` unless given.
     * `:build_version` - `CFBundleVersion`, one to three numbers. Otherwise the app's version
@@ -150,65 +148,92 @@ defmodule HobDev.Release.MacOS do
   `architectures` are the ones the release runs on. macOS can't read them from a launcher that is
   a script, and then runs the app under Rosetta, or asks to install it.
   """
-  @spec info_plist(App.t(), keyword(), [MachO.arch()]) :: String.t()
+  @spec info_plist(App.t(), keyword(), [MachO.arch()]) :: {:ok, String.t()} | {:error, String.t()}
   def info_plist(%App{} = app, options \\ [], architectures \\ []) do
-    options = Keyword.validate!(options, @info_options)
-    version = numeric_version(app.version)
-    build_version = options[:build_version] || version
-    require_numbers!(:build_version, build_version)
-    require_numbers!(:minimum_system_version, options[:minimum_system_version])
-    require_identifier!(app.identifier)
+    with {:ok, options} <- known_options(options),
+         {:ok, version} <- numeric_version(app.version),
+         build_version = options[:build_version] || version,
+         :ok <- check_numbers(:build_version, build_version),
+         :ok <- check_numbers(:minimum_system_version, options[:minimum_system_version]),
+         :ok <- check_identifier(app.identifier),
+         :ok <- each_ok(options[:usage_descriptions], &check_usage_description/1),
+         :ok <- each_ok(options[:document_types] || [], &check_document_type/1) do
+      {:ok,
+       plist(
+         [
+           {"CFBundleName", app.name},
+           {"CFBundleDisplayName", app.name},
+           {"CFBundleIdentifier", app.identifier},
+           {"CFBundleVersion", build_version},
+           {"CFBundleShortVersionString", version},
+           {"CFBundleExecutable", safe_bundle_stem(app.name)},
+           {"CFBundleIconFile", "icon"},
+           {"CFBundlePackageType", "APPL"},
+           {"LSMinimumSystemVersion", options[:minimum_system_version]},
+           {"NSHighResolutionCapable", true}
+         ] ++
+           for(
+             names = [_ | _] <- [architecture_names(architectures)],
+             do: {"LSArchitecturePriority", names}
+           ) ++
+           for(
+             types = [_ | _] <- [options[:document_types]],
+             do: {"CFBundleDocumentTypes", Enum.map(types, &document_type/1)}
+           ) ++ Enum.sort(options[:usage_descriptions])
+       )}
+    end
+  end
 
-    usage =
-      Enum.map(options[:usage_descriptions], fn {key, text} ->
-        if key =~ ~r/\ANS\w+UsageDescription\z/,
-          do: {key, text},
-          else: raise(ArgumentError, "not a usage description key: #{inspect(key)}")
-      end)
-
-    plist(
-      [
-        {"CFBundleName", app.name},
-        {"CFBundleDisplayName", app.name},
-        {"CFBundleIdentifier", app.identifier},
-        {"CFBundleVersion", build_version},
-        {"CFBundleShortVersionString", version},
-        {"CFBundleExecutable", safe_bundle_stem(app.name)},
-        {"CFBundleIconFile", "icon"},
-        {"CFBundlePackageType", "APPL"},
-        {"LSMinimumSystemVersion", options[:minimum_system_version]},
-        {"NSHighResolutionCapable", true}
-      ] ++
-        for(
-          names = [_ | _] <- [architecture_names(architectures)],
-          do: {"LSArchitecturePriority", names}
-        ) ++
-        for(
-          types = [_ | _] <- [options[:document_types]],
-          do: {"CFBundleDocumentTypes", Enum.map(types, &document_type/1)}
-        ) ++ Enum.sort(usage)
-    )
+  defp known_options(options) do
+    with {:error, unknown} <- Keyword.validate(options, @info_options),
+         do: {:error, "Unknown options for a Mac app: #{Enum.join(unknown, ", ")}."}
   end
 
   # Apple allows digits and dots only, in three numbers.
   defp numeric_version(version) do
-    parsed = Version.parse!(version)
-    "#{parsed.major}.#{parsed.minor}.#{parsed.patch}"
+    case Version.parse(version) do
+      {:ok, parsed} -> {:ok, "#{parsed.major}.#{parsed.minor}.#{parsed.patch}"}
+      :error -> {:error, "The app's version must be like 1.2.3, not #{inspect(version)}."}
+    end
   end
 
-  defp require_numbers!(option, value) do
-    if not (is_binary(value) and value =~ ~r/\A[0-9]+(\.[0-9]+){0,2}\z/) do
-      raise ArgumentError, "#{inspect(option)} must be one to three numbers: #{inspect(value)}"
-    end
+  defp check_numbers(option, value) do
+    if is_binary(value) and value =~ ~r/\A[0-9]+(\.[0-9]+){0,2}\z/,
+      do: :ok,
+      else:
+        {:error, "#{option} must be one to three numbers, like \"1.2\", not #{inspect(value)}."}
   end
 
   # The launcher also builds a path from it.
-  defp require_identifier!(identifier) do
-    if not (identifier =~ ~r/\A[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+\z/) do
-      raise ArgumentError,
-            "a bundle identifier has letters, digits, hyphens and dots: #{inspect(identifier)}"
-    end
+  defp check_identifier(identifier) do
+    if identifier =~ ~r/\A[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+\z/,
+      do: :ok,
+      else:
+        {:error,
+         "macOS takes an app identifier like com.example.my-notes, with only letters, digits, " <>
+           "hyphens and dots, not #{inspect(identifier)}."}
   end
+
+  defp check_usage_description({key, _text}) do
+    if key =~ ~r/\ANS\w+UsageDescription\z/,
+      do: :ok,
+      else: {:error, "Apple has no usage description called #{inspect(key)}."}
+  end
+
+  defp check_document_type(type) do
+    kinds = extensions(type) ++ Map.get(type, :content_types, [])
+
+    if Map.keys(type) -- @document_type_keys != [] or type[:name] in [nil, ""] or kinds == [] or
+         "" in kinds,
+       do:
+         {:error,
+          "A document type needs a :name, and :extensions or :content_types, and can have a " <>
+            ":role and a :rank. This one doesn't fit: #{inspect(type)}"},
+       else: :ok
+  end
+
+  defp extensions(type),
+    do: for(name <- Map.get(type, :extensions, []), do: String.trim_leading(name, "."))
 
   # Native first, so that an Apple silicon Mac doesn't translate a release that runs on both.
   defp architecture_names(architectures) do
@@ -216,20 +241,11 @@ defmodule HobDev.Release.MacOS do
   end
 
   defp document_type(type) do
-    unknown = Map.keys(type) -- @document_type_keys
-
-    if unknown != [] or not (is_map_key(type, :extensions) or is_map_key(type, :content_types)) do
-      raise ArgumentError,
-            "a document type has a :name, and :extensions or :content_types: #{inspect(type)}"
-    end
-
-    extensions = for name <- Map.get(type, :extensions, []), do: String.trim_leading(name, ".")
-
     for {key, value} <- [
           {"CFBundleTypeName", type.name},
           {"CFBundleTypeRole", Map.get(type, :role, "Viewer")},
           {"LSHandlerRank", type[:rank]},
-          {"CFBundleTypeExtensions", extensions},
+          {"CFBundleTypeExtensions", extensions(type)},
           {"LSItemContentTypes", type[:content_types]}
         ],
         value not in [nil, []],
@@ -264,31 +280,31 @@ defmodule HobDev.Release.MacOS do
   macOS started. An installed app can't write beside itself and starts in `/`, which is why the
   release's temporary files and a crash dump get a folder of their own.
   """
-  @spec launcher_script(App.t()) :: String.t()
+  @spec launcher_script(App.t()) :: {:ok, String.t()} | {:error, String.t()}
   def launcher_script(%App{} = app) do
-    require_identifier!(app.identifier)
-
-    """
-    #!/bin/sh
-    set -eu
-    here="$(CDPATH='' cd "$(dirname "$0")" && pwd)"
-    # A desktop app has no node name, and starts no epmd.
-    export RELEASE_DISTRIBUTION=none
-    export RELEASE_TMP="${TMPDIR:-/tmp}/#{app.identifier}-$(id -u)"
-    export ERL_CRASH_DUMP="$RELEASE_TMP/erl_crash.dump"
-    # A release that reboots after its runtime configuration writes that, evaluated, there.
-    (umask 077 && mkdir -p "$RELEASE_TMP")
-    exec "$here/../Resources/release/bin/"#{sh_quote(app.otp_app)} start
-    """
+    with :ok <- check_identifier(app.identifier) do
+      {:ok,
+       """
+       #!/bin/sh
+       set -e
+       here="$(CDPATH='' cd "$(dirname "$0")" && pwd)"
+       # A desktop app has no node name, and starts no epmd.
+       export RELEASE_DISTRIBUTION=none
+       export RELEASE_TMP="${TMPDIR:-/tmp}/#{app.identifier}-$(id -u)"
+       export ERL_CRASH_DUMP="$RELEASE_TMP/erl_crash.dump"
+       # A release that reboots after its runtime configuration writes that, evaluated, there.
+       (umask 077 && mkdir -p "$RELEASE_TMP")
+       exec "$here/../Resources/release/bin/"#{sh_quote(app.otp_app)} start
+       """}
+    end
   end
 
   @doc "`value` as one word for `/bin/sh`."
   @spec sh_quote(String.t()) :: String.t()
   def sh_quote(value), do: "'" <> String.replace(value, "'", "'\\''") <> "'"
 
-  @doc "`value` as XML text, without the characters XML can't hold."
-  @spec xml_escape(String.t()) :: String.t()
-  def xml_escape(value) do
+  # Without the characters XML can't hold.
+  defp xml_escape(value) do
     value
     |> String.replace_invalid("")
     |> String.replace(
@@ -335,71 +351,125 @@ defmodule HobDev.Release.MacOS do
   # ── The bundle ─────────────────────────────────────────────────────────────
 
   @doc """
-  Makes the unsigned bundle in `output_dir`, replacing an earlier one, and returns its path.
-  Options are those of `info_plist/3`. `app.release_dir` is only read.
+  Makes the unsigned bundle in `output_dir` and returns its path. An earlier one is replaced once
+  the new one is complete. Options are those of `info_plist/3`. `app.release_dir` is only read.
   """
-  @spec package(App.t(), Path.t(), keyword()) ::
-          {:ok, Path.t()}
-          | {:error,
-             {:missing_file, Path.t()}
-             | {:overlapping_folders, Path.t(), Path.t()}
-             | {:broken_links, [Path.t()]}
-             | tool_error()}
+  @spec package(App.t(), Path.t(), keyword()) :: {:ok, Path.t()} | {:error, String.t()}
   def package(%App{} = app, output_dir, options \\ []) do
-    icon = Path.join(app.icons_dir, "icon.icns")
-    launcher = launcher_script(app)
-    # Raises for a bad option before anything is written.
-    _plist = info_plist(app, options)
+    output_dir = Path.expand(output_dir)
+    bundle = layout(app, output_dir).bundle
 
-    with :ok <- require_file(Path.join([app.release_dir, "bin", app.otp_app])),
-         :ok <- require_file(icon),
-         :ok <- File.mkdir_p!(output_dir),
-         {:ok, output_dir} <- real_path(output_dir),
-         paths = layout(app, output_dir),
-         :ok <- keep_apart(app, output_dir, paths.bundle),
-         File.rm_rf!(paths.bundle),
-         File.mkdir_p!(Path.dirname(paths.launcher)),
-         File.mkdir_p!(paths.release),
-         # `/.` copies what a release_dir that is a symlink points to. Copying the link itself
-         # would make what follows change the caller's release.
-         {:ok, _output} <- run("cp", ["-RP", Path.join(app.release_dir, "."), paths.release]),
-         :ok <- drop_unshipped(paths.release),
-         :ok <- require_whole_links(paths.bundle) do
-      File.cp!(icon, paths.icon)
-      File.write!(paths.launcher, launcher)
-      File.chmod!(paths.launcher, 0o755)
-      File.write!(paths.info_plist, info_plist(app, options, emulator_arches(paths.release)))
+    # The property list only to check its input before anything is written.
+    with {:ok, _plist} <- info_plist(app, options),
+         :ok <- check_input(app),
+         :ok <- keep_apart(app, output_dir, bundle) do
+      File.mkdir_p!(output_dir)
 
-      # The release was built under the developer's umask, but runs for every user of the Mac.
-      with {:ok, _output} <- run("chmod", ["-R", "u=rwX,go=rX", paths.bundle]),
-           do: {:ok, paths.bundle}
+      # Beside the bundle, so that putting it in place is a rename.
+      in_temporary_dir(output_dir, fn dir ->
+        paths = layout(app, dir)
+
+        with :ok <- assemble(app, paths, options) do
+          File.rm_rf!(bundle)
+          File.rename!(paths.bundle, bundle)
+          {:ok, bundle}
+        end
+      end)
     end
   end
 
-  defp require_file(path),
-    do: if(File.regular?(path), do: :ok, else: {:error, {:missing_file, path}})
+  defp check_input(app) do
+    program = Path.join([app.release_dir, "bin", app.otp_app])
 
-  defp real_path(dir) do
-    with {:ok, output} <- run("pwd", ["-P"], cd: dir),
-         do: {:ok, String.trim_trailing(output, "\n")}
+    cond do
+      not File.regular?(program) ->
+        {:error,
+         "There is no release at #{app.release_dir}: #{program} is missing. Run mix release."}
+
+      not File.regular?(icon(app)) ->
+        {:error, "There is no icon at #{icon(app)}. mix gpui.icon --platforms makes one."}
+
+      true ->
+        :ok
+    end
   end
+
+  defp icon(app), do: Path.join(app.icons_dir, "icon.icns")
+
+  defp assemble(app, paths, options) do
+    File.mkdir_p!(Path.dirname(paths.launcher))
+    File.mkdir_p!(paths.release)
+    File.cp!(icon(app), paths.icon)
+
+    # `/.` copies what a release_dir that is a symlink points to. Copying the link itself would
+    # make what follows change the caller's release.
+    with {:ok, launcher} <- launcher_script(app),
+         :ok <- run_quietly("cp", ["-RP", Path.join(app.release_dir, "."), paths.release]),
+         {:ok, plist} <- info_plist(app, options, emulator_arches(paths.release)),
+         :ok <- File.write!(paths.info_plist, plist),
+         :ok <- File.write!(paths.launcher, launcher),
+         :ok <- File.chmod!(paths.launcher, 0o755),
+         # The release was built under the developer's umask, but runs for every user of the Mac.
+         :ok <- run_quietly("chmod", ["-R", "u=rwX,go=rX", paths.bundle]) do
+      drop_unshipped(paths.release)
+
+      case broken_links(paths.bundle) do
+        [] ->
+          :ok
+
+        links ->
+          {:error,
+           "macOS doesn't accept symlinks that lead nowhere or out of the app: " <>
+             Enum.map_join(links, ", ", &in_release(&1, app, paths))}
+      end
+    end
+  end
+
+  # Where the caller can mend it, rather than in the copy, which is gone by then.
+  defp in_release(link, app, paths),
+    do: Path.join(app.release_dir, Path.relative_to(link, paths.release))
 
   # Replacing the bundle would delete a release or icon inside it, and a bundle inside the release
   # would be copied into itself.
   defp keep_apart(app, output_dir, bundle) do
-    with {:ok, release_dir} <- real_path(app.release_dir),
-         {:ok, icons_dir} <- real_path(app.icons_dir) do
-      Enum.find_value(
-        [{release_dir, bundle}, {icons_dir, bundle}, {output_dir, release_dir}],
-        :ok,
-        fn {inner, outer} ->
-          if inside?(inner, outer), do: {:error, {:overlapping_folders, inner, outer}}
-        end
-      )
-    end
+    # A bundle that is a symlink holds nothing: only the link would be replaced.
+    bundle_id = file_id(bundle, &File.lstat/1)
+    release_id = file_id(app.release_dir)
+
+    Enum.find_value(
+      [
+        {app.release_dir, bundle, bundle_id},
+        {app.icons_dir, bundle, bundle_id},
+        {output_dir, app.release_dir, release_id}
+      ],
+      :ok,
+      fn {inner, outer, outer_id} ->
+        if outer_id && inside?(inner, outer_id),
+          do: {:error, "#{inner} is inside #{outer}. Choose another folder for the app."}
+      end
+    )
   end
 
-  defp inside?(path, dir), do: List.starts_with?(Path.split(path), Path.split(dir))
+  # Compares the folders and not their names, which a Mac's disk usually takes in any case.
+  defp inside?(path, outer_id),
+    do: path |> real_parents() |> Enum.any?(&(file_id(&1) == outer_id))
+
+  # `path` and what it is in, without symlinks. What doesn't exist yet is left out.
+  defp real_parents(path) do
+    existing = path |> Path.expand() |> parents() |> Enum.find(&File.dir?/1)
+    {real, 0} = System.cmd("pwd", ["-P"], cd: existing)
+    real |> String.trim_trailing("\n") |> parents()
+  end
+
+  defp parents("/"), do: ["/"]
+  defp parents(path), do: [path | path |> Path.dirname() |> parents()]
+
+  defp file_id(path, stat \\ &File.stat/1) do
+    case stat.(path) do
+      {:ok, stat} -> {stat.major_device, stat.inode}
+      {:error, _reason} -> nil
+    end
+  end
 
   defp drop_unshipped(release) do
     files = for {path, :regular} <- walk(release), do: Path.relative_to(path, release)
@@ -416,37 +486,24 @@ defmodule HobDev.Release.MacOS do
     * crash dumps from running the release where it was built;
     * debug and instrumented emulators. The interpreter, `beam.emu`, stays: `vm.args` can ask
       for it;
-    * of GPUI's native libraries, the inspector builds, and the plain `gpui_nif.so` Rustler
-      leaves beside the variant that is loaded, but only where a production variant remains.
+    * the plain `gpui_nif.so` that Rustler leaves where a source build of GPUI puts
+      `gpui_nif_<variant>.so`, which is the one it loads.
+
+  Of several variants all stay, the inspector's too. Which one a release loads was decided when it
+  was compiled, and the names don't show it.
   """
   @spec unshipped([Path.t()]) :: [Path.t()]
   def unshipped(files) do
-    production_dirs =
-      for file <- files, production_nif?(file), uniq: true, do: Path.dirname(file)
+    source_builds =
+      for file <- files,
+          file =~ ~r"\Alib/gpui_native-[^/]+/priv/native/gpui_nif_[^/]+\.so\z",
+          uniq: true,
+          do: Path.join(Path.dirname(file), "gpui_nif.so")
 
     Enum.filter(files, fn file ->
-      file in ["erl_crash.dump", "bin/erl_crash.dump"] or
-        file =~ ~r"\Aerts-[^/]+/bin/beam\.(asan|debug|lcnt|valgrind)\.[^/]+\z" or
-        (Path.dirname(file) in production_dirs and
-           (inspector_nif?(file) or Path.basename(file) == "gpui_nif.so"))
+      file in ["erl_crash.dump", "bin/erl_crash.dump"] or file in source_builds or
+        file =~ ~r"\Aerts-[^/]+/bin/beam\.(asan|debug|lcnt|valgrind)\.[^/]+\z"
     end)
-  end
-
-  @native_dir "\\Alib/gpui_native-[^/]+/priv/native/"
-
-  # A source build is `gpui_nif_vanilla.so`; a downloaded one ends in `--vanilla.so`.
-  defp production_nif?(file) do
-    file =~ ~r"#{@native_dir}(gpui_nif_|libgpui_nif-)[^/]+\.so\z" and not inspector_nif?(file)
-  end
-
-  defp inspector_nif?(file),
-    do: file =~ ~r"#{@native_dir}(gpui_nif_|libgpui_nif-)[^/]*-inspect\.so\z"
-
-  defp require_whole_links(bundle) do
-    case broken_links(bundle) do
-      [] -> :ok
-      links -> {:error, {:broken_links, links}}
-    end
   end
 
   @doc """
@@ -519,21 +576,17 @@ defmodule HobDev.Release.MacOS do
     end)
   end
 
-  @doc """
-  The command that signs one step. `identity` is a certificate's name, or `"-"` for an ad-hoc
-  signature, which only this Mac trusts.
-
-  Never with `--deep`, which would give every file the same entitlements.
-  """
-  @spec codesign_command(signing_step(), App.t(), String.t(), Path.t()) :: command()
-  def codesign_command(step, %App{} = app, identity, entitlements_file) do
-    {"codesign",
-     ["--force", "--sign", identity] ++
-       timestamp(identity) ++
-       if(step.kind == :library, do: [], else: ["--options", "runtime"]) ++
-       if(step.entitlements?, do: ["--entitlements", entitlements_file], else: []) ++
-       if(step.kind == :bundle, do: [], else: ["--identifier", code_identifier(app, step.path)]) ++
-       [step.path]}
+  # Never with `--deep`, which would give every file the same entitlements.
+  defp codesign(step, app, identity, entitlements_file) do
+    run_quietly(
+      "codesign",
+      ["--force", "--sign", identity] ++
+        timestamp(identity) ++
+        if(step.kind == :library, do: [], else: ["--options", "runtime"]) ++
+        if(step.entitlements?, do: ["--entitlements", entitlements_file], else: []) ++
+        if(step.kind == :bundle, do: [], else: ["--identifier", code_identifier(app, step.path)]) ++
+        [step.path]
+    )
   end
 
   # The notary service asks for Apple's timestamp. An ad-hoc signature has nowhere to put one.
@@ -547,22 +600,27 @@ defmodule HobDev.Release.MacOS do
 
   @doc """
   Signs `bundle`, made from `app` by `package/3`, from the inside out, and has `codesign` verify
-  the result. Returns what was signed, in order. `entitlements` changes the BEAM's, as for
-  `entitlements_plist/1`.
+  the result. Returns what was signed, in order.
+
+  `identity` is a certificate's name, or `"-"` for an ad-hoc signature, which only this Mac trusts.
+  `entitlements` changes the BEAM's, as for `entitlements_plist/1`.
   """
   @spec sign(App.t(), Path.t(), String.t(), map()) ::
-          {:ok, [Path.t()]} | {:error, {:no_emulator, Path.t()} | tool_error()}
+          {:ok, [Path.t()]} | {:error, String.t()}
   def sign(%App{} = app, bundle, identity, entitlements \\ %{}) do
     bundle = Path.expand(bundle)
 
     with {:ok, _path} <- find_tool("codesign"),
          {:ok, steps} <- signing_steps(bundle) do
-      in_temporary_dir(fn dir ->
+      in_temporary_dir(System.tmp_dir!(), fn dir ->
         file = Path.join(dir, "entitlements.plist")
         File.write!(file, entitlements_plist(entitlements))
 
-        with :ok <- each_ok(steps, &codesign(codesign_command(&1, app, identity, file))),
-             :ok <- codesign({"codesign", ["--verify", "--deep", "--strict", bundle]}),
+        # `--deep` doesn't look at the signatures of programs in Contents/Resources, the emulator's
+        # among them: to the app they are files like any other. So each is verified by itself.
+        with :ok <- each_ok(steps, &codesign(&1, app, identity, file)),
+             :ok <- each_ok(steps, &run_quietly("codesign", ["--verify", "--strict", &1.path])),
+             :ok <- run_quietly("codesign", ["--verify", "--deep", "--strict", bundle]),
              do: {:ok, Enum.map(steps, & &1.path)}
       end)
     end
@@ -584,16 +642,18 @@ defmodule HobDev.Release.MacOS do
           info_plist = nested_info_plist(path),
           do: {path, info_plist}
 
-    with {:ok, mains} <- main_programs(nested) do
-      # Signing a bundle signs its main program, and signing the program would sign the bundle,
-      # too early for its neighbours.
-      code = Enum.reject(code, fn {path, _type} -> path in mains end)
+    with {:ok, mains} <- main_code(nested) do
+      # Signing a bundle signs its main program or library, and signing that would sign the
+      # bundle, too early for what is beside it.
+      code = Enum.reject(code, fn {path, _type} -> file_id(path) in mains end)
       steps = signing_order(bundle, code, Enum.map(nested, &elem(&1, 0)))
 
       # Without this, a release built on Linux would be signed and pass verification.
       if Enum.any?(steps, &(&1.kind == :executable and &1.entitlements?)),
         do: {:ok, steps},
-        else: {:error, {:no_emulator, bundle}}
+        else:
+          {:error,
+           "#{bundle} holds no Erlang for macOS. Run mix release on a Mac, with include_erts on."}
     end
   end
 
@@ -603,24 +663,27 @@ defmodule HobDev.Release.MacOS do
     |> Enum.find(&File.regular?/1)
   end
 
-  defp main_programs(nested) do
+  # By file, because a framework's Info.plist leads to its library through symlinks.
+  defp main_code(nested) do
     Enum.reduce_while(nested, {:ok, []}, fn {bundle, info_plist}, {:ok, mains} ->
-      dir = Path.join(bundle, "Contents/MacOS")
+      case ~w(Contents/MacOS Versions/Current)
+           |> Enum.map(&Path.join(bundle, &1))
+           |> Enum.find(&File.dir?/1) do
+        # Nothing to run, such as a bundle of pictures.
+        nil ->
+          {:cont, {:ok, mains}}
 
-      # A framework has no such folder, and code beside its library is no obstacle to signing it.
-      if File.dir?(dir) do
-        case run("plutil", ["-extract", "CFBundleExecutable", "raw", "-o", "-", info_plist]) do
-          {:ok, name} -> {:cont, {:ok, [Path.join(dir, String.trim(name)) | mains]}}
-          error -> {:halt, error}
-        end
-      else
-        {:cont, {:ok, mains}}
+        dir ->
+          case run("plutil", ["-extract", "CFBundleExecutable", "raw", "-o", "-", info_plist]) do
+            {:ok, name} ->
+              main = Path.join(dir, String.trim(name))
+              {:cont, {:ok, [file_id(main) | mains]}}
+
+            error ->
+              {:halt, error}
+          end
       end
     end)
-  end
-
-  defp codesign({"codesign", args}) do
-    with {:ok, _output} <- run("codesign", args), do: :ok
   end
 
   defp each_ok(items, fun) do
@@ -638,72 +701,67 @@ defmodule HobDev.Release.MacOS do
   Puts the signed `bundle` in a disk image beside a link to `/Applications`, and signs the image.
   """
   @spec create_dmg(App.t(), Path.t(), Path.t(), String.t()) ::
-          {:ok, Path.t()} | {:error, tool_error()}
+          {:ok, Path.t()} | {:error, String.t()}
   def create_dmg(%App{} = app, bundle, dmg, identity) do
-    dmg = Path.expand(dmg)
-
-    in_temporary_dir(fn dir ->
+    in_temporary_dir(System.tmp_dir!(), fn dir ->
       File.ln_s!("/Applications", Path.join(dir, "Applications"))
+      image = ["-volname", safe_bundle_stem(app.name), "-srcfolder", dir, "-format", "UDZO"]
+      signature = ["--force", "--sign", identity] ++ timestamp(identity)
 
-      with {:ok, _output} <- run("ditto", [bundle, Path.join(dir, Path.basename(bundle))]),
-           {:ok, _output} <- run_command(dmg_command(app, dir, dmg)),
+      with :ok <- run_quietly("ditto", [bundle, Path.join(dir, Path.basename(bundle))]),
+           :ok <- run_quietly("hdiutil", ["create"] ++ image ++ ["-ov", dmg]),
            :ok <-
-             codesign(
-               {"codesign",
-                ["--force", "--sign", identity] ++
-                  timestamp(identity) ++ ["--identifier", app.identifier <> ".dmg", dmg]}
-             ),
-           :ok <- codesign({"codesign", ["--verify", "--strict", dmg]}),
+             run_quietly("codesign", signature ++ ["--identifier", app.identifier <> ".dmg", dmg]),
+           :ok <- run_quietly("codesign", ["--verify", "--strict", dmg]),
            do: {:ok, dmg}
     end)
   end
 
-  @doc "The command that makes a compressed, read-only disk image of `dir`."
-  @spec dmg_command(App.t(), Path.t(), Path.t()) :: command()
-  def dmg_command(%App{} = app, dir, dmg) do
-    {"hdiutil",
-     ["create", "-volname", safe_bundle_stem(app.name), "-srcfolder", dir] ++
-       ["-format", "UDZO", "-ov", dmg]}
-  end
-
   @doc "Puts `bundle` in a `.zip`."
-  @spec create_zip(Path.t(), Path.t()) :: {:ok, Path.t()} | {:error, tool_error()}
+  @spec create_zip(Path.t(), Path.t()) :: {:ok, Path.t()} | {:error, String.t()}
   def create_zip(bundle, zip) do
-    zip = Path.expand(zip)
-    with {:ok, _output} <- run_command(zip_command(bundle, zip)), do: {:ok, zip}
+    # Apple's tool, because `zip` follows symlinks.
+    with :ok <- run_quietly("ditto", ["-c", "-k", "--keepParent", bundle, zip]), do: {:ok, zip}
   end
-
-  @doc "The command that zips `bundle`. Apple's tool, because `zip` follows symlinks."
-  @spec zip_command(Path.t(), Path.t()) :: command()
-  def zip_command(bundle, zip), do: {"ditto", ["-c", "-k", "--keepParent", bundle, zip]}
 
   @doc """
   Sends a `.dmg` or `.zip` to Apple's notary service, waits, and returns the submission's id once
-  Apple has accepted it. After `:not_accepted`, `xcrun notarytool log <id>` says why.
+  Apple has accepted it.
   """
-  @spec notarize(Path.t(), notary_login()) ::
-          {:ok, String.t()}
-          | {:error, {:not_accepted, map()} | {:unreadable_answer, String.t()} | tool_error()}
+  @spec notarize(Path.t(), notary_login()) :: {:ok, String.t()} | {:error, String.t()}
   def notarize(artifact, login) do
-    # Not the exit status: `--wait` succeeds when the answer has come, whatever it is.
-    # Its error output goes to the terminal; mixed into the answer it would spoil the JSON.
-    {tool, args} = notary_command(artifact, login)
+    with {:error, sentence} <- submit(artifact, login), do: {:error, hide_key(sentence, login)}
+  end
 
-    with {:ok, output} <- run(tool, args, stderr_to_stdout: false) do
+  defp submit(artifact, login) do
+    args =
+      ["notarytool", "submit", artifact] ++
+        login_args(login) ++ ["--wait", "--output-format", "json"]
+
+    # Its error output goes to the terminal; mixed into the answer it would spoil the JSON.
+    with {:ok, output} <- run("xcrun", args, stderr_to_stdout: false) do
+      # Not the exit status: `--wait` succeeds when the answer has come, whatever it is.
       case JSON.decode(output) do
-        {:ok, %{"status" => "Accepted", "id" => id}} -> {:ok, id}
-        {:ok, %{"status" => _other} = answer} -> {:error, {:not_accepted, answer}}
-        _unreadable -> {:error, {:unreadable_answer, output}}
+        {:ok, %{"status" => "Accepted", "id" => id}} ->
+          {:ok, id}
+
+        {:ok, %{"status" => status, "id" => id}} ->
+          {:error,
+           "Apple didn't accept #{artifact}: #{status}. To see why, run " <>
+             "xcrun notarytool log #{id} with the same login."}
+
+        _unreadable ->
+          {:error, "notarytool gave an answer that can't be read:\n#{String.trim(output)}"}
       end
     end
   end
 
-  @doc "The command that submits `artifact` and waits for the answer as JSON."
-  @spec notary_command(Path.t(), notary_login()) :: command()
-  def notary_command(artifact, login) do
-    {"xcrun",
-     ["notarytool", "submit", artifact] ++
-       login_args(login) ++ ["--wait", "--output-format", "json"]}
+  # notarytool may repeat what it was given.
+  defp hide_key(sentence, {:keychain_profile, _name}), do: sentence
+
+  defp hide_key(sentence, {:api_key, key}) do
+    values = for {_name, value} <- key, value not in [nil, ""], do: value
+    String.replace(sentence, values, "(hidden)")
   end
 
   defp login_args({:keychain_profile, profile}), do: ["--keychain-profile", profile]
@@ -718,42 +776,45 @@ defmodule HobDev.Release.MacOS do
   offline, and checks that it is there. A `.zip` can't hold one: staple the app, then zip it
   again.
   """
-  @spec staple(Path.t()) :: :ok | {:error, tool_error()}
+  @spec staple(Path.t()) :: :ok | {:error, String.t()}
   def staple(artifact) do
-    each_ok(["staple", "validate"], fn action ->
-      with {:ok, _output} <- run_command(stapler_command(action, artifact)), do: :ok
-    end)
+    each_ok(["staple", "validate"], &run_quietly("xcrun", ["stapler", &1, artifact]))
   end
-
-  @doc "The `stapler` command for `action`, `\"staple\"` or `\"validate\"`."
-  @spec stapler_command(String.t(), Path.t()) :: command()
-  def stapler_command(action, artifact), do: {"xcrun", ["stapler", action, artifact]}
 
   # ── Tools ──────────────────────────────────────────────────────────────────
 
-  defp run_command({tool, args}), do: run(tool, args)
+  defp run_quietly(tool, args) do
+    with {:ok, _output} <- run(tool, args), do: :ok
+  end
 
   # Errors name the tool but not its arguments, which say how to log in to the notary service.
   defp run(tool, args, options \\ []) do
     with {:ok, path} <- find_tool(tool) do
       case System.cmd(path, args, Keyword.merge([stderr_to_stdout: true], options)) do
         {output, 0} -> {:ok, output}
-        {output, status} -> {:error, {:command_failed, tool, status, output}}
+        {output, status} -> {:error, failure(tool, status, String.trim(output))}
       end
     end
   end
 
+  defp failure(tool, status, ""), do: "#{tool} failed (exit #{status})."
+  defp failure(tool, status, output), do: "#{tool} failed (exit #{status}):\n#{output}"
+
   defp find_tool(tool) do
     case System.find_executable(tool) do
-      nil -> {:error, {:missing_tool, tool, Map.get(@hints, tool, "It is a standard tool.")}}
-      path -> {:ok, path}
+      nil ->
+        {:error,
+         "#{tool} not found. #{Map.get(@hints, tool, "It is part of the system: check PATH.")}"}
+
+      path ->
+        {:ok, path}
     end
   end
 
-  defp in_temporary_dir(fun) do
+  defp in_temporary_dir(parent, fun) do
     # The process id, because the integer is only unique within this VM.
     name = "hob-release-#{System.pid()}-#{System.unique_integer([:positive])}"
-    dir = Path.join(System.tmp_dir!(), name)
+    dir = Path.join(parent, name)
     File.mkdir!(dir)
 
     try do

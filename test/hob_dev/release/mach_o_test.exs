@@ -68,6 +68,45 @@ defmodule HobDev.Release.MachOTest do
     end
   end
 
+  property "refuses a universal file when any slice isn't Mach-O" do
+    check all(
+            files <- list_of(map(thin_file(), &elem(&1, 1)), max_length: 3),
+            # An archive, as in a universal static library, or a universal file in another.
+            other <-
+              member_of(["!<arch>\n" <> String.duplicate("x", 60), universal([thin(:dylib)])]),
+            place <- integer(0..length(files)),
+            bits <- member_of([32, 64])
+          ) do
+      assert MachO.parse(universal(List.insert_at(files, place, other), bits)) == :not_mach_o
+    end
+  end
+
+  property "a universal file with changed bytes is read without raising, the same from a file", %{
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "file")
+
+    check all(
+            files <- list_of(map(thin_file(), &elem(&1, 1)), min_length: 1, max_length: 3),
+            bits <- member_of([32, 64]),
+            changed <- binary(max_length: 4),
+            place <- integer(0..200)
+          ) do
+      bytes = universal(files, bits)
+      place = rem(place, byte_size(bytes) - byte_size(changed))
+
+      <<before::binary-size(^place), _old::binary-size(byte_size(^changed)), rest::binary>> =
+        bytes
+
+      bytes = before <> changed <> rest
+      File.write!(path, bytes)
+      result = MachO.parse(bytes)
+
+      assert result == :not_mach_o or match?({:ok, %{arches: [_ | _]}}, result)
+      assert MachO.inspect_file(path) == result
+    end
+  end
+
   property "any bytes after any magic are read without raising, the same from a file", %{
     tmp_dir: dir
   } do
@@ -109,8 +148,10 @@ defmodule HobDev.Release.MachOTest do
     assert {:ok, %{file_type: :dylib}} = MachO.parse(universal(tl(slices)))
   end
 
-  test "a universal static library holds archives, which aren't signed" do
-    assert MachO.parse(universal(["!<arch>\n" <> String.duplicate("x", 60)])) == :not_mach_o
+  test "a universal file is Mach-O only if all of it is" do
+    archive = "!<arch>\n" <> String.duplicate("x", 60)
+    assert MachO.parse(universal([archive])) == :not_mach_o
+    assert MachO.parse(universal([thin(:dylib), archive])) == :not_mach_o
   end
 
   test "object files and debug symbols are Mach-O but not signed" do
