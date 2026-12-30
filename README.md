@@ -12,6 +12,9 @@ hob_dev is to hob what mob_dev is to mob.
   sign, notarize and wrap it. It works on a Mac with a signature for that Mac only. **Signing for
   other Macs and notarizing haven't been tried yet**; see
   [docs/release-macos.md](https://github.com/GenericJam/hob_dev/blob/main/docs/release-macos.md).
+- `HobDev.Release.Windows` makes a folder, a zip and an installer from a finished `mix release`. **It
+  has not run on Windows yet**; see
+  [docs/release-windows.md](https://github.com/GenericJam/hob_dev/blob/main/docs/release-windows.md).
 
 Nothing else described on this page is implemented here yet.
 
