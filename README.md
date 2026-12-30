@@ -11,6 +11,9 @@ hob_dev is to hob what mob_dev is to mob.
 - `HobDev.Release.MacOS` makes a macOS app bundle from a finished `mix release`, with the steps to
   sign, notarize and wrap it. **It has not run on a Mac yet**; see
   [docs/release-macos.md](https://github.com/GenericJam/hob_dev/blob/main/docs/release-macos.md).
+- `HobDev.Release.Windows` makes a folder, a zip and an installer from a finished `mix release`. **It
+  has not run on Windows yet**; see
+  [docs/release-windows.md](https://github.com/GenericJam/hob_dev/blob/main/docs/release-windows.md).
 
 Nothing else described on this page is implemented here yet.
 

@@ -35,6 +35,9 @@ Know which one to edit before you change anything.
   or keeps history gets at least one `property`, in the same file as its example tests. Name the
   invariant in the title. Generators for shared shapes go in `test/support/`. When a property finds a
   failure, keep that case as an ordinary test too.
+- **`mix ci` doesn't test the Windows launcher.** After changing `priv/windows_launcher`, run
+  `cargo test --locked` there, and `cargo check --locked --target x86_64-pc-windows-gnu` for the part
+  that only Windows runs.
 
 ## Verify effects, not exit codes
 

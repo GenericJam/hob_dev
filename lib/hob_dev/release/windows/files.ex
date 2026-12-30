@@ -354,7 +354,7 @@ defmodule HobDev.Release.Windows.Files do
       if InstalledHere then begin
         { Unattended, CloseApplications above still closes what uses the files. }
         if not AppClosed(IDOK) then
-          Result := #{pascal("#{app.name} is still running. Close it, then run Setup again.")};
+          Result := #{pascal("Close #{app.name}, then run Setup again.")};
       end else if ReleaseLeft then
         Result := ExpandConstant('{app}') + ' holds another program. Remove it, then run Setup again.';
     end;
@@ -363,7 +363,7 @@ defmodule HobDev.Release.Windows.Files do
     procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
     begin
       if (CurUninstallStep = usUninstall) and not AppClosed(IDCANCEL) then begin
-        SuppressibleMsgBox(#{pascal("#{app.name} is still running. Close it, then uninstall it again.")}, mbError, MB_OK, IDOK);
+        SuppressibleMsgBox(#{pascal("Close #{app.name}, then uninstall it again.")}, mbError, MB_OK, IDOK);
         Abort;
       end;
       { So that installing again isn't refused because of what couldn't be deleted. }
@@ -389,7 +389,7 @@ defmodule HobDev.Release.Windows.Files do
   for ($i = 0; $i -lt 20 -and (App); $i++) {
   App | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
   | Where-Object { $_.MainWindowHandle -ne 0 -and $asked -notcontains $_.MainWindowHandle }
-  | ForEach-Object { $asked += $_.MainWindowHandle; try { [void]$_.CloseMainWindow() } catch [InvalidOperationException] { } };
+  | ForEach-Object { $asked += $_.MainWindowHandle; try { [void]$_.CloseMainWindow() } catch { } };
   Start-Sleep -Milliseconds 500 };
   App | Stop; Start-Sleep -Milliseconds 500;
   if (App) { exit 3 }; exit 4

@@ -19,7 +19,8 @@ report an app that failed to start.
 - `priv/windows_launcher` is that program for any app. It reads the app's name, release and identifier from
   `launcher.cfg` beside it. Only its icon and version are fixed when it is built.
 - It stays as long as the app runs. It holds a named mutex, by which a second launch knows to bring the
-  first one's window forward, and it sees the exit code of an app that doesn't start.
+  first one's window forward, and it sees the exit code of an app that doesn't start. The mutex is the
+  app's and not the folder's, so an installed copy and one from a zip count as the same app.
 - The installer doesn't name that mutex as its `AppMutex`. Inno Setup would then refuse to update a running
   app before the installer's own script gets a chance to close it.
 - The running program is named after the release (`my_notes.exe`), not after the app (`My Notes.exe`).

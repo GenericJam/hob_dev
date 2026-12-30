@@ -3,10 +3,10 @@
 `HobDev.Release.Windows.package/3` turns a finished `mix release` into a folder, the same folder as
 a zip, and an installer.
 
-**None of this has run on Windows yet.** It was written on Linux from the packaging of two apps
-that ship on Windows, and tested there with stand-ins for the Windows tools. The launcher's Windows
-code compiles, but no `.exe` has been linked, Inno Setup has not compiled the installer script, and
-PowerShell has not run the part that stops the app.
+**None of this has run on Windows yet.** It was written on Linux from the packaging of two apps that
+ship on Windows. There, under Wine, the real Inno Setup made an installer that installed, updated and
+removed a small app, and the launcher started it from a simplified batch file. Wine isn't Windows: it
+has no PowerShell, which stops a running app, and its `cmd.exe` can't run a release's own batch files.
 
 ## What you need
 
@@ -36,9 +36,10 @@ app = %HobDev.Release.App{
 HobDev.Release.Windows.package(app, "dist", tools: %{rcedit: "C:/tools/rcedit-x64.exe"})
 ```
 
-`dist` then holds `My Notes/`, `My Notes-windows-x64.zip` and `My Notes-Setup.exe`. In file names,
-characters that Windows, a batch file or Inno Setup would misread become `_`. The release itself
-isn't changed.
+`dist` then holds `My Notes/`, `My Notes-windows-x64.zip` and `My Notes-Setup.exe`, and the
+`installer.iss` the last was made from. In file names, characters that Windows, a batch file or Inno
+Setup would misread become `_`: "My Notes (Beta)" is installed in `My Notes _Beta_`. The release
+itself isn't changed.
 
 - `My Notes.exe` is the launcher: no console window, and one instance. Opening the app again brings
   its window forward. If the app doesn't start, a message box says what it printed.
@@ -54,7 +55,9 @@ Erlang distribution is off, so no `epmd` runs and nothing can connect to the app
 `bin\my_notes.bat stop` can't reach it. Your `rel/env.bat.eex` runs after hob's lines and can
 change them. `rel/vm.args.eex` is used as it is: a windowed app needs nothing special there.
 
-A path that would pass 259 characters once installed is refused.
+A path that would pass 259 characters once installed is refused. An app can't start from a folder with
+`&`, `^`, `%` or `!` in its path, for example under a user name with one: the batch files that
+`mix release` writes misread them.
 
 ## The installer
 
@@ -62,10 +65,14 @@ It installs for one person, without an administrator, in `%LOCALAPPDATA%\Program
 `scope: :machine` installs for everyone. There is a Start menu entry, and a desktop icon the user
 can untick.
 
-Windows recognises your app by an id made from `identifier`, so never change that. Before an update
-and after the user confirms an uninstall, the app is asked to close and stopped after ten seconds.
-Only programs from its own folder are touched; when installed for everyone, that includes other
-people's running copies. An update deletes the old `bin`, `lib`, `releases` and `erts-*`, and only in
+Windows recognises your app by an id made from `identifier`, so never change that. The shortcuts carry
+`identifier` as their AppUserModelID. Give the running app the same one, in GPUI its identity's id, or
+its window gets a taskbar button of its own that can't be pinned properly.
+
+Before an update and after the user confirms an uninstall, the app is asked to close and stopped after
+ten seconds. Only programs from its own folder are touched; when installed for everyone, that includes
+other people's running copies. This takes PowerShell. Where that is blocked, the user is asked to close
+the app; with nobody to ask, an update goes on and an uninstall stops. An update deletes the old `bin`, `lib`, `releases` and `erts-*`, and only in
 the folder where this same app is installed. What the app keeps elsewhere, such as in
 `%LOCALAPPDATA%\my_notes`, stays, also after uninstalling.
 
