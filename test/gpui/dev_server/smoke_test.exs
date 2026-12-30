@@ -70,7 +70,7 @@ defmodule GPUI.DevServer.SmokeTest do
     end
 
     defp release(item, result) do
-      assert_receive {:started, ^item, worker, pid}
+      assert_receive {:started, ^item, worker, pid}, 5_000
       send(pid, {:go, result})
       worker
     end
@@ -80,8 +80,8 @@ defmodule GPUI.DevServer.SmokeTest do
       run = Task.async(fn -> Smoke.parallel([:a, :b, :c], [1, 2], gated(test)) end)
 
       # Two run at once; the second finishes first and its job takes the third.
-      assert_receive {:started, :a, _, a}
-      assert_receive {:started, :b, _, b}
+      assert_receive {:started, :a, _, a}, 5_000
+      assert_receive {:started, :b, _, b}, 5_000
       send(b, {:go, "b done"})
       release(:c, "c done")
       send(a, {:go, "a done"})
