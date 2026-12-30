@@ -16,6 +16,9 @@ defmodule HobDev.Release.Linux do
     "tar" => "tar"
   }
 
+  # They check two of the files made. Packaging works without them, with a warning.
+  @checkers %{"desktop-file-validate" => "desktop-file-utils", "appstreamcli" => "appstream"}
+
   # The machine number in a program's ELF header, with Debian's name for it, the one in the
   # tarball's name and the one of the folder with its libraries. hob has no builds for others.
   @machines %{
@@ -67,6 +70,31 @@ defmodule HobDev.Release.Linux do
   end
 
   # -- What is checked first ------------------------------------------------------------------
+
+  @doc "What is wrong with the options of `package/3`, as sentences."
+  @spec option_problems(keyword()) :: [String.t()]
+  def option_problems(opts) do
+    maintainer = if opts[:maintainer], do: check_maintainer(opts[:maintainer]), else: :ok
+    for {:error, sentence} <- [maintainer, check_limit(opts[:max_glibc])], do: sentence
+  end
+
+  @doc "The programs that `package/3` needs and doesn't find, as sentences that say how to get them."
+  @spec tool_problems() :: [String.t()]
+  def tool_problems, do: for({:error, sentence} <- [check_tools()], do: sentence)
+
+  @doc "What `package/3` would warn of and can be known before there is a release."
+  @spec early_warnings(App.t(), keyword()) :: [String.t()]
+  def early_warnings(%App{} = app, opts) do
+    unchecked =
+      for {tool, _package} <- Enum.sort(@checkers),
+          System.find_executable(tool) == nil,
+          do: "Part of the package won't be checked: " <> checker_missing(tool)
+
+    case check_maintainer(opts[:maintainer] || app.publisher) do
+      {:ok, warnings} -> warnings ++ unchecked
+      {:error, _sentence} -> unchecked
+    end
+  end
 
   defp check_maintainer(maintainer) do
     cond do
@@ -345,24 +373,20 @@ defmodule HobDev.Release.Linux do
     end
 
     with {:ok, entry_warnings} <-
-           validate("desktop-file-validate", "desktop-file-utils", [entry]),
+           validate("desktop-file-validate", [entry]),
          {:ok, metainfo_warnings} <-
            "appstreamcli"
-           |> validate("appstream", ["validate", "--no-net", metainfo])
+           |> validate(["validate", "--no-net", metainfo])
            |> warnings_pass() do
       {:ok, entry_warnings ++ metainfo_warnings}
     end
   end
 
-  defp validate(tool, package, args) do
+  defp validate(tool, args) do
     if System.find_executable(tool) do
       with {:ok, _output} <- run(tool, args), do: {:ok, []}
     else
-      {:ok,
-       [
-         "#{Path.basename(List.last(args))} wasn't checked: #{tool} not found. " <>
-           "On Debian and Ubuntu: sudo apt install #{package}"
-       ]}
+      {:ok, ["#{Path.basename(List.last(args))} wasn't checked: " <> checker_missing(tool)]}
     end
   end
 
@@ -378,6 +402,9 @@ defmodule HobDev.Release.Linux do
   end
 
   defp warnings_pass(passed), do: passed
+
+  defp checker_missing(tool),
+    do: "#{tool} not found. On Debian and Ubuntu: sudo apt install #{@checkers[tool]}"
 
   # Whatever the umask was when the release was built: a file that only its owner may read
   # becomes root's in the .deb, and the app doesn't start for anyone else.
@@ -623,8 +650,12 @@ defmodule HobDev.Release.Linux do
     {env, opts} = Keyword.pop(opts, :env, [])
     opts = [stderr_to_stdout: true, env: [{"LC_ALL", "C"} | env]] ++ opts
 
-    case System.cmd(tool, args, opts) do
-      {output, 0} -> {:ok, output}
+    # Looked up each time, as a tool can go while a large app is being packaged.
+    with path when is_binary(path) <- System.find_executable(tool),
+         {output, 0} <- System.cmd(path, args, opts) do
+      {:ok, output}
+    else
+      nil -> {:error, "#{tool} not found."}
       {output, status} -> {:error, "#{tool} failed (exit #{status}):\n#{String.trim(output)}"}
     end
   end

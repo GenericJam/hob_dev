@@ -87,6 +87,7 @@ defmodule HobDev.Release.MacOS do
     "ditto" => @from_apple,
     "hdiutil" => @from_apple,
     "plutil" => @from_apple,
+    "security" => @from_apple,
     "xcrun" => "Install Xcode, or its command line tools: xcode-select --install"
   }
 
@@ -160,19 +161,15 @@ defmodule HobDev.Release.MacOS do
   def info_plist(%App{} = app, options \\ [], architectures \\ []) do
     with {:ok, options} <- known_options(options),
          {:ok, version} <- numeric_version(app.version),
-         build_version = options[:build_version] || version,
-         :ok <- check_numbers(:build_version, build_version),
-         :ok <- check_numbers(:minimum_system_version, options[:minimum_system_version]),
          :ok <- check_identifier(app.identifier),
-         :ok <- each_ok(options[:usage_descriptions], &check_usage_description/1),
-         :ok <- each_ok(options[:document_types] || [], &check_document_type/1) do
+         :ok <- options |> option_problems() |> each_ok(&{:error, &1}) do
       {:ok,
        plist(
          [
            {"CFBundleName", app.name},
            {"CFBundleDisplayName", app.name},
            {"CFBundleIdentifier", app.identifier},
-           {"CFBundleVersion", build_version},
+           {"CFBundleVersion", options[:build_version] || version},
            {"CFBundleShortVersionString", version},
            {"CFBundleExecutable", safe_bundle_stem(app.name)},
            {"CFBundleIconFile", "icon"},
@@ -195,6 +192,81 @@ defmodule HobDev.Release.MacOS do
   defp known_options(options) do
     with {:error, unknown} <- Keyword.validate(options, @info_options),
          do: {:error, "Unknown options for a Mac app: #{Enum.join(unknown, ", ")}."}
+  end
+
+  @doc "What macOS would misread in the values of `options`, those of `info_plist/3`."
+  @spec option_problems(keyword()) :: [String.t()]
+  def option_problems(options) do
+    numbers =
+      for name <- [:build_version, :minimum_system_version],
+          value = options[name],
+          do: check_numbers(name, value)
+
+    checks =
+      numbers ++
+        Enum.map(options[:usage_descriptions] || %{}, &check_usage_description/1) ++
+        Enum.map(options[:document_types] || [], &check_document_type/1)
+
+    for {:error, sentence} <- checks, do: sentence
+  end
+
+  @doc "Every field of `app` that a Mac app can't have, with why."
+  @spec problems(App.t()) :: [{atom(), String.t()}]
+  def problems(%App{} = app) do
+    checks = [
+      name: check_free_name(safe_bundle_stem(app.name), ["beam.smp" | @beside_emulator]),
+      identifier: check_identifier(app.identifier),
+      version: numeric_version(app.version)
+    ]
+
+    for {field, {:error, sentence}} <- checks, do: {field, sentence}
+  end
+
+  @doc """
+  What this Mac lacks for `package/3` and signing with `identity`, and for notarizing with `login`
+  unless that is `nil`. It looks for the certificate, and logs in to the notary service, because
+  both otherwise fail only after the build.
+  """
+  @spec tool_problems(String.t(), notary_login() | nil) :: [String.t()]
+  def tool_problems(identity, login) do
+    tools =
+      ~w(cp chmod diff pwd codesign ditto hdiutil plutil) ++ if(login, do: ["xcrun"], else: [])
+
+    missing = for tool <- tools, {:error, sentence} <- [find_tool(tool)], do: sentence
+    missing ++ identity_problems(identity) ++ login_problems(login)
+  end
+
+  defp identity_problems("-"), do: []
+
+  defp identity_problems(identity) do
+    case run("security", ["find-identity", "-v", "-p", "codesigning"]) do
+      {:ok, output} ->
+        # codesign takes part of the name, or the certificate's SHA-1 in either case.
+        if String.contains?(output, [identity, String.upcase(identity)]),
+          do: [],
+          else: [
+            "The keychain has no valid certificate #{inspect(identity)}. This lists what it has: " <>
+              "security find-identity -v -p codesigning"
+          ]
+
+      {:error, sentence} ->
+        [sentence]
+    end
+  end
+
+  defp login_problems(nil), do: []
+
+  defp login_problems(login) do
+    # Without xcrun there is nothing to log in with, which is reported already.
+    with {:ok, _path} <- find_tool("xcrun"),
+         {:error, sentence} <- run("xcrun", ["notarytool", "history"] ++ login_args(login)) do
+      [
+        "Can't log in to Apple's notary service. xcrun notarytool store-credentials stores a " <>
+          "login. " <> hide_key(sentence, login)
+      ]
+    else
+      _logged_in_or_no_xcrun -> []
+    end
   end
 
   # Apple allows digits and dots only, in three numbers.

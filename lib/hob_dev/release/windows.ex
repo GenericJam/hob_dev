@@ -82,6 +82,33 @@ defmodule HobDev.Release.Windows do
     end
   end
 
+  @doc "What is wrong with the options of `package/3`, as sentences."
+  @spec option_problems(keyword()) :: [String.t()]
+  def option_problems(opts) do
+    for {:error, sentence} <- [if(opts[:sign], do: check_command(opts[:sign]), else: :ok)],
+        do: sentence
+  end
+
+  @doc """
+  The programs that `package/3` needs with these options and doesn't find, as sentences that say
+  how to get them.
+  """
+  @spec tool_problems(keyword()) :: [String.t()]
+  def tool_problems(opts) do
+    tools = Keyword.get(opts, :tools, %{})
+    # `mix release` copies this one.
+    erl =
+      Path.join([:code.root_dir(), "erts-#{:erlang.system_info(:version)}", "bin/erl.exe"])
+
+    unsigning = if File.regular?(erl) and signed?(erl), do: [:signtool], else: []
+
+    found =
+      Enum.map([:cargo, :rcedit, :iscc] ++ unsigning, &find_tool(&1, tools)) ++
+        [vc_runtime(tools), if(opts[:sign], do: find_signer(hd(opts[:sign])), else: :ok)]
+
+    for {:error, sentence} <- found, do: sentence
+  end
+
   defp programs(app, folder) do
     {:ok, erts, _version} = start_erl(folder)
     [Path.join(folder, Files.file_name(app) <> ".exe"), running_program(app, folder, erts)]
@@ -429,20 +456,26 @@ defmodule HobDev.Release.Windows do
   """
   @spec sign(Path.t(), [String.t()]) :: :ok | {:error, String.t()}
   def sign(file, [program | args] = command) do
-    cond do
-      not Enum.any?(args, &String.contains?(&1, "{file}")) ->
-        {:error, "The signing command has no {file}: #{Enum.join(command, " ")}"}
-
-      is_nil(System.find_executable(program)) ->
-        {:error, "The signing command #{program} was not found."}
-
-      true ->
-        with {:ok, _output} <- run(program, Enum.map(args, &String.replace(&1, "{file}", file))) do
-          if Path.extname(file) != ".exe" or signed?(file),
-            do: :ok,
-            else: {:error, "#{program} reported success, but #{file} is not signed."}
-        end
+    with :ok <- check_command(command),
+         :ok <- find_signer(program),
+         {:ok, _output} <- run(program, Enum.map(args, &String.replace(&1, "{file}", file))) do
+      if Path.extname(file) != ".exe" or signed?(file),
+        do: :ok,
+        else: {:error, "#{program} reported success, but #{file} is not signed."}
     end
+  end
+
+  # Without the command, which can hold a password.
+  defp check_command([_program | args]) do
+    if Enum.any?(args, &String.contains?(&1, "{file}")),
+      do: :ok,
+      else: {:error, "The signing command has no {file}, which stands for the file to sign."}
+  end
+
+  defp find_signer(program) do
+    if System.find_executable(program),
+      do: :ok,
+      else: {:error, "The signing command #{program} was not found."}
   end
 
   defp sign_all(_files, nil), do: :ok
