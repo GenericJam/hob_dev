@@ -58,7 +58,8 @@ defmodule HobDev.Release.Linux.Files do
   # Starts Erlang, unless that would start a node that other programs can connect to.
   set -eu
   here=$(dirname "$0")
-  arguments=$("$here/erl-start" -emu_args_exit "$@")
+  # erlexec starts epmd as soon as it reads a name, also when it only lists the arguments.
+  arguments=$("$here/erl-start" -start_epmd false -emu_args_exit "$@")
   # What follows -extra is for the app.
   if printf '%s\n' "$arguments" | sed '/^-extra$/q' | grep -qxE -e '-s?name'; then
     echo "Not started: env.sh, vm.args or a variable turns Erlang distribution on (-name or -sname)." >&2
@@ -174,7 +175,8 @@ defmodule HobDev.Release.Linux.Files do
   # One run at a time. The lock is on the folder lib/ itself: it leaves no file behind, and ends
   # with the script however that ends. False if lib/ was removed in the meantime.
   lock() {
-    exec 9< "$prefix/lib"
+    # `command`, or a folder that has just gone would end the script.
+    command exec 9< "$prefix/lib" || return 1
     code=0
     flock -w 60 9 2> /dev/null || code=$?
     case $code in
@@ -239,24 +241,33 @@ defmodule HobDev.Release.Linux.Files do
   below "$target"
   source=$(dirname "$(readlink -f "$0")")/$app
 
-  refuse() { fail "$1 is there already, and this script didn't put it there. Nothing was changed."; }
+  refuse() {
+    made=$library
+    remove_folders
+    fail "$1 is there already, and this script didn't put it there. Nothing was changed."
+  }
 
-  # Every path that this script will touch is free or ours, and every folder on the way to one is
-  # a folder or free. The way may lead through links, as from ~/.local/bin to ~/bin.
+  # Every folder on the way to $1 is a folder or free. The way may lead through links, as from
+  # ~/.local/bin to ~/bin. Looked at twice, as another run may be making it.
+  way() {
+    folder=$prefix/${1%/*}
+    while [ -n "$folder" ] && [ ! -d "$folder" ]; do
+      free "$folder" || [ -d "$folder" ] || refuse "$folder"
+      folder=${folder%/*}
+    done
+  }
+
+  # Every path that this script will touch is free or ours.
   check() {
-    read_state
     for path in "$claim" "$own" "$home" "$link"; do
       free "$path" || ours "$path" || refuse "$path"
     done
+    way "bin/$app"
     for file in $(shared "$source"); do
+      way "$file"
       # One that the installed version brought and the person changed stays as it is.
       free "$prefix/$file" || ours "$prefix/$file" ||
         { [ -n "$current" ] && [ -f "$own/$current/install/$file" ]; } || refuse "$prefix/$file"
-    done
-    for file in "lib/$app" "bin/$app" $(shared "$source"); do
-      folder=$prefix/${file%/*}
-      while [ -n "$folder" ] && free "$folder"; do folder=${folder%/*}; done
-      [ -d "${folder:-/}" ] || refuse "$folder"
     done
   }
 
@@ -271,13 +282,22 @@ defmodule HobDev.Release.Linux.Files do
     done
   }
 
-  check
-  while :; do
+  # What another run is changing can only be judged once it is done, so the lock comes first. It
+  # needs lib/, which a removal can take away just before.
+  library=
+  way "lib/$app"
+  tries=0
+  until
     library=$(lacking "lib/$app")
-    mkdir -p "$prefix/lib"
-    if lock; then break; fi
+    mkdir -p "$prefix/lib" 2> /dev/null && lock
+  do
+    tries=$((tries + 1))
+    if [ "$tries" = 20 ]; then
+      mkdir -p "$prefix/lib"
+      fail "Can't use $prefix/lib."
+    fi
   done
-  # Again, as another run may just have ended.
+  read_state
   check
 
   next=a

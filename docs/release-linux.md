@@ -31,12 +31,13 @@ The packaged app never starts with a node name, so other programs can't connect 
 - **Overridden:** `launch` sets `RELEASE_DISTRIBUTION=none`, and clears every `RELEASE_*`, `ERL_*` and
   `ELIXIR_*` variable that it inherits, harmless ones such as `ERL_MAX_PORTS` too. What the app needs
   goes in `rel/env.sh.eex` or `rel/vm.args.eex`, which are read after that.
+- **Left out:** `epmd`, the one program of Erlang's that would listen on the network by itself.
 - **Refused at each start:** `erts-*/bin/erl` asks `erlexec` for the final arguments, after `env.sh`,
   `vm.args`, the files it includes and `ERL_FLAGS`. With `-name` or `-sname` among them it stops.
 - **Refused when packaging:** the same check, by running the packaged copy's `launch` up to where
   Erlang would start. This runs your `env.sh`, in an empty home folder.
 
-The app's own code can still call `Node.start/2`. That isn't checked.
+The app's own code can still call `Node.start/2`. That isn't checked, and has no `epmd` to find.
 
 ## What is in them
 

@@ -300,8 +300,9 @@ defmodule HobDev.Release.Linux do
 
     File.rm_rf!(Path.join(target, "bin/erl_crash.dump"))
 
+    # epmd listens for the whole computer, and is only of use to an app with a node name.
     for name <- File.ls!(Path.join([target, erts, "bin"])),
-        name =~ ~r/\.(debug|valgrind|asan|emu|lcnt)\./ do
+        name == "epmd" or name =~ ~r/\.(debug|valgrind|asan|emu|lcnt)\./ do
       File.rm!(Path.join([target, erts, "bin", name]))
     end
 

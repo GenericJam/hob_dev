@@ -89,6 +89,8 @@ defmodule HobDev.Release.LinuxTest do
       0o755
     )
 
+    # It isn't to be started, nor shipped.
+    put(release, "erts-17.1/bin/epmd", "#!/bin/sh\ntouch '#{folder}/epmd-ran'\n", 0o755)
     put(release, "lib/my_notes-#{version}/ebin/my_notes.app", "", 0o600)
 
     for {file, source} <- [{"libouter.so", "outer"}, {"libinner.so.1", "inner"}],
@@ -229,7 +231,8 @@ defmodule HobDev.Release.LinuxTest do
 
       assert "erts-17.1/bin/beam.smp" in tree
 
-      left_out = ~w(erts-17.1/bin/beam.debug.smp tmp erl_crash.dump bin/erl_crash.dump)
+      left_out =
+        ~w(erts-17.1/bin/beam.debug.smp erts-17.1/bin/epmd tmp erl_crash.dump bin/erl_crash.dump)
 
       nifs =
         for name <- ["gpui", "hob"],
@@ -447,6 +450,8 @@ defmodule HobDev.Release.LinuxTest do
         with_line(app, file, line, fn ->
           assert {:error, message} = Linux.package(app, output), "accepted #{line}"
           assert message =~ "turns Erlang distribution on"
+          refute message =~ "epmd"
+          refute File.exists?(Path.join(tmp, "epmd-ran"))
           assert File.ls!(output) == []
         end)
       end
@@ -810,15 +815,25 @@ defmodule HobDev.Release.LinuxTest do
       assert files == ["lib/.#{@id}/mine"]
     end
 
+    test "removes nothing while something else is where the claim goes", context do
+      prefix = Path.join(context.tmp_dir, "prefix")
+      assert {_said, 0} = install(context.newer, [prefix])
+      foreign(prefix, "lib/.#{@id}.claim", :folder)
+      before = files_in(prefix)
+      assert {said, 1} = uninstall(prefix)
+      assert said =~ "claim isn't this app's. Nothing was removed."
+      assert files_in(prefix) == before
+    end
+
     # A path cut short by a full disk while it was written down is that of a folder.
     test "removes no folder that lib/.<id>/temp names", context do
       prefix = Path.join(context.tmp_dir, "prefix")
       assert {_said, 0} = install(context.newer, [prefix])
       put(prefix, "bin/mine", "theirs", 0o644)
-      put(prefix, "lib/.#{@id}/temp", Path.join(prefix, "bin"), 0o644)
+      put(prefix, "lib/.#{@id}/temp", Path.join(prefix, "bin") <> "\n", 0o644)
 
       assert {_said, 0} = install(context.newer, [prefix])
-      put(prefix, "lib/.#{@id}/temp", Path.join(prefix, "bin"), 0o644)
+      put(prefix, "lib/.#{@id}/temp", Path.join(prefix, "bin") <> "\n", 0o644)
       assert {_said, 0} = uninstall(prefix)
       assert File.read!(Path.join(prefix, "bin/mine")) == "theirs"
     end
@@ -1043,27 +1058,35 @@ defmodule HobDev.Release.LinuxTest do
       end
     end
 
-    test "an install and a removal take turns too", context do
-      assert {_said, 0} = install(context.older, [context.prefix])
-
+    test "installs and a removal take turns too", context do
       with_first_on_path(context.slow, fn ->
-        runs = [
-          Task.async(fn -> install(context.newer, [context.prefix]) end),
-          Task.async(fn -> uninstall(context.prefix) end),
-          Task.async(fn -> install(context.newer, [context.prefix]) end)
-        ]
+        for round <- 1..8 do
+          assert {_said, 0} = install(context.older, [context.prefix])
 
-        [{first, 0}, {_removed, _status}, {second, 0}] = Task.await_many(runs, 120_000)
-        assert first <> second =~ "is installed"
+          [removal | installs] =
+            for run <- [:uninstall, :install, :install] do
+              Task.async(fn ->
+                # In another order each time.
+                Process.sleep(rem(round * :erlang.phash2(run, 7), 5) * 20)
+
+                if run == :install,
+                  do: install(context.newer, [context.prefix]),
+                  else: uninstall(context.prefix)
+              end)
+            end
+
+          for {said, status} <- Task.await_many(installs, 60_000), do: assert(status == 0, said)
+          assert {_said, 0} = Task.await(removal, 60_000)
+
+          # Whichever came last: all of it is there or none.
+          if File.exists?(Path.join(context.prefix, "lib/my_notes")) do
+            assert {_command, _env} = started(Path.join(context.prefix, "bin/my_notes"))
+            assert {_said, 0} = uninstall(context.prefix)
+          end
+
+          refute File.exists?(context.prefix)
+        end
       end)
-
-      # Whichever came last: all of it is there or none.
-      if File.exists?(Path.join(context.prefix, "lib/my_notes")) do
-        assert {_command, _env} = started(Path.join(context.prefix, "bin/my_notes"))
-        assert {_said, 0} = uninstall(context.prefix)
-      end
-
-      refute File.exists?(context.prefix)
     end
 
     test "a run waits for the other, and gives up in the end without a change", context do
