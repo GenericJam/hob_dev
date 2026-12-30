@@ -480,7 +480,12 @@ defmodule HobDev.Release.MacOS do
   end
 
   defp erlang_programs(release) do
-    case for("erts-" <> _version = dir <- File.ls!(release), do: dir) do
+    versions =
+      for "erts-" <> _version = dir <- File.ls!(release),
+          File.regular?(Path.join([release, dir, "bin/erl"])),
+          do: dir
+
+    case versions do
       [erts] ->
         {:ok, Path.join([release, erts, "bin"])}
 

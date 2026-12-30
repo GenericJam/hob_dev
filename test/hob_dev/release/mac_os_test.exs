@@ -515,12 +515,13 @@ defmodule HobDev.Release.MacOSTest do
     end
 
     test "refuses a release without its own Erlang, or with two", %{app: app, out: out} do
-      write_tree!(app.release_dir, %{"erts-17.2/bin/beam.smp" => thin(:executable)})
+      write_tree!(app.release_dir, %{"erts-17.2/bin/erl" => @erl})
 
       assert {:error, "The release has more than one Erlang in it: erts-17.1, erts-17.2." <> _} =
                MacOS.package(app, out)
 
-      for erts <- ["erts-17.1", "erts-17.2"], do: File.rm_rf!(Path.join(app.release_dir, erts))
+      File.rm_rf!(Path.join(app.release_dir, "erts-17.1"))
+      File.rm!(Path.join(app.release_dir, "erts-17.2/bin/erl"))
       assert {:error, "The release has no Erlang in it." <> _rest} = MacOS.package(app, out)
       assert File.ls!(out) == []
     end
