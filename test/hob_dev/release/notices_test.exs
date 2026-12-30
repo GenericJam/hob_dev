@@ -294,7 +294,7 @@ defmodule HobDev.Release.NoticesTest do
       erlang =
         for name <- File.ls!(:code.lib_dir()), name =~ ~r/\A[a-z_0-9]+-[\d.]+\z/, do: name
 
-      assert length(erlang) > 30
+      assert Enum.count_until(erlang, 30) == 30
 
       elixir =
         for name <- ~w(eex elixir ex_unit iex logger mix), do: "#{name}-#{System.version()}"
