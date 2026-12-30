@@ -595,6 +595,22 @@ defmodule HobDev.Release.MacOSTest do
       end
     end
 
+    test "puts back the links beside Versions when the current version still is one", context do
+      %{app: app, out: out} = context
+      framework = "lib/notes-1.0/priv/F.framework/"
+
+      write_tree!(app.release_dir, %{
+        (framework <> "Versions/A/F") => "of A",
+        (framework <> "Versions/Current") => {:link, "A"},
+        (framework <> "F") => "of A"
+      })
+
+      assert {:ok, bundle} = MacOS.package(app, out)
+
+      assert File.read_link!(Path.join([bundle, "Contents/Resources/release", framework, "F"])) ==
+               "Versions/Current/F"
+    end
+
     test "leaves alone what isn't a copy in a framework", %{app: app, out: out} do
       framework = "lib/notes-1.0/priv/F.framework/"
 

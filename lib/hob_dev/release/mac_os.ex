@@ -467,9 +467,10 @@ defmodule HobDev.Release.MacOS do
     with {:ok, %{type: :directory}} <- File.lstat(current),
          versions = File.ls!(Path.dirname(current)) -- ["Current"],
          version when is_binary(version) <-
-           Enum.find(versions, &same?(Path.join([framework, "Versions", &1]), current)) do
-      replace_with_link(current, version)
+           Enum.find(versions, &same?(Path.join([framework, "Versions", &1]), current)),
+         do: replace_with_link(current, version)
 
+    if match?({:ok, %{type: :symlink}}, File.lstat(current)) do
       for name <- File.ls!(framework) -- ["Versions"],
           path = Path.join(framework, name),
           File.lstat!(path).type != :symlink,
