@@ -28,3 +28,10 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `HobDev.Release.Linux`: a `.deb` and a per-user tarball with `install.sh` and `uninstall.sh` from a
   finished `mix release`, with the menu entry, icons, AppStream metainfo, dependencies from the shipped
   libraries and the oldest glibc they run with. Not yet tried with a hob window or with `apt`.
+
+### Fixed
+
+- Packages for macOS and Windows no longer carry a second copy of hob's native library, 16 to 29 MB.
+  The packagers looked for it under the name it had before the rename.
+- `HobDev.Host` on macOS refused a trusted machine while a few other callers waited. 128 can wait
+  now, instead of 5.

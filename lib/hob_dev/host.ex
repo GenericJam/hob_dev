@@ -134,6 +134,9 @@ defmodule HobDev.Host do
       {:inet_backend, :inet},
       :binary,
       ip: ip,
+      # Callers wait here until there is a place. Erlang's 5 is soon full, and macOS then refuses
+      # the next one, also a trusted machine.
+      backlog: 128,
       active: false,
       nodelay: true,
       reuseaddr: true,

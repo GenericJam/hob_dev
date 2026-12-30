@@ -409,7 +409,7 @@ defmodule HobDev.Release.MacOS do
          "There is no release at #{app.release_dir}: #{program} is missing. Run mix release."}
 
       not File.regular?(icon(app)) ->
-        {:error, "There is no icon at #{icon(app)}. mix gpui.icon --platforms makes one."}
+        {:error, "There is no icon at #{icon(app)}. mix hob.icon --platforms makes one."}
 
       true ->
         :ok
@@ -623,8 +623,8 @@ defmodule HobDev.Release.MacOS do
     * crash dumps from running the release where it was built;
     * debug and instrumented emulators. The interpreter, `beam.emu`, stays: `vm.args` can ask
       for it;
-    * the plain `gpui_nif.so` that Rustler leaves where a source build of GPUI puts
-      `gpui_nif_<variant>.so`, which is the one it loads.
+    * the plain `hob_nif.so` that Rustler leaves where a source build of hob puts
+      `hob_nif_<variant>.so`, which is the one it loads.
 
   Of several variants all stay, the inspector's too. Which one a release loads was decided when it
   was compiled, and the names don't show it.
@@ -633,9 +633,9 @@ defmodule HobDev.Release.MacOS do
   def unshipped(files) do
     source_builds =
       for file <- files,
-          file =~ ~r"\Alib/gpui_native-[^/]+/priv/native/gpui_nif_[^/]+\.so\z",
+          file =~ ~r"\Alib/hob_native-[^/]+/priv/native/hob_nif_[^/]+\.so\z",
           uniq: true,
-          do: Path.join(Path.dirname(file), "gpui_nif.so")
+          do: Path.join(Path.dirname(file), "hob_nif.so")
 
     Enum.filter(files, fn file ->
       file in ["erl_crash.dump", "bin/erl_crash.dump"] or file in source_builds or
