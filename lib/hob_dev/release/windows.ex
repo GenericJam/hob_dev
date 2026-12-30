@@ -19,8 +19,8 @@ defmodule HobDev.Release.Windows do
     cargo: {"cargo", [], "Install Rust with its MSVC toolchain from https://rustup.rs"},
     rcedit:
       {"rcedit", [],
-       "Download rcedit-x64.exe from https://github.com/electron/rcedit/releases and pass its " <>
-         "path as tools: %{rcedit: path}"},
+       "Download rcedit-x64.exe from https://github.com/electron/rcedit/releases and give its " <>
+         "path: rcedit under windows in hob.exs, or tools: %{rcedit: path} for package/3"},
     signtool:
       {"signtool", [{"ProgramFiles(x86)", "Windows Kits/10/bin/10.*/x64/signtool.exe"}],
        "Install the Windows SDK: https://developer.microsoft.com/windows/downloads/windows-sdk"},

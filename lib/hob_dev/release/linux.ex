@@ -108,7 +108,7 @@ defmodule HobDev.Release.Linux do
         {:ok,
          [
            "The .deb's maintainer, #{inspect(maintainer)}, has no address. " <>
-             ~s(Debian expects "Name <address>": pass it as :maintainer.)
+             ~s(Debian expects "Name <address>": give the publisher one, or set maintainer.)
          ]}
     end
   end

@@ -42,6 +42,11 @@ hob_dev is `only: :dev`, so its tasks run in `:dev`, while people get the produc
 
 ## Consequences
 
+- `identity/0` is read from the `:dev` build. An app that calls itself something else in production
+  gets packages with the wrong name and id, and nothing notices.
+- That an app opens its window without hob_dev, which
+  `2026-12-30-hob-dev-is-a-separate-development-package.md` wants seen, is still not checked by anything.
+  The output says so.
 - An app with several identities can't be packaged with this task.
 - Icons that are committed and whose picture is touched later have to be made again, also if the picture
   is the same.

@@ -66,6 +66,7 @@ config :hob_dev,
 - An option that isn't in this table is an error. One that is `nil` isn't set.
 - **No passwords in this file.** A keychain profile's name is fine. So is a certificate's.
 - The version, `description` and `homepage_url` come from `mix.exs`, the name and id from `identity/0`.
+  That one is read in `:dev`, so it has to say the same in production.
 
 ## What the build does
 
