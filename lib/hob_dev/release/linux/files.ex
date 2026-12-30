@@ -288,7 +288,8 @@ defmodule HobDev.Release.Linux.Files do
   way "lib/$app"
   tries=0
   until
-    library=$(lacking "lib/$app")
+    library="$(lacking "lib/$app")
+  $library"
     mkdir -p "$prefix/lib" 2> /dev/null && lock
   do
     tries=$((tries + 1))

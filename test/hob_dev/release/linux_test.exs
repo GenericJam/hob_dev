@@ -361,6 +361,14 @@ defmodule HobDev.Release.LinuxTest do
           do: assert(message =~ ~r"\nlibinner\.so\.1, which \S+priv/libouter\.so needs\n")
     end
 
+    test "refuses a link to one that is outside the release", context do
+      library = Path.join(context.app.release_dir, "lib/my_notes-1.2.0-rc.1/priv/libinner.so.1")
+      File.rm!(library)
+      File.ln_s!(context.programs["inner"], library)
+      assert {:error, message} = Linux.package(context.app, context.output)
+      assert message =~ ~r"priv/libinner\.so\.1, which \S+priv/libouter\.so needs\n"
+    end
+
     test "doesn't take an answer that it can't read for a good one", context do
       # What dpkg-shlibdeps says besides its result makes no difference, for one that it lets pass.
       app = with_library(context, "unversioned")
@@ -1087,6 +1095,30 @@ defmodule HobDev.Release.LinuxTest do
           refute File.exists?(context.prefix)
         end
       end)
+    end
+
+    test "an install makes lib/ again when a removal takes it away just before the lock",
+         context do
+      real = System.find_executable("mkdir")
+
+      script = """
+      #!/bin/sh
+      #{real} "$@" || exit
+      case "$*" in
+        */prefix/lib) if #{real} "$0-once" 2> /dev/null; then rmdir "$2"; fi ;;
+      esac
+      """
+
+      put(context.tmp_dir, "taking/mkdir", script, 0o755)
+
+      with_first_on_path(Path.join(context.tmp_dir, "taking"), fn ->
+        assert {said, 0} = install(context.newer, [context.prefix])
+        assert said =~ "is installed"
+        assert File.dir?(Path.join(context.tmp_dir, "taking/mkdir-once"))
+      end)
+
+      assert {_said, 0} = uninstall(context.prefix)
+      refute File.exists?(context.prefix)
     end
 
     test "a run waits for the other, and gives up in the end without a change", context do
