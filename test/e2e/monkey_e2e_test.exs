@@ -3,13 +3,11 @@ defmodule Hob.DevServer.MonkeyE2ETest do
   # fixture whose "Break" button logs an error is caught, and the flow written replays it.
   use ExUnit.Case, async: false
 
+  alias Hob.TestSupport.HobCheckout
+
   @moduletag :e2e
   @moduletag :capture_log
   @moduletag timeout: 900_000
-
-  @root Path.expand("../../../..", __DIR__)
-  @example "mix run --no-halt apps/hob/examples/getting_started/04_controlled_form.exs"
-  @fixture "mix run apps/hob_dev/test/support/monkey_app.exs"
 
   setup do
     shell = Mix.shell()
@@ -22,8 +20,8 @@ defmodule Hob.DevServer.MonkeyE2ETest do
 
   defp monkey(command, out, args) do
     Mix.Tasks.Hob.Monkey.run(
-      [@root, "--command", command, "--env", "RUST_FONTCONFIG_DLOPEN=1"] ++
-        ["--timeout", "600000", "--out", out] ++ args
+      [HobCheckout.root!(), "--command", command] ++
+        HobCheckout.env_args() ++ ["--timeout", "600000", "--out", out] ++ args
     )
   end
 
@@ -42,7 +40,8 @@ defmodule Hob.DevServer.MonkeyE2ETest do
   test "a short run against the controlled-form example finds nothing and writes its trace and flow",
        %{tmp: tmp} do
     out = Path.join(tmp, "example")
-    monkey(@example, out, ["--seed", "7", "--max-steps", "25", "--duration", "5m"])
+
+    monkey(HobCheckout.form_command(), out, ~w(--seed 7 --max-steps 25 --duration 5m))
 
     assert output() =~ "No problem found in 25 steps."
     assert File.exists?(Path.join([out, "trace", "index.html"]))
@@ -54,7 +53,14 @@ defmodule Hob.DevServer.MonkeyE2ETest do
 
     error =
       assert_raise Mix.Error, fn ->
-        monkey(@fixture, out, ["--seed", "11", "--max-steps", "200", "--exclude", "count"])
+        monkey(HobCheckout.monkey_command(), out, [
+          "--seed",
+          "11",
+          "--max-steps",
+          "200",
+          "--exclude",
+          "count"
+        ])
       end
 
     assert error.message =~ "hob.monkey found a problem (seed 11)"
@@ -69,20 +75,12 @@ defmodule Hob.DevServer.MonkeyE2ETest do
     assert_raise Mix.Error,
                  ~r/health: \d+ errors? logged during the flow, first: planted bug/,
                  fn ->
-                   Mix.Tasks.Hob.Smoke.run([
-                     flow,
-                     "--headless",
-                     "--command",
-                     @fixture,
-                     "--cwd",
-                     @root,
-                     "--env",
-                     "RUST_FONTCONFIG_DLOPEN=1",
-                     "--timeout",
-                     "600000",
-                     "--artifacts-dir",
-                     Path.join(tmp, "smoke")
-                   ])
+                   Mix.Tasks.Hob.Smoke.run(
+                     [flow, "--headless", "--command", HobCheckout.monkey_command()] ++
+                       ["--cwd", HobCheckout.root!()] ++
+                       HobCheckout.env_args() ++
+                       ["--timeout", "600000", "--artifacts-dir", Path.join(tmp, "smoke")]
+                   )
                  end
   end
 
@@ -99,7 +97,12 @@ defmodule Hob.DevServer.MonkeyE2ETest do
     File.write!(seed, JSON.encode!(%{"name" => "seed", "steps" => setup_steps}))
     out = Path.join(tmp, "set-up")
     only_note = ["--exclude", "count", "--exclude", "break"]
-    monkey(@fixture, out, ["--setup", seed, "--seed", "5", "--max-steps", "3"] ++ only_note)
+
+    monkey(
+      HobCheckout.monkey_command(),
+      out,
+      ["--setup", seed, "--seed", "5", "--max-steps", "3"] ++ only_note
+    )
 
     assert output() =~ "No problem found in 3 steps."
     {:ok, %{steps: steps}} = Hob.Inspector.Flow.load(Path.join(out, "flow.json"))
@@ -111,7 +114,11 @@ defmodule Hob.DevServer.MonkeyE2ETest do
 
     error =
       assert_raise Mix.Error, fn ->
-        monkey(@fixture, Path.join(tmp, "unmet"), ["--setup", unmet, "--seed", "5"] ++ only_note)
+        monkey(
+          HobCheckout.monkey_command(),
+          Path.join(tmp, "unmet"),
+          ["--setup", unmet, "--seed", "5"] ++ only_note
+        )
       end
 
     assert error.message =~ "hob.monkey found a problem (seed 5): setup #{unmet} failed"

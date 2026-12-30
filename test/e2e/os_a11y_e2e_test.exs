@@ -7,14 +7,12 @@ defmodule Hob.DevServer.OSA11yE2ETest do
 
   alias Hob.DevServer.{Apps, Launcher}
   alias Hob.Inspector.Client
+  alias Hob.TestSupport.HobCheckout
 
   @moduletag :e2e
   @moduletag :capture_log
   @moduletag timeout: 900_000
   @moduletag skip: not match?({:win32, _}, :os.type()) && "UI Automation: Windows only"
-
-  @root Path.expand("../../../..", __DIR__)
-  @command "mix run --no-halt apps/hob/examples/getting_started/04_controlled_form.exs"
 
   # The form's standalone text (its heading, the field's visible label and the status
   # line) is a UI Automation Text element each, named by its text (#102: AccessKit
@@ -30,8 +28,9 @@ defmodule Hob.DevServer.OSA11yE2ETest do
   defp with_form(name, headless, fun) do
     assert {:ok, %{status: :running}} =
              Launcher.launch(%{
-               "command" => @command,
-               "cwd" => @root,
+               "command" => HobCheckout.form_command(),
+               "cwd" => HobCheckout.root!(),
+               "env" => HobCheckout.env(),
                "name" => name,
                "headless" => headless,
                "timeout" => 600_000

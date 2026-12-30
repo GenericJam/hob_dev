@@ -26,7 +26,7 @@ defmodule Hob.DevServer.MonkeyTest do
 
     assert plan == Monkey.plan(42, @nodes, 60)
     refute plan == Monkey.plan(43, @nodes, 60)
-    assert length(Enum.uniq_by(plan, & &1["cmd"])) > 3
+    assert [_, _, _, _ | _] = Enum.uniq_by(plan, & &1["cmd"])
   end
 
   test "jobs get distinct seeds that stay the same for the same run seed" do
@@ -187,7 +187,7 @@ defmodule Hob.DevServer.MonkeyTest do
     assert targets == ["source", %{"role" => "button", "name" => "Other", "exact" => true}]
 
     # Without the exclusion its rows are targets like any option.
-    assert length(Monkey.candidates(nodes)) == 4
+    assert [_, _, _, _] = Monkey.candidates(nodes)
   end
 
   test "a key without a target closes the list of a focused select with an excluded option" do

@@ -33,8 +33,8 @@ defmodule Hob.DevServer.Apps do
   end
 
   @doc """
-  The inspector endpoint for `app`: a launched app's handle, an OS pid, or part of an
-  application module's name; the most recently started running application when `nil`.
+  Finds an app's inspector endpoint by `app`: a launched app's handle, an OS pid, or part
+  of an application module's name; the most recently started running application when `nil`.
   """
   @spec endpoint(String.t() | nil) :: {:ok, Client.endpoint()} | {:error, String.t()}
   def endpoint(app) when app in [nil, ""], do: Client.endpoint()

@@ -10,6 +10,7 @@ defmodule Hob.DevServer.OSA11yATSPIE2ETest do
 
   alias Hob.DevServer.{Apps, Launcher}
   alias Hob.Inspector.Client
+  alias Hob.TestSupport.HobCheckout
 
   @moduletag :e2e
   @moduletag :capture_log
@@ -45,9 +46,6 @@ defmodule Hob.DevServer.OSA11yATSPIE2ETest do
                 end)
 
   @moduletag skip: @skip_reason
-
-  @root Path.expand("../../../..", __DIR__)
-  @command "mix run --no-halt apps/hob/examples/getting_started/04_controlled_form.exs"
 
   # The heading, the field's label and the status line are AT-SPI labels named by their
   # text (#102), and the text box gives its value through the Text interface (#108).
@@ -288,11 +286,11 @@ defmodule Hob.DevServer.OSA11yATSPIE2ETest do
   defp with_form(name, env, fun) do
     assert {:ok, %{status: :running}} =
              Launcher.launch(%{
-               "command" => @command,
-               "cwd" => @root,
+               "command" => HobCheckout.form_command(),
+               "cwd" => HobCheckout.root!(),
                "name" => name,
                "headless" => true,
-               "env" => env,
+               "env" => Map.merge(HobCheckout.env(), env),
                "timeout" => 600_000
              })
 

@@ -3,12 +3,12 @@ defmodule Hob.DevServer.CoverageE2ETest do
   # report names the notifications switch's handler as never reached.
   use ExUnit.Case, async: false
 
+  alias Hob.TestSupport.HobCheckout
+
   @moduletag :e2e
   @moduletag :capture_log
   @moduletag timeout: 900_000
 
-  @root Path.expand("../../../..", __DIR__)
-  @command "mix run --no-halt apps/hob/examples/getting_started/04_controlled_form.exs"
   @view "GettingStarted.ControlledForm.View"
 
   setup do
@@ -37,20 +37,13 @@ defmodule Hob.DevServer.CoverageE2ETest do
 
     artifacts = Path.join(tmp, "artifacts")
 
-    Mix.Tasks.Hob.Smoke.run([
-      "--command",
-      @command,
-      "--cwd",
-      @root,
-      "--env",
-      "RUST_FONTCONFIG_DLOPEN=1",
-      "--headless",
-      "--timeout",
-      "600000",
-      "--artifacts-dir",
-      artifacts,
-      flow
-    ])
+    root = HobCheckout.root!()
+
+    Mix.Tasks.Hob.Smoke.run(
+      ["--command", HobCheckout.form_command(), "--cwd", root, "--headless"] ++
+        HobCheckout.env_args() ++
+        ["--timeout", "600000", "--artifacts-dir", artifacts, flow]
+    )
 
     output = output()
     assert output =~ "Coverage: 1/1 views rendered"
@@ -70,7 +63,7 @@ defmodule Hob.DevServer.CoverageE2ETest do
 
     assert file == "apps/hob/examples/getting_started/support/controlled_form.exs"
 
-    assert @root |> Path.join(file) |> File.read!() |> String.split("\n") |> Enum.at(line - 1) =~
+    assert root |> Path.join(file) |> File.read!() |> String.split("\n") |> Enum.at(line - 1) =~
              ~s(phx-change="notifications_changed")
 
     refute Enum.any?(view["never_handled"], &(&1["event"] == "name_changed"))

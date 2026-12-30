@@ -1,6 +1,6 @@
 # A small app with a planted bug for `mix hob.monkey`'s tests: "Break" logs an error,
-# as an app whose handler failed would. Run from the repository root with
-#   mix run apps/hob_dev/test/support/monkey_app.exs
+# as an app whose handler failed would. Run in a checkout of the hob repository, which has
+# the native library it needs (`Hob.TestSupport.HobCheckout.monkey_command/0`).
 
 defmodule MonkeyFixture.View do
   use Hob.View

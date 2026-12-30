@@ -6,13 +6,11 @@ defmodule Hob.DevServer.CrashE2ETest do
 
   alias Hob.DevServer.{Apps, Launcher, Tools, Traces}
   alias Hob.Inspector.Client
+  alias Hob.TestSupport.HobCheckout
 
   @moduletag :e2e
   @moduletag :capture_log
   @moduletag timeout: 900_000
-
-  @root Path.expand("../../../..", __DIR__)
-  @command "mix run --no-halt apps/hob/examples/getting_started/04_controlled_form.exs"
 
   setup do
     tmp = Path.join(System.tmp_dir!(), "hob-crash-e2e-#{System.unique_integer([:positive])}")
@@ -24,16 +22,16 @@ defmodule Hob.DevServer.CrashE2ETest do
     %{tmp: tmp}
   end
 
-  test "a native panic: the exit, the panic with its backtrace, its report and the trace",
-       %{tmp: tmp} do
+  # Runs the form as "crashing" with a trace recording, and makes it panic after one step.
+  defp panic!(tmp) do
     crashes = Path.join(tmp, "crashes")
     trace = Path.join(tmp, "trace")
 
     assert {:ok, %{status: :running}} =
              Launcher.launch(%{
-               "command" => @command,
-               "cwd" => @root,
-               "env" => %{"RUST_FONTCONFIG_DLOPEN" => "1", "HOB_CRASH_DIR" => crashes},
+               "command" => HobCheckout.form_command(),
+               "cwd" => HobCheckout.root!(),
+               "env" => Map.put(HobCheckout.env(), "HOB_CRASH_DIR", crashes),
                "headless" => true,
                "name" => "crashing",
                "timeout" => 600_000
@@ -61,7 +59,12 @@ defmodule Hob.DevServer.CrashE2ETest do
     assert {:ok, %{status: :exited, lines: lines, crash: crash}} =
              Launcher.output("crashing", nil, 1_000)
 
-    output = Enum.join(lines, "\n")
+    %{output: Enum.join(lines, "\n"), crash: crash, crashes: crashes, trace: trace}
+  end
+
+  test "a native panic: the exit, the panic with its backtrace and its report", %{tmp: tmp} do
+    %{output: output, crash: crash, crashes: crashes} = panic!(tmp)
+
     assert output =~ "Hob panic in thread 'hob-test-crash'"
     assert output =~ "Hob test crash: a deliberate panic (test_crash)"
     assert output =~ "backtrace:"
@@ -77,6 +80,11 @@ defmodule Hob.DevServer.CrashE2ETest do
       assert %{signal: "SIGABRT", exit: "signal SIGABRT (6)"} = crash
       assert Enum.any?(crash.reports, &(&1.kind == "signal" and &1.signal == "SIGABRT"))
     end
+  end
+
+  test "a native panic: the last step its trace kept, and the same from the host tools",
+       %{tmp: tmp} do
+    %{output: output, crash: crash, trace: trace} = panic!(tmp)
 
     assert %{dir: ^trace, last_step: %{cmd: "fill", ok: true}, index: index} = crash.trace
     assert File.read!(index) =~ "fill"
@@ -95,12 +103,9 @@ defmodule Hob.DevServer.CrashE2ETest do
        %{tmp: tmp} do
     assert {:ok, %{status: :running}} =
              Launcher.launch(%{
-               "command" => @command,
-               "cwd" => @root,
-               "env" => %{
-                 "RUST_FONTCONFIG_DLOPEN" => "1",
-                 "HOB_CRASH_DIR" => Path.join(tmp, "crashes")
-               },
+               "command" => HobCheckout.form_command(),
+               "cwd" => HobCheckout.root!(),
+               "env" => Map.put(HobCheckout.env(), "HOB_CRASH_DIR", Path.join(tmp, "crashes")),
                "headless" => true,
                "name" => "killed",
                "timeout" => 600_000
@@ -127,9 +132,9 @@ defmodule Hob.DevServer.CrashE2ETest do
 
     assert {:ok, %{status: :running}} =
              Launcher.launch(%{
-               "command" => @command,
-               "cwd" => @root,
-               "env" => %{"RUST_FONTCONFIG_DLOPEN" => "1", "HOB_CRASH_DIR" => crashes},
+               "command" => HobCheckout.form_command(),
+               "cwd" => HobCheckout.root!(),
+               "env" => Map.put(HobCheckout.env(), "HOB_CRASH_DIR", crashes),
                "headless" => true,
                "name" => "recovering",
                "timeout" => 600_000

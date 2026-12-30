@@ -4,13 +4,11 @@ defmodule Hob.DevServer.SmokeE2ETest do
   use ExUnit.Case, async: false
 
   alias Hob.DevServer.{Launcher, MCP, Smoke}
+  alias Hob.TestSupport.HobCheckout
 
   @moduletag :e2e
   @moduletag :capture_log
   @moduletag timeout: 900_000
-
-  @root Path.expand("../../../..", __DIR__)
-  @command "mix run --no-halt apps/hob/examples/getting_started/04_controlled_form.exs"
 
   setup do
     shell = Mix.shell()
@@ -36,25 +34,14 @@ defmodule Hob.DevServer.SmokeE2ETest do
 
   defp smoke(args, tmp) do
     Mix.Tasks.Hob.Smoke.run(
-      [
-        "--command",
-        @command,
-        "--cwd",
-        @root,
-        "--env",
-        "RUST_FONTCONFIG_DLOPEN=1",
-        "--timeout",
-        "600000",
-        "--artifacts-dir",
-        Path.join(tmp, "artifacts")
-      ] ++ args
+      ["--command", HobCheckout.form_command(), "--cwd", HobCheckout.root!()] ++
+        HobCheckout.env_args() ++
+        ["--timeout", "600000", "--artifacts-dir", Path.join(tmp, "artifacts")] ++ args
     )
   end
 
-  test "a trace recorded over MCP replays with mix hob.smoke; a broken flow fails at its step",
-       %{tmp: tmp} do
-    trace = Path.join(tmp, "trace")
-
+  # Traces filling in and saving the form over MCP; what `trace_stop` answered.
+  defp record!(trace) do
     {:ok, sup} =
       Supervisor.start_link([{Phoenix.PubSub, name: Hob.DevServer.PubSub}, Launcher],
         strategy: :one_for_one
@@ -63,9 +50,9 @@ defmodule Hob.DevServer.SmokeE2ETest do
     try do
       assert {:ok, %{status: :running}} =
                Launcher.launch(%{
-                 "command" => @command,
-                 "cwd" => @root,
-                 "env" => %{"RUST_FONTCONFIG_DLOPEN" => "1"},
+                 "command" => HobCheckout.form_command(),
+                 "cwd" => HobCheckout.root!(),
+                 "env" => HobCheckout.env(),
                  "name" => "form",
                  "timeout" => 600_000
                })
@@ -92,29 +79,41 @@ defmodule Hob.DevServer.SmokeE2ETest do
                  "visible" => true
                })
 
-      assert {:ok, %{"steps" => 7, "failed" => 1, "flow" => flow, "screenshots" => shots}} =
-               tool!("trace_stop", %{})
-
-      # A development build: every action and assertion has its before and after.
-      assert shots == 12
-      assert File.exists?(Path.join(trace, "shots/0002-after.png"))
-      assert File.read!(Path.join(trace, "index.html")) =~ ~s(<img src="shots/0002-before.png")
-
-      assert {:ok, %{steps: recorded, ended: %{"reason" => "stopped"}}} =
-               Hob.Inspector.Trace.read(trace)
-
-      assert Enum.map(recorded, & &1["cmd"]) ==
-               ~w(aria_snapshot fill expect uncheck click click expect)
-
-      assert %{"name" => "save profile", "steps" => steps} =
-               flow |> File.read!() |> JSON.decode!()
-
-      assert Enum.map(steps, & &1["cmd"]) == ~w(fill expect uncheck click expect)
-
+      assert {:ok, stopped} = tool!("trace_stop", %{})
       Launcher.stop("form")
+      stopped
     after
       Supervisor.stop(sup)
     end
+  end
+
+  test "a trace recorded over MCP keeps every step, its screenshots and a flow", %{tmp: tmp} do
+    trace = Path.join(tmp, "trace")
+
+    assert %{"steps" => 7, "failed" => 1, "flow" => flow, "screenshots" => shots} =
+             record!(trace)
+
+    # A development build: every action and assertion has its before and after.
+    assert shots == 12
+    assert File.exists?(Path.join(trace, "shots/0002-after.png"))
+    assert File.read!(Path.join(trace, "index.html")) =~ ~s(<img src="shots/0002-before.png")
+
+    assert {:ok, %{steps: recorded, ended: %{"reason" => "stopped"}}} =
+             Hob.Inspector.Trace.read(trace)
+
+    assert Enum.map(recorded, & &1["cmd"]) ==
+             ~w(aria_snapshot fill expect uncheck click click expect)
+
+    assert %{"name" => "save profile", "steps" => steps} =
+             flow |> File.read!() |> JSON.decode!()
+
+    assert Enum.map(steps, & &1["cmd"]) == ~w(fill expect uncheck click expect)
+  end
+
+  test "a recorded flow replays with mix hob.smoke; a broken one fails at its step",
+       %{tmp: tmp} do
+    trace = Path.join(tmp, "trace")
+    record!(trace)
 
     junit = Path.join(tmp, "smoke.xml")
     smoke(["--junit", junit, Path.join(trace, "flow.json")], tmp)
