@@ -413,6 +413,16 @@ defmodule HobDev.Release.MacOSTest do
   end
 
   describe "package/3" do
+    # As Mix writes it, less what doesn't matter here.
+    @erl """
+    #!/bin/sh
+    BINDIR="$(cd "$(dirname "$0")" && pwd -P)"
+    ROOTDIR="${ERL_ROOTDIR:-"$(dirname "$(dirname "$BINDIR")")"}"
+    export ROOTDIR
+    export BINDIR
+    exec "$BINDIR/erlexec" ${1+"$@"}
+    """
+
     setup %{tmp_dir: dir} do
       write_tree!(dir, %{
         "icons/icon.icns" => "icns",
@@ -420,6 +430,11 @@ defmodule HobDev.Release.MacOSTest do
         "release/releases/COOKIE" => "secret",
         "release/erts-17.1/bin/beam.smp" =>
           universal([thin(:executable, :x86_64), thin(:executable, :arm64)]),
+        "release/erts-17.1/bin/erl" => @erl,
+        "release/erts-17.1/bin/epmd" => thin(:executable),
+        "release/erts-17.1/bin/erl_child_setup" => thin(:executable),
+        "release/erts-17.1/bin/heart" => thin(:executable),
+        "release/erts-17.1/bin/inet_gethost" => thin(:executable),
         "release/lib/notes-1.0/priv/lib.1.dylib" => thin(:dylib),
         "release/lib/notes-1.0/priv/lib.dylib" => {:link, "lib.1.dylib"},
         "release/erl_crash.dump" => "old",
@@ -441,9 +456,14 @@ defmodule HobDev.Release.MacOSTest do
       assert files(bundle) == [
                {"Contents/Info.plist", 0o644},
                {"Contents/MacOS/Sample Notes", 0o755},
+               {"Contents/MacOS/beam.smp", 0o644},
+               {"Contents/MacOS/epmd", 0o644},
+               {"Contents/MacOS/erl_child_setup", 0o644},
+               {"Contents/MacOS/inet_gethost", 0o644},
                {"Contents/Resources/icon.icns", 0o644},
                {"Contents/Resources/release/bin/sample_notes", 0o755},
-               {"Contents/Resources/release/erts-17.1/bin/beam.smp", 0o644},
+               {"Contents/Resources/release/erts-17.1/bin/erl", 0o755},
+               {"Contents/Resources/release/erts-17.1/bin/heart", 0o644},
                {"Contents/Resources/release/lib/notes-1.0/priv/lib.1.dylib", 0o644},
                {"Contents/Resources/release/lib/notes-1.0/priv/lib.dylib", "lib.1.dylib"},
                {"Contents/Resources/release/releases/COOKIE", 0o644}
@@ -451,6 +471,64 @@ defmodule HobDev.Release.MacOSTest do
 
       plist = bundle |> Path.join("Contents/Info.plist") |> File.read!() |> read_plist!()
       assert plist["LSArchitecturePriority"] == ["arm64", "x86_64"]
+    end
+
+    test "starts Erlang with its emulator in Contents/MacOS and the rest in PATH", context do
+      %{app: app, out: out} = context
+
+      # Stands in for erlexec, and says what the real one would go by.
+      write_tree!(app.release_dir, %{
+        "erts-17.1/bin/erlexec" => """
+        #!/bin/sh
+        printf '%s\\n' "$BINDIR" "$ROOTDIR" "${PATH%%:*}" "$#" "$2"
+        """
+      })
+
+      assert {:ok, bundle} = MacOS.package(app, out)
+      release = Path.join(bundle, "Contents/Resources/release")
+      bin = Path.join(release, "erts-17.1/bin")
+
+      assert {output, 0} = System.cmd(Path.join(bin, "erl"), ["-noshell", "a b"])
+
+      # The folder's real path, which on a Mac differs from its name in /tmp.
+      {real, 0} = System.cmd("pwd", ["-P"], cd: bundle)
+      real = String.trim_trailing(real, "\n")
+
+      assert String.split(output, "\n", trim: true) == [
+               real <> "/Contents/MacOS",
+               real <> "/Contents/Resources/release",
+               String.replace_prefix(bin, bundle, real),
+               "2",
+               "a b"
+             ]
+    end
+
+    test "refuses an app named like a program it moves", %{app: app, out: out} do
+      for name <- ["epmd", "Inet_gethost", "Beam.smp"] do
+        assert {:error, sentence} = MacOS.package(%{app | name: name}, out)
+        assert sentence =~ "A Mac app can't be called #{name}, "
+      end
+
+      assert File.ls!(out) == []
+      assert {:ok, bundle} = MacOS.package(%{app | name: "Heart"}, out)
+      assert File.read!(Path.join(bundle, "Contents/MacOS/Heart")) =~ "#!/bin/sh"
+    end
+
+    test "refuses a release without its own Erlang, or with two", %{app: app, out: out} do
+      write_tree!(app.release_dir, %{"erts-17.2/bin/beam.smp" => thin(:executable)})
+
+      assert {:error, "The release has more than one Erlang in it: erts-17.1, erts-17.2." <> _} =
+               MacOS.package(app, out)
+
+      for erts <- ["erts-17.1", "erts-17.2"], do: File.rm_rf!(Path.join(app.release_dir, erts))
+      assert {:error, "The release has no Erlang in it." <> _rest} = MacOS.package(app, out)
+      assert File.ls!(out) == []
+    end
+
+    test "refuses an erl script it can't point at the emulator", %{app: app, out: out} do
+      write_tree!(app.release_dir, %{"erts-17.1/bin/erl" => "#!/bin/sh\nexec something-else\n"})
+      assert {:error, "The release's erl script" <> _rest} = MacOS.package(app, out)
+      refute File.exists?(Path.join(out, "Sample Notes.app"))
     end
 
     test "replaces an earlier bundle", %{app: app, out: out} do
@@ -593,7 +671,7 @@ defmodule HobDev.Release.MacOSTest do
   describe "signing_order/3" do
     defp bundle_contents do
       folder =
-        member_of(["Contents", "lib", "erts-17.1", "bin", "Help.app", "F.framework", "x.bundle"])
+        member_of(["Contents", "MacOS", "lib", "bin", "Help.app", "F.framework", "x.bundle"])
 
       entry = {list_of(folder, max_length: 5), member_of(["beam.smp", "a", "b.so", "c.dylib"])}
 
@@ -651,7 +729,7 @@ defmodule HobDev.Release.MacOSTest do
       check all({code, nested} <- bundle_contents()) do
         for step <- MacOS.signing_order("/out/N.app", code, nested) do
           emulator? =
-            step.kind == :executable and String.ends_with?(step.path, "/erts-17.1/bin/beam.smp")
+            step.kind == :executable and step.path == "/out/N.app/Contents/MacOS/beam.smp"
 
           assert step.entitlements? == (emulator? or step.path == "/out/N.app")
         end
@@ -666,8 +744,8 @@ defmodule HobDev.Release.MacOSTest do
     end
 
     test "gives an emulator of another flavour the entitlements, but not a program like it" do
-      emulator = "/out/N.app/Contents/Resources/release/erts-17.1/bin/beam.emu"
-      other = "/out/N.app/Contents/Resources/release/erts-17.1/bin/beam_helper"
+      emulator = "/out/N.app/Contents/MacOS/beam.emu"
+      other = "/out/N.app/Contents/MacOS/beam_helper"
 
       assert [%{entitlements?: false}, _app] =
                MacOS.signing_order("/out/N.app", [{other, :executable}])
@@ -784,7 +862,7 @@ defmodule HobDev.Release.MacOSToolsTest do
       dir
       |> write_tree!(%{
         "N.app/Contents/MacOS/N" => "#!/bin/sh\n",
-        (release <> "erts-17.1/bin/beam.smp") => thin(:executable),
+        "N.app/Contents/MacOS/beam.smp" => thin(:executable),
         (release <> "erts-17.1/bin/erlexec") => thin(:executable),
         (release <> "lib/a-1/priv/a.node") => thin(:bundle),
         (release <> "lib/a-1/priv/link.so") => {:link, "a.node"},
@@ -815,8 +893,8 @@ defmodule HobDev.Release.MacOSToolsTest do
              release <> "lib/a-1/priv/H.app/Contents/MacOS/Other",
              release <> "lib/a-1/priv/a.node",
              release <> "lib/a-1/priv/H.app",
-             release <> "erts-17.1/bin/beam.smp",
              release <> "erts-17.1/bin/erlexec",
+             bundle <> "/Contents/MacOS/beam.smp",
              bundle
            ]
 
@@ -826,9 +904,9 @@ defmodule HobDev.Release.MacOSToolsTest do
     common = ["codesign", "--force", "--sign", identity, "--timestamp"]
     runtime = common ++ ["--options", "runtime"]
     id = "com.example.sample-notes."
-    [other, node, helper, beam, erlexec, ^bundle] = signed
+    [other, node, helper, erlexec, beam, ^bundle] = signed
 
-    file = signing |> Enum.at(3) |> Enum.at(8)
+    file = signing |> Enum.at(4) |> Enum.at(8)
     refute File.exists?(file)
     entitled = runtime ++ ["--entitlements", file]
 
@@ -836,8 +914,8 @@ defmodule HobDev.Release.MacOSToolsTest do
              runtime ++ ["--identifier", id <> "Other", other],
              common ++ ["--identifier", id <> "a.node", node],
              runtime ++ [helper],
-             entitled ++ ["--identifier", id <> "beam.smp", beam],
              runtime ++ ["--identifier", id <> "erlexec", erlexec],
+             entitled ++ ["--identifier", id <> "beam.smp", beam],
              entitled ++ [bundle]
            ]
 
@@ -920,7 +998,7 @@ defmodule HobDev.Release.MacOSToolsTest do
     assert ["codesign" | _args] = last = List.last(calls(context.log))
     assert List.last(last) =~ "a.node"
 
-    emulator = context.release <> "erts-17.1/bin/beam.smp"
+    emulator = context.bundle <> "/Contents/MacOS/beam.smp"
 
     for refused <- ["--verify --strict " <> emulator, "--verify --deep"] do
       System.put_env("REFUSE", refused)
@@ -936,7 +1014,7 @@ defmodule HobDev.Release.MacOSToolsTest do
   end
 
   test "sign/4 refuses a release built for another system", context do
-    File.write!(context.release <> "erts-17.1/bin/beam.smp", "\x7FELF" <> <<0::256>>)
+    File.write!(context.bundle <> "/Contents/MacOS/beam.smp", "\x7FELF" <> <<0::256>>)
 
     assert {:error, sentence} = MacOS.sign(context.app, context.bundle, "-")
     assert sentence =~ "#{context.bundle} holds no Erlang for macOS. Run mix release on a Mac"

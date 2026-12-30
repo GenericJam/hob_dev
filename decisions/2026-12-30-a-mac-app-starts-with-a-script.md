@@ -1,7 +1,7 @@
 # A Mac app starts with a shell script, until a Mac says otherwise
 
 - Date: 2026-12-30
-- Status: accepted for now; to be settled by the first run on a Mac
+- Status: superseded by 2026-12-30-the-emulator-runs-from-contents-macos.md
 
 ## Context
 

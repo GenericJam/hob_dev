@@ -5,8 +5,7 @@ defmodule HobDev.Release.MacOS do
   `package/3` needs only `cp`, `chmod` and `pwd`. The rest runs Apple's tools and needs a Mac:
   `sign/4`, then `create_dmg/4` or `create_zip/2`, then `notarize/2` and `staple/1`.
 
-  None of it has run on a Mac yet. `docs/release-macos.md` says what is checked, what isn't, and
-  what is known to be weak about an app whose main program is a shell script.
+  `docs/release-macos.md` says what has been checked on a Mac and what hasn't.
 
   What can go wrong comes back as `{:error, sentence}`, to be shown to the person as it is.
   """
@@ -75,6 +74,12 @@ defmodule HobDev.Release.MacOS do
   # What erlexec runs: `beam.smp`, or `beam.emu` and the like when vm.args names a flavour.
   @emulator ~r"/erts-[^/]+/bin/beam(\.[^/]+)?\z"
 
+  # The other programs Erlang looks for beside the emulator and nowhere else. Without
+  # inet_gethost, the first name lookup ends the app.
+  @beside_emulator ~w(epmd erl_child_setup inet_gethost)
+
+  @run_erlexec ~S(exec "$BINDIR/erlexec")
+
   @from_apple "It comes with macOS, and this step needs a Mac."
 
   @hints %{
@@ -133,6 +138,7 @@ defmodule HobDev.Release.MacOS do
       icon: Path.join(resources, "icon.icns"),
       # Apple wants code in Contents/MacOS and Contents/Frameworks, but codesign takes any folder
       # there with a dot in its name (`stdlib-8.1`) for a broken bundle. In Resources it doesn't.
+      # Only the emulator goes to Contents/MacOS: see `move_emulator/1`.
       release: Path.join(resources, "release")
     }
   end
@@ -439,9 +445,9 @@ defmodule HobDev.Release.MacOS do
          :ok <- File.write!(paths.launcher, launcher),
          :ok <- File.chmod!(paths.launcher, 0o755),
          # The release was built under the developer's umask, but runs for every user of the Mac.
-         :ok <- run_quietly("chmod", ["-R", "u=rwX,go=rX", paths.bundle]) do
-      drop_unshipped(paths.release)
-
+         :ok <- run_quietly("chmod", ["-R", "u=rwX,go=rX", paths.bundle]),
+         :ok <- drop_unshipped(paths.release),
+         :ok <- move_emulator(paths) do
       case broken_links(paths.bundle) do
         [] ->
           :ok
@@ -451,6 +457,73 @@ defmodule HobDev.Release.MacOS do
            "macOS doesn't accept symlinks that lead nowhere or out of the app: " <>
              Enum.map_join(links, ", ", &in_release(&1, app, paths))}
       end
+    end
+  end
+
+  # A process belongs to an app, for macOS, only if the path of the program it runs is in the app's
+  # Contents/MacOS. The launcher's own place there is lost when it `exec`s the emulator, and a
+  # symlink doesn't count.
+  defp move_emulator(paths) do
+    with {:ok, bin} <- erlang_programs(paths.release),
+         moving =
+           for(
+             name <- File.ls!(bin),
+             name in @beside_emulator or Path.join(bin, name) =~ @emulator,
+             do: name
+           ),
+         :ok <- check_free_name(Path.basename(paths.launcher), moving) do
+      for name <- moving,
+          do: File.rename!(Path.join(bin, name), Path.join(Path.dirname(paths.launcher), name))
+
+      point_erl_at_emulator(Path.join(bin, "erl"))
+    end
+  end
+
+  defp erlang_programs(release) do
+    case for("erts-" <> _version = dir <- File.ls!(release), do: dir) do
+      [erts] ->
+        {:ok, Path.join([release, erts, "bin"])}
+
+      [] ->
+        {:error, "The release has no Erlang in it. Run mix release with include_erts on."}
+
+      several ->
+        {:error,
+         "The release has more than one Erlang in it: #{several |> Enum.sort() |> Enum.join(", ")}. " <>
+           "Delete the release and run mix release again."}
+    end
+  end
+
+  # Without regard to case, as on a Mac's disk.
+  defp check_free_name(launcher, programs) do
+    if String.downcase(launcher) in programs,
+      do:
+        {:error,
+         "A Mac app can't be called #{launcher}, because Erlang has a program of that name. " <>
+           "Choose another name."},
+      else: :ok
+  end
+
+  # `erl` tells erlexec and the emulator where Erlang's programs are, in BINDIR. The ones that
+  # stay, such as heart, are found through PATH.
+  defp point_erl_at_emulator(erl) do
+    script = File.read!(erl)
+
+    if String.contains?(script, @run_erlexec) do
+      File.write!(
+        erl,
+        String.replace(script, @run_erlexec, """
+        PATH="$BINDIR:$PATH"
+        export PATH
+        erlexec="$BINDIR/erlexec"
+        BINDIR="$(cd "$BINDIR/../../../../MacOS" && pwd -P)"
+        exec "$erlexec"\
+        """)
+      )
+    else
+      {:error,
+       "The release's erl script doesn't start Erlang in the way hob_dev knows, so macOS " <>
+         "wouldn't know which app it is. This hob_dev may be too old for your Elixir."}
     end
   end
 
@@ -592,8 +665,11 @@ defmodule HobDev.Release.MacOS do
   def signing_order(bundle, code, nested \\ []) do
     files =
       Enum.map(code, fn
-        {path, :executable} -> %{path: path, kind: :executable, entitlements?: path =~ @emulator}
-        {path, _library} -> %{path: path, kind: :library, entitlements?: false}
+        {path, :executable} ->
+          %{path: path, kind: :executable, entitlements?: emulator?(path, bundle)}
+
+        {path, _library} ->
+          %{path: path, kind: :library, entitlements?: false}
       end)
 
     bundles = Enum.map(nested, &%{path: &1, kind: :bundle, entitlements?: false})
@@ -603,6 +679,12 @@ defmodule HobDev.Release.MacOS do
       rank = %{library: 0, bundle: 1, executable: 2}[step.kind]
       {-length(Path.split(step.path)), rank, step.path}
     end)
+  end
+
+  # Where `move_emulator/1` puts it.
+  defp emulator?(path, bundle) do
+    Path.dirname(path) == Path.join(bundle, "Contents/MacOS") and
+      Path.basename(path) =~ ~r/\Abeam(\..+)?\z/
   end
 
   # Never with `--deep`, which would give every file the same entitlements.

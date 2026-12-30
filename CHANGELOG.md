@@ -9,4 +9,5 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The repository: project file, checks (`mix ci`), CI, and the first decision record.
 - `HobDev.Release.MacOS`: a macOS app bundle from a finished `mix release`, with signing,
-  notarizing, and a disk image or zip. Not yet run on a Mac.
+  notarizing, and a disk image or zip. Signing with a Developer ID and notarizing haven't been
+  tried yet.
