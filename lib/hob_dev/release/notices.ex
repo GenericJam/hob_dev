@@ -81,12 +81,31 @@ defmodule HobDev.Release.Notices do
          [_erts, version] <- String.split(start),
          folder = Path.join([dir, "releases", version]),
          {:ok, files} <- File.ls(folder),
-         rel when is_binary(rel) <- Enum.find(Enum.sort(files), &(Path.extname(&1) == ".rel")),
+         [_ | _] = names <-
+           for(file <- files, Path.extname(file) == ".rel", do: Path.rootname(file)),
          true <- File.dir?(Path.join(dir, "lib")) do
-      {:ok, Path.rootname(rel), version}
+      case own_name(names, dir) do
+        [name] ->
+          {:ok, name, version}
+
+        _none_or_several ->
+          {:error,
+           "Can't tell which release is in #{dir}: #{folder} has " <>
+             "#{names |> Enum.sort() |> Enum.map_join(", ", &(&1 <> ".rel"))}. " <>
+             "Delete the folder and run mix release again."}
+      end
     else
       _missing -> {:error, "There is no release in #{dir}. Run mix release first."}
     end
+  end
+
+  # Of several, the one that the release has a start script for.
+  defp own_name([name], _dir), do: [name]
+
+  defp own_name(names, dir) do
+    Enum.filter(names, fn name ->
+      Enum.any?([name, name <> ".bat"], &File.regular?(Path.join([dir, "bin", &1])))
+    end)
   end
 
   # `lib/` rather than the release's list: it is what gets shipped.
@@ -97,10 +116,34 @@ defmodule HobDev.Release.Notices do
       lib
       |> File.ls!()
       |> Enum.sort()
-      |> Enum.map(&(Regex.run(~r/\A([a-z]\w*)-(.+)\z/, &1, capture: :all_but_first) || &1))
-      |> Enum.split_with(&is_list/1)
+      |> Enum.map(&(application(lib, &1) || &1))
+      |> Enum.split_with(&is_tuple/1)
 
-    {Enum.map(applications, &List.to_tuple/1), others}
+    {applications, others}
+  end
+
+  # The .app file has the name; where the version starts can't be seen in `my-app-1.0-rc.1`.
+  # Without one, only a folder that can be read in one way counts.
+  defp application(lib, folder) do
+    named =
+      for file <- list_files(Path.join([lib, folder, "ebin"])),
+          Path.extname(file) == ".app",
+          name = Path.rootname(file),
+          String.starts_with?(folder, name <> "-"),
+          do: {name, String.replace_prefix(folder, name <> "-", "")}
+
+    case {named, Regex.run(~r/\A([a-z]\w*)-(\d.*)\z/, folder)} do
+      {[application | _], _match} -> application
+      {[], [_all, name, version]} -> if File.dir?(Path.join(lib, folder)), do: {name, version}
+      {[], nil} -> nil
+    end
+  end
+
+  defp list_files(folder) do
+    case File.ls(folder) do
+      {:ok, files} -> Enum.sort(files)
+      {:error, _reason} -> []
+    end
   end
 
   # The project is asked first: a package can have the name of an Erlang application, or of the
@@ -176,7 +219,7 @@ defmodule HobDev.Release.Notices do
         others = %{found | declared: "the app's own, with others' work inside", licence?: true}
 
         {if(found.texts != [], do: item(name, version, others, [])),
-         unreadable("#{name} #{version}", found)}
+         left_out("#{name} #{version}", found)}
       end
 
     {described ++ inside, Enum.map(private, &elem(&1, 0))}
@@ -221,22 +264,32 @@ defmodule HobDev.Release.Notices do
     }
   end
 
-  defp unreadable(label, found) do
-    for file <- found.unreadable, do: "#{label}: #{file} isn't plain text and was left out."
+  defp left_out(label, found) do
+    for {file, reason} <- found.left_out do
+      case reason do
+        :not_text ->
+          "#{label}: #{file} isn't plain text and was left out."
+
+        :too_large ->
+          "#{label}: #{file} is larger than #{div(Package.largest(), 1_000_000)} MB and was left out."
+
+        :link ->
+          "#{label}: #{file} is a link, and not a relative one to a file in the package, " <>
+            "so it was left out."
+      end
+    end
   end
 
   defp hob_notices("hob_native", version, release_dir) do
-    file = Path.join([release_dir, "lib", "hob_native-#{version}", @hob_notices])
+    case Package.read_text(Path.join([release_dir, "lib", "hob_native-#{version}"]), @hob_notices) do
+      {:ok, text} ->
+        {[{@hob_notices, text}], []}
 
-    with {:ok, bytes} <- File.read(file),
-         {:ok, text} <- Package.plain(bytes) do
-      {[{@hob_notices, text}], []}
-    else
-      _missing ->
+      {:error, _reason} ->
         {[],
          [
-           "hob_native #{version} has no #{@hob_notices} in the release, so the notices don't " <>
-             "name what is compiled into hob's library."
+           "hob_native #{version} has no readable #{@hob_notices} in the release, so the notices " <>
+             "don't name what is compiled into hob's library."
          ]}
     end
   end
@@ -250,7 +303,7 @@ defmodule HobDev.Release.Notices do
         do: [],
         else: ["#{label}: the licence is from version #{found.version}, which is in deps."]
       ),
-      unreadable(label, found)
+      left_out(label, found)
     ])
   end
 
@@ -259,8 +312,8 @@ defmodule HobDev.Release.Notices do
 
   defp missing_licence(label, %{declared: nil, above?: true}),
     do:
-      "#{label} comes without a licence file. It is a folder of a git repository, which may have " <>
-        "one in a part that wasn't fetched."
+      "#{label} comes without a licence file. It is a folder of a git repository, and what was " <>
+        "fetched of that has none above it either."
 
   defp missing_licence(label, %{declared: nil}),
     do: "#{label} comes without a licence file, and without metadata that names a licence."

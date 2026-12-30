@@ -42,6 +42,10 @@ Where the texts are, checked for OTP 29.1.2 and Elixir 1.20.1:
   dependency that is one folder of its repository gets the licence from above it, if that was fetched:
   with `sparse:` it isn't. For `hob_native` only its own licence and its notices are taken, as those already
   cover what is further down.
+- **A link that leads out of its package isn't read,** nor one with an absolute path. The text goes into
+  a published app, and the link could lead to anything on the computer that builds it. It is named in a
+  warning, and so is a file larger than 5 MB. Linked folders aren't looked into.
+- **Old licence files are read as Windows-1252** when they aren't UTF-8, which also covers Latin-1.
 - **What is the app's own:** the application of Mix's project, all of an umbrella, and the application
   with the release's name if Mix doesn't know it for a dependency. They are named as not covered. So is
   a path dependency without a licence, but with a warning, because it may also be somebody else's code

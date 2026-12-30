@@ -25,7 +25,8 @@ defmodule HobDev.Release.NoticesTest do
           git = [git: "https://localhost/nowhere", subdir: "apps/part"]
 
           [{:ours, path: "ours"}, {:theirs, path: "theirs"}, {:mixed, path: "mixed"}] ++
-            [{:part, git}, {:sparse, Keyword.put(git, :subdir, "apps/sparse")}]
+            [{:part, git}, {:sparse, Keyword.put(git, :subdir, "apps/sparse")}] ++
+            [{:above, Keyword.put(git, :subdir, "apps/above")}]
         end
       end
       """,
@@ -41,6 +42,18 @@ defmodule HobDev.Release.NoticesTest do
       "deps/part/apps/part/README.md" => "",
       "deps/sparse/apps/sparse/README.md" => "",
       "deps/sidecar/README.md.license" => "SPDX-License-Identifier: CC0-1.0",
+      "secret.txt" => "A secret of this computer",
+      "deps/linked/LICENSE" => {:link, "../../secret.txt"},
+      "deps/linked/COPYING" => {:link, "nowhere"},
+      "deps/linked/LICENSES" => {:link, "../../theirs"},
+      "deps/inside/LICENSE" => {:link, "docs/mit.txt"},
+      "deps/inside/docs/mit.txt" => "The licence behind a link",
+      "deps/above/LICENSE" => {:link, "../../secret.txt"},
+      "deps/above/apps/above/README.md" => "",
+      "deps/large/LICENSE" => String.duplicate("a", Package.largest() + 1),
+      "deps/largest/LICENSE" => String.duplicate("a", Package.largest()),
+      "deps/read_me/LICENSES_README" => "The licences are in LICENSES",
+      "deps/read_me/LICENSES/README.md" => "Read these licences",
       "deps/both/LICENSE" => "\uFEFF\r\n  The licence of both\r\nin two lines\r\n",
       "deps/both/NOTICE" => "The notice of both",
       "deps/both/hex_metadata.config" => metadata("2.0.0", ["MIT", "Apache-2.0"]),
@@ -206,7 +219,69 @@ defmodule HobDev.Release.NoticesTest do
       release = release(context.tmp_dir, ~w(sample-1.0.0 part-1.0.0 sparse-1.0.0))
       {text, [warning]} = collect(context.mix, release)
       assert text =~ "The licence of a repository"
-      assert warning =~ "sparse 1.0.0 comes without a licence file. It is a folder of a git"
+
+      assert warning ==
+               "sparse 1.0.0 comes without a licence file. It is a folder of a git repository, " <>
+                 "and what was fetched of that has none above it either."
+    end
+
+    test "never reads a link that leads out of its package, and says so", context do
+      release = release(context.tmp_dir, ~w(sample-1.0.0 linked-1.0.0 above-1.0.0))
+      {text, warnings} = collect(context.mix, release)
+      refute text =~ "A secret of this computer"
+      refute text =~ "The licence of theirs"
+
+      for file <-
+            ["above 1.0.0: LICENSE"] ++
+              Enum.map(~w(COPYING LICENSE LICENSES), &"linked 1.0.0: #{&1}"),
+          do:
+            assert(
+              ("#{file} is a link, and not a relative one to a file in the package, " <>
+                 "so it was left out.") in warnings
+            )
+
+      assert Enum.any?(warnings, &(&1 =~ "linked 1.0.0 comes without a licence file"))
+    end
+
+    test "reads a link to a file in the package", %{mix: mix, tmp_dir: tmp} do
+      {text, warnings} = collect(mix, release(tmp, ~w(sample-1.0.0 inside-1.0.0)))
+      assert warnings == []
+      assert text =~ "inside 1.0.0: LICENSE\n"
+      assert text =~ "The licence behind a link"
+    end
+
+    test "leaves out a file that is too large, and says so", %{mix: mix, tmp_dir: tmp} do
+      {text, warnings} = collect(mix, release(tmp, ~w(sample-1.0.0 large-1.0.0 largest-1.0.0)))
+
+      assert warnings == [
+               "large 1.0.0 comes without a licence file, and without metadata that names a licence.",
+               "large 1.0.0: LICENSE is larger than 5 MB and was left out."
+             ]
+
+      assert text =~ "largest 1.0.0: LICENSE\n"
+    end
+
+    test "doesn't take a README about licences for one", %{mix: mix, tmp_dir: tmp} do
+      {text, [warning]} = collect(mix, release(tmp, ~w(sample-1.0.0 read_me-1.0.0)))
+      assert warning =~ "read_me 1.0.0 comes without a licence file"
+      assert text =~ "Read these licences"
+    end
+
+    test "names the release that has a start script, of several .rel files", context do
+      files = %{"releases/1.0.0/aaa.rel" => "", "releases/1.0.0/start.rel" => ""}
+      release = release(context.tmp_dir, ["sample-1.0.0"], files)
+
+      assert {:error, message} = :peer.call(context.mix, Notices, :collect, [release])
+      assert message =~ "has aaa.rel, sample.rel, start.rel. Delete the folder"
+
+      for script <- ["bin/sample", "bin/sample.bat"] do
+        write_tree!(release, %{script => ""})
+
+        assert {"THIRD-PARTY NOTICES\n\nsample 1.0.0 contains" <> _rest, []} =
+                 collect(context.mix, release)
+
+        File.rm!(Path.join(release, script))
+      end
     end
 
     test "doesn't take the licence of one file for the package's", context do
@@ -246,7 +321,7 @@ defmodule HobDev.Release.NoticesTest do
 
       without = release(Path.join(context.tmp_dir, "without"), names)
       assert {_text, [warning]} = collect(context.mix, without)
-      assert warning =~ "hob_native 0.1.0 has no priv/THIRD_PARTY_NOTICES.md"
+      assert warning =~ "hob_native 0.1.0 has no readable priv/THIRD_PARTY_NOTICES.md"
     end
 
     test "is the same wherever the release is, and names no folder of this computer", context do
@@ -266,6 +341,20 @@ defmodule HobDev.Release.NoticesTest do
       release = release(tmp, ["sample-1.0.0"], %{"lib/extra/file" => ""})
       {_text, warnings} = collect(mix, release)
       assert warnings == ["lib/extra in the release isn't named in the notices."]
+    end
+
+    test "takes only folders for applications, and their names from the .app file", context do
+      files = %{
+        "lib/stray-1.0.0" => "a file",
+        "lib/my-odd-app-1.0-rc.1/ebin/my-odd-app.app" => "",
+        "lib/no-app-file-1.0.0/README.md" => ""
+      }
+
+      {text, warnings} = collect(context.mix, release(context.tmp_dir, ["sample-1.0.0"], files))
+      assert named(text) == ["erts #{@erts}", "my-odd-app 1.0-rc.1"]
+
+      for name <- ["no-app-file-1.0.0", "stray-1.0.0"],
+          do: assert("lib/#{name} in the release isn't named in the notices." in warnings)
     end
 
     test "is an error without a release", %{tmp_dir: tmp} do
@@ -317,6 +406,40 @@ defmodule HobDev.Release.NoticesTest do
       {text, []} = crypto(context, "\0OpenSSL 1.1.1w  11 Sep 2023\0" <> @static)
       assert text =~ "contains OpenSSL 1.1.1w: OpenSSL and SSLeay licences"
       assert text =~ "Copyright (C) 1995-1998 Eric Young"
+
+      {text, []} = crypto(context, "\0OpenSSL 10.0.0 1 Jan 2035\0" <> @static)
+      assert text =~ "contains OpenSSL 10.0.0: Apache-2.0"
+    end
+
+    test "finds a string wherever it is in a large file, without reading that whole", context do
+      release = release(context.tmp_dir, ["crypto-5.10"])
+      library = Path.join(release, "lib/crypto-5.10/priv/lib/crypto.so")
+      File.mkdir_p!(Path.dirname(library))
+      piece = 1_048_576
+
+      for place <- [0, piece - 30, piece - 12, piece - 1, piece, 200 * piece] do
+        # With nothing written in between, so that it takes no room on the disk.
+        File.open!(library, [:write, :raw], fn file ->
+          :ok = :file.pwrite(file, place, "OpenSSL 3.5.5 27 Jan 2026" <> @static)
+          :ok = :file.pwrite(file, 256 * piece, "end")
+        end)
+
+        {items, []} = within(64, fn -> Runtime.erlang(release, [{"crypto", "5.10"}]) end)
+        assert %{parts: [%{name: "OpenSSL 3.5.5"}]} = List.last(items)
+      end
+    end
+
+    # What `fun` returns, from a process that is killed when it uses more than `megabytes`.
+    defp within(megabytes, fun) do
+      size = div(megabytes * 1_048_576, :erlang.system_info(:wordsize))
+      limit = %{size: size, kill: true, error_logger: false, include_shared_binaries: true}
+
+      {pid, monitor} =
+        :erlang.spawn_opt(fn -> exit({:done, fun.()}) end, [:monitor, max_heap_size: limit])
+
+      assert_receive {:DOWN, ^monitor, :process, ^pid, reason}, 30_000
+      assert {:done, result} = reason
+      result
     end
 
     test "warns of a cryptography library it doesn't know", context do
@@ -374,6 +497,16 @@ defmodule HobDev.Release.NoticesTest do
       source = File.read!("lib/hob_dev/release/notices/runtime.ex")
       for file <- File.ls!(folder), do: assert(source =~ ~s("#{file}"), "#{file} isn't used")
       assert "priv/notices" in Mix.Project.config()[:package][:files]
+    end
+
+    test "give PCRE2 the licence that its own text names", %{mix: mix, tmp_dir: tmp} do
+      file = Application.app_dir(:hob_dev, "priv/notices/pcre2.txt")
+
+      [_line, licence] =
+        Regex.run(~r/^\| SPDX-License-Identifier: \| (.+?) \|$/m, File.read!(file))
+
+      {text, []} = collect(mix, release(tmp, ["sample-1.0.0"]))
+      assert text =~ ~r/^    contains PCRE2 [\d.]+: #{licence} \[/m
     end
 
     test "are said to be another version's when they are", %{mix: mix, tmp_dir: tmp} do
@@ -459,8 +592,21 @@ defmodule HobDev.Release.NoticesTest do
       end
     end
 
-    test "reads Latin-1, as older licences are written" do
+    test "reads Latin-1 and Windows-1252, as older licences are written" do
       assert Package.plain("Copyright Jos" <> <<0xE9>>) == {:ok, "Copyright José"}
+
+      assert Package.plain(<<0x93, "Acme", 0x94, " ", 0x97, " ", 0x80, 0x9F>>) ==
+               {:ok, "“Acme” — €Ÿ"}
+
+      assert Package.plain("Copyright" <> <<0x81>>) == :error
+    end
+
+    property "what isn't UTF-8 never becomes control characters" do
+      check all(bytes <- list_of(integer(0x80..0xFF)), bytes = "a" <> :binary.list_to_bin(bytes)) do
+        with false <- String.valid?(bytes), {:ok, text} <- Package.plain(bytes) do
+          refute text =~ ~r/[\x{80}-\x{9F}]/u
+        end
+      end
     end
 
     # term/0 makes no improper lists.

@@ -34,7 +34,7 @@ defmodule HobDev.Release.Notices.Runtime do
   @parts %{
     "erts" => [
       {"AsmJit", "Zlib", ["asmjit.txt"]},
-      {"PCRE2 10.47", "BSD-3-Clause", ["pcre2.txt"]},
+      {"PCRE2 10.47", "BSD-3-Clause WITH PCRE2-exception", ["pcre2.txt"]},
       {"Ryu", "Apache-2.0 OR BSL-1.0", ["ryu.txt"]},
       {"Ryu's to_chars from Microsoft's STL", "Apache-2.0 WITH LLVM-exception AND BSL-1.0",
        ["stl.txt", "ryu.txt"]},
@@ -42,6 +42,8 @@ defmodule HobDev.Release.Notices.Runtime do
     ],
     "common_test" => [
       {"jQuery 4.0.0 and jQuery Migrate 4.0.2", "MIT", ["jquery.txt"]},
+      # As its own README and the bill of materials' entry for the file say. vendor.info has
+      # Zstandard's licence and copyright there.
       {"tablesorter 2.32", "MIT OR GPL-2.0-only", []}
     ],
     "eldap" => [{"the ASN.1 module of LDAP", "BSD-3-Clause", ["ietf.txt"]}],
@@ -74,6 +76,11 @@ defmodule HobDev.Release.Notices.Runtime do
        "the Unicode licence for data files and software", ["unicode-elixir.txt"]}
     ]
   }
+
+  # Emulators and libraries are read in pieces of this many bytes. The last ones of a piece are
+  # looked at again with the next, for a string that lies across the two.
+  @piece 1_048_576
+  @overlap 256
 
   @doc "The versions of OTP and Elixir whose notices hob_dev has."
   @spec versions() :: %{otp: String.t(), elixir: String.t()}
@@ -150,7 +157,7 @@ defmodule HobDev.Release.Notices.Runtime do
       |> binaries()
       |> Enum.filter(&(&1 |> Path.basename() |> String.starts_with?("beam")))
 
-    if Enum.any?(emulators, &(File.read!(&1) =~ ~r/inflate \d[\d.]* Copyright/)),
+    if Enum.any?(emulators, &match_in(&1, ~r/inflate \d[\d.]* Copyright/)),
       do: {[@zlib], []},
       else: {[], []}
   end
@@ -158,8 +165,7 @@ defmodule HobDev.Release.Notices.Runtime do
   defp compiled_in({"crypto", version}, release_dir) do
     [release_dir, "lib", "crypto-" <> version, "priv/lib"]
     |> binaries()
-    |> Enum.map(&File.read!/1)
-    |> Enum.find(&String.contains?(&1, "OPENSSLDIR: "))
+    |> Enum.find(&match_in(&1, ~r/OPENSSLDIR: /))
     |> openssl("crypto " <> version)
   end
 
@@ -168,20 +174,40 @@ defmodule HobDev.Release.Notices.Runtime do
   defp openssl(nil, _application), do: {[], []}
 
   defp openssl(library, application) do
-    case Regex.run(~r/OpenSSL ((\d+)\.\d+\.\d+[\w.-]*) +\d+ \w+ \d{4}/, library) do
-      [_all, version, "1"] ->
+    {version, major} =
+      case match_in(library, ~r/OpenSSL ((\d+)\.\d+\.\d+[\w.-]*) +\d+ \w+ \d{4}/) do
+        [_all, version, major] -> {version, String.to_integer(major)}
+        nil -> {nil, 0}
+      end
+
+    cond do
+      major == 1 ->
         {[{"OpenSSL #{version}", "OpenSSL and SSLeay licences", ["openssl-1.txt"]}], []}
 
-      [_all, version, major] when major >= "3" ->
+      major >= 3 ->
         {[{"OpenSSL #{version}", "Apache-2.0", ["openssl-3.txt"]}], []}
 
-      _unknown ->
+      true ->
         {[],
          [
            "#{application} has a cryptography library inside that hob_dev doesn't know. " <>
              "Its licence isn't in the notices."
          ]}
     end
+  end
+
+  defp match_in(file, pattern) do
+    file
+    |> File.stream!(@piece)
+    |> Enum.reduce_while({"", nil}, fn piece, {before, nil} ->
+      bytes = before <> piece
+
+      case Regex.run(pattern, bytes) do
+        nil -> {:cont, {binary_slice(bytes, max(byte_size(bytes) - @overlap, 0)..-1//1), nil}}
+        match -> {:halt, {"", match}}
+      end
+    end)
+    |> elem(1)
   end
 
   # Not their debug symbols, which are large and not shipped.
