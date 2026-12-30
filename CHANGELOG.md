@@ -25,3 +25,10 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and an MSIX manifest. Not yet run on Windows.
 - `HobDev.Host` and `HobDev.Push`: pair two programs with a one-time code, then send changed modules
   into the running VM in one step. Loopback only.
+
+### Fixed
+
+- Packages for macOS and Windows no longer carry a second copy of hob's native library, 16 to 29 MB.
+  The packagers looked for it under the name it had before the rename.
+- `HobDev.Host` on macOS refused a trusted machine while a few other callers waited. 128 can wait
+  now, instead of 5.

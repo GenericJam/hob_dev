@@ -3,7 +3,7 @@ defmodule HobDev.Release.App do
   What a packaged app is, shared by the Linux, macOS and Windows packagers.
 
   `release_dir` is what `mix release` wrote; `icons_dir` holds `icon.ico`, `icon.icns` and
-  `hicolor/<N>x<N>/apps/<identifier>.png`, as `mix gpui.icon --platforms` writes them.
+  `hicolor/<N>x<N>/apps/<identifier>.png`, as `mix hob.icon --platforms` writes them.
   """
 
   @enforce_keys [:name, :otp_app, :version, :identifier, :publisher, :release_dir, :icons_dir]

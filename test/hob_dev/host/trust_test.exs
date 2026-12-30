@@ -53,7 +53,8 @@ defmodule HobDev.Host.TrustTest do
     end
 
     File.write!(Path.join(dir, "README"), "laptop")
-    File.write!(Path.join(dir, String.upcase(@client)), "laptop")
+    # Another key than the one above: where case makes no difference, it would be the same file.
+    File.write!(Path.join(dir, String.duplicate("C", 64)), "laptop")
     assert Trust.peers(dir) == {:ok, %{}}
   end
 
