@@ -14,3 +14,5 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `HobDev.Release.Windows`: a folder, a zip and an Inno Setup installer from a finished
   `mix release`, with a launcher that shows no console window and keeps one copy of the app running,
   and an MSIX manifest. Not yet run on Windows.
+- `HobDev.Host` and `HobDev.Push`: pair two programs with a one-time code, then send changed modules
+  into the running VM, all or none. Loopback only.
