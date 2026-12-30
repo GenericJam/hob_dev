@@ -565,6 +565,10 @@ defmodule HobDev.Release.LinuxTest do
     test "an app without icons", %{app: app, output: output} do
       assert {:error, message} = Linux.package(%{app | identifier: "com.example.other"}, output)
       assert message =~ "mix hob.icon --platforms"
+
+      File.rm_rf!(app.icons_dir)
+      assert {:error, message} = Linux.package(app, output)
+      assert message =~ "mix hob.icon --platforms"
     end
   end
 
@@ -1224,6 +1228,23 @@ defmodule HobDev.Release.LinuxTest do
         cases
         |> Task.async_stream(&stopped(context, &1), timeout: :infinity)
         |> Enum.each(fn result -> assert {:ok, :ok} = result end)
+      end
+    end
+
+    # What the older version put in share/ is only known from its half of lib/.<id>, so that has to
+    # outlast a second run that fails too.
+    test "an update can be stopped, fail when it is repeated, and still be undone", context do
+      context = Map.merge(context, %{from: :older, script: :install})
+      shims(context)
+      steps = context |> prepared("all") |> stop(context, 0, "never")
+      switched = Enum.find_index(steps, &(&1 =~ ~r"\Arm -rf .*/48x48/")) + 1
+
+      for n <- 1..15 do
+        prefix = prepared(context, "twice-#{n}")
+        stop(prefix, context, switched, "before")
+        File.rm!(Path.join([Path.dirname(prefix), "notes", "steps"]))
+        stop(prefix, context, n, "failing")
+        assert_removable(prefix, "failing step #{n} of the second run")
       end
     end
   end

@@ -134,10 +134,6 @@ defmodule HobDev.Release.Linux.Files do
   # `put file SOURCE PATH` or `put link TEXT PATH`, in one step. What isn't ours stays.
   put() {
     free "$3" || ours "$3" || return 0
-    case $1 in
-      file) if cmp -s "$2" "$3"; then return; fi ;;
-      link) if [ "$(readlink "$3")" = "$2" ]; then return; fi ;;
-    esac
     mkdir -p "${3%/*}"
     temp=$(mktemp -u "${3%/*}/.$id.XXXXXXXXXX")
     printf '%s\n' "$temp" > "$own/temp"
