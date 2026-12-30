@@ -13,7 +13,7 @@ decision record. There is no package on Hex and no `mix hob.*` task to run.
   from: [GenericJam/gpui, `apps/gpui_dev`](https://github.com/GenericJam/gpui/tree/carascan/apps/gpui_dev).
   They will be imported here and renamed.
 - Developing for three systems from one machine is a plan. None of it is built, there or here.
-- The order of work is in the [roadmap](https://github.com/GenericJam/gpui/issues/150): the import is
+- The order of work is in the [roadmap](https://github.com/GenericJam/hob/issues/1): the import is
   step 2, one machine for three systems is step 5.
 
 The rest of this page describes where the project is going.

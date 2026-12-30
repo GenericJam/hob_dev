@@ -40,7 +40,7 @@ The rule: **an app must start and run without `hob_dev`.**
 - Running from source with `hob_dev` present can't show that the rule holds. A generated app has to
   be built as a release, without `hob_dev`, and seen to open its window. That check belongs with the
   generator and the release task (step 6 of the
-  [roadmap](https://github.com/GenericJam/gpui/issues/150)); it doesn't exist yet.
+  [roadmap](https://github.com/GenericJam/hob/issues/1)); it doesn't exist yet.
 - A change to the inspector often touches two repositories, `hob` and `hob_dev`, and their versions
   have to be kept in step.
 - Developing on one machine for three systems (step 5 of the roadmap) has a place to live that no
