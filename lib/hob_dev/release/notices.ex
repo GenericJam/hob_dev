@@ -40,7 +40,7 @@ defmodule HobDev.Release.Notices do
         Text.compose("#{name} #{version}", Map.get(groups, :own, []) ++ private, [
           {"Erlang/OTP", erlang},
           {"Elixir", elixir},
-          {"Packages", Enum.map(packages, &elem(&1, 0))}
+          {"Packages", for({item, _warnings} <- packages, item, do: item)}
         ])
 
       warnings =
@@ -103,11 +103,13 @@ defmodule HobDev.Release.Notices do
     {Enum.map(applications, &List.to_tuple/1), others}
   end
 
-  # A package can have the name of an Erlang application, so the project is asked first.
+  # The project is asked first: a package can have the name of an Erlang application, or of the
+  # release.
   defp group({application, _version}, release, project) do
     cond do
-      application == release or application in project.own -> :own
+      application in project.own -> :own
       Map.has_key?(project.dependencies, application) -> :package
+      application == release -> :own
       Runtime.erlang?(application) -> :erlang
       Runtime.elixir?(application) -> :elixir
       true -> :package
@@ -151,24 +153,46 @@ defmodule HobDev.Release.Notices do
   end
 
   # The packages with the warnings about each, and apart from them the path dependencies that have
-  # no licence.
+  # no licence. What others made inside one of those is still listed.
   defp packages(applications, release_dir, project) do
     {private, packages} =
       applications
       |> Enum.map(fn {name, version} = application ->
         source = source(name, project)
         shipped = Path.join([release_dir, "lib", "#{name}-#{version}"])
-        found = Package.read(source.folder, shipped, depth(name))
-        {application, source.path?, found}
+        above = above(source, name, project)
+        found = Package.read(source.folder, above, shipped, depth(name))
+        {application, source.path?, Map.put(found, :above?, above != [])}
       end)
-      |> Enum.split_with(fn {_application, path?, found} ->
-        path? and not found.licence? and found.declared == nil
+      |> Enum.split_with(fn {{name, _version}, path?, found} ->
+        path? and not found.licence? and found.declared == nil and name != "hob_native"
       end)
 
-    {Enum.map(packages, fn {application, _path?, found} ->
-       describe(application, found, release_dir)
-     end), Enum.map(private, &elem(&1, 0))}
+    described =
+      for {application, _path?, found} <- packages, do: describe(application, found, release_dir)
+
+    inside =
+      for {{name, version}, _path?, found} <- private do
+        others = %{found | declared: "the app's own, with others' work inside", licence?: true}
+
+        {if(found.texts != [], do: item(name, version, others, [])),
+         unreadable("#{name} #{version}", found)}
+      end
+
+    {described ++ inside, Enum.map(private, &elem(&1, 0))}
   end
+
+  # A git dependency can be a folder of its repository, with the licence at the top of that.
+  defp above(%{path?: false, folder: folder}, name, %{deps: deps}) when folder != nil do
+    top = Path.join(deps, name)
+
+    folder
+    |> Stream.iterate(&Path.dirname/1)
+    |> Enum.take_while(&String.starts_with?(&1, top <> "/"))
+    |> Enum.map(&Path.dirname/1)
+  end
+
+  defp above(_source, _name, _project), do: []
 
   # hob's notices have the licences of what is compiled into its library, which are also among its
   # sources.
@@ -178,18 +202,27 @@ defmodule HobDev.Release.Notices do
   defp describe({name, version}, found, release_dir) do
     label = "#{name} #{version}"
     {joined, joined_warnings} = hob_notices(name, version, release_dir)
-    texts = for {file, text} <- found.texts ++ joined, do: {"#{label}: #{file}", text}
 
-    item = %{
+    {item(name, version, found, joined),
+     package_warnings(label, version, found) ++ joined_warnings}
+  end
+
+  defp item(name, version, found, more_texts) do
+    %{
       name: name,
       version: version,
       licence: found.declared,
       complete?: found.licence?,
-      texts: texts,
+      texts:
+        for {file, text} <- found.texts ++ more_texts do
+          {"#{name} #{version}: #{file}", text}
+        end,
       parts: []
     }
+  end
 
-    {item, package_warnings(label, version, found) ++ joined_warnings}
+  defp unreadable(label, found) do
+    for file <- found.unreadable, do: "#{label}: #{file} isn't plain text and was left out."
   end
 
   defp hob_notices("hob_native", version, release_dir) do
@@ -217,12 +250,17 @@ defmodule HobDev.Release.Notices do
         do: [],
         else: ["#{label}: the licence is from version #{found.version}, which is in deps."]
       ),
-      for(file <- found.unreadable, do: "#{label}: #{file} isn't plain text and was left out.")
+      unreadable(label, found)
     ])
   end
 
   defp missing_licence(label, %{source?: false}),
     do: "#{label}: its source wasn't found, so its licence isn't in the notices."
+
+  defp missing_licence(label, %{declared: nil, above?: true}),
+    do:
+      "#{label} comes without a licence file. It is a folder of a git repository, which may have " <>
+        "one in a part that wasn't fetched."
 
   defp missing_licence(label, %{declared: nil}),
     do: "#{label} comes without a licence file, and without metadata that names a licence."

@@ -21,11 +21,26 @@ defmodule HobDev.Release.NoticesTest do
       defmodule HobDev.NoticesTest.Sample do
         use Mix.Project
         def project, do: [app: :sample, version: "1.0.0", deps: deps()]
-        defp deps, do: [{:ours, path: "ours"}, {:theirs, path: "theirs"}]
+        defp deps do
+          git = [git: "https://localhost/nowhere", subdir: "apps/part"]
+
+          [{:ours, path: "ours"}, {:theirs, path: "theirs"}, {:mixed, path: "mixed"}] ++
+            [{:part, git}, {:sparse, Keyword.put(git, :subdir, "apps/sparse")}]
+        end
       end
       """,
       "ours/lib/ours.ex" => "",
       "theirs/LICENSE" => "The licence of theirs",
+      "theirs/examples/demo/mix.exs" => "",
+      "theirs/examples/demo/deps/other/LICENSE" => "The licence of an example's dependency",
+      "theirs/dist/THIRD-PARTY-NOTICES.txt" => "The notices made last time",
+      "mixed/c_src/zoo/LICENSES/MIT.txt" => "The licence of a zoo in our own code",
+      "mixed/priv/fonts/OFL.txt" => "The licence of a font in our own code",
+      "mixed/LICENSE.pdf" => <<0>>,
+      "deps/part/LICENSE" => "The licence of a repository",
+      "deps/part/apps/part/README.md" => "",
+      "deps/sparse/apps/sparse/README.md" => "",
+      "deps/sidecar/README.md.license" => "SPDX-License-Identifier: CC0-1.0",
       "deps/both/LICENSE" => "\uFEFF\r\n  The licence of both\r\nin two lines\r\n",
       "deps/both/NOTICE" => "The notice of both",
       "deps/both/hex_metadata.config" => metadata("2.0.0", ["MIT", "Apache-2.0"]),
@@ -157,6 +172,49 @@ defmodule HobDev.Release.NoticesTest do
       assert text =~ "The app's own code isn't covered: ours 0.2.0, sample 1.0.0\n"
       assert text =~ ~r/^- theirs 0.9.0: see \[\d+\]$/m
       assert text =~ "The licence of theirs"
+    end
+
+    test "keeps others' licences that are inside the app's own path dependency", context do
+      {text, warnings} =
+        collect(context.mix, release(context.tmp_dir, ~w(sample-1.0.0 mixed-0.1.0)))
+
+      assert text =~ ~r/^- mixed 0.1.0: the app's own, with others' work inside \[\d+\] \[\d+\]$/m
+      assert text =~ "The licence of a zoo in our own code"
+      assert text =~ "The licence of a font in our own code"
+
+      assert ["mixed 0.1.0: LICENSE.pdf isn't plain text and was left out.", own] = warnings
+      assert own =~ "Taken for your own code"
+    end
+
+    test "leaves out other projects inside a package, and notices made before", context do
+      {text, []} = collect(context.mix, release(context.tmp_dir, ~w(sample-1.0.0 theirs-0.9.0)))
+      assert text =~ "The licence of theirs"
+      refute text =~ "The licence of an example's dependency"
+      refute text =~ "The notices made last time"
+    end
+
+    test "takes a dependency for a package, also when the release has its name", context do
+      release = release(context.tmp_dir, ~w(sample-1.0.0 theirs-0.9.0))
+      folder = Path.join(release, "releases/1.0.0")
+      File.rename!(Path.join(folder, "sample.rel"), Path.join(folder, "theirs.rel"))
+      {text, []} = collect(context.mix, release)
+      assert text =~ "The licence of theirs"
+      assert text =~ "The app's own code isn't covered: sample 1.0.0\n"
+    end
+
+    test "finds the licence of a repository that a dependency is one folder of", context do
+      release = release(context.tmp_dir, ~w(sample-1.0.0 part-1.0.0 sparse-1.0.0))
+      {text, [warning]} = collect(context.mix, release)
+      assert text =~ "The licence of a repository"
+      assert warning =~ "sparse 1.0.0 comes without a licence file. It is a folder of a git"
+    end
+
+    test "doesn't take the licence of one file for the package's", context do
+      {text, [warning]} =
+        collect(context.mix, release(context.tmp_dir, ~w(sample-1.0.0 sidecar-1.0.0)))
+
+      assert warning =~ "sidecar 1.0.0 comes without a licence file"
+      assert text =~ "SPDX-License-Identifier: CC0-1.0"
     end
 
     test "says when the licence is another version's, or isn't text", context do
@@ -304,8 +362,9 @@ defmodule HobDev.Release.NoticesTest do
       {text, warnings} = collect(mix, release(tmp, ["sample-1.0.0" | names]))
       refute text =~ "\nPackages\n"
 
-      # wxWidgets, where it is compiled in, and a script in common_test's reports.
-      assert [common_test, wx] = warnings
+      # A script in common_test's reports, a standard's text, and wxWidgets where it is compiled in.
+      assert [common_test, megaco, wx] = warnings
+      assert megaco =~ "H.248"
       assert common_test =~ "tablesorter"
       assert wx =~ "wxWidgets"
     end
@@ -381,11 +440,12 @@ defmodule HobDev.Release.NoticesTest do
       for name <-
             ~w(LICENSE LICENCE.txt License.md LICENSE-MIT MIT-LICENSE LICENSE.APL2 UNLICENSE) ++
               ~w(COPYING COPYING.LESSER COPYRIGHT NOTICE NOTICE.txt THIRD_PARTY_NOTICES.md) ++
-              ~w(logo.png.license LICENSES/MIT.txt),
+              ~w(logo.png.license LICENSES/MIT.txt c/LICENSES/MIT.txt OFL.txt COPYING3 LICENSE2) ++
+              ~w(ThirdPartyNotices.txt THIRD_PARTY.txt),
           do: assert(Package.licence_file?(name), name)
 
       for name <-
-            ~w(README.md license.ex notice.js licensed.txt lib/copyist.md src/MIT.txt),
+            ~w(THIRD-PARTY-NOTICES.txt README.md license.ex notice.js licensed.txt lib/copyist.md src/MIT.txt),
           do: refute(Package.licence_file?(name), name)
     end
 
@@ -403,12 +463,15 @@ defmodule HobDev.Release.NoticesTest do
       assert Package.plain("Copyright Jos" <> <<0xE9>>) == {:ok, "Copyright José"}
     end
 
+    # term/0 makes no improper lists.
+    defp improper, do: maybe_improper_list_of(binary(), binary())
+
     property "metadata of any shape gives one line or nothing", %{tmp_dir: tmp} do
-      check all(licences <- term(), version <- term()) do
+      check all(licences <- one_of([term(), improper()]), version <- term()) do
         entries = [{"version", version}, {"licenses", licences}]
         config = for entry <- entries, do: :io_lib.format("~0p.~n", [entry])
         File.write!(Path.join(tmp, "hex_metadata.config"), config)
-        package = Package.read(tmp, Path.join(tmp, "none"), :all)
+        package = Package.read(tmp, [], Path.join(tmp, "none"), :all)
         refute (package.declared || "") =~ "\n"
         assert package.version == nil or is_binary(package.version)
       end

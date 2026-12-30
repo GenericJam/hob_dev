@@ -38,12 +38,15 @@ Where the texts are, checked for OTP 29.1.2 and Elixir 1.20.1:
   warning, not an error: the app still works, and the text says for whom a licence is missing.
 - **Every file that is named like a licence or notice is taken,** also from the folders of a package,
   where C sources often bring their own. A `NOTICE`, or a licence further down, doesn't count as the
-  package's licence. For `hob_native` only its own licence and its notices are taken, as those already
+  package's licence. Another Mix project inside a package, such as an example, isn't looked into. A git
+  dependency that is one folder of its repository gets the licence from above it, if that was fetched:
+  with `sparse:` it isn't. For `hob_native` only its own licence and its notices are taken, as those already
   cover what is further down.
-- **What is the app's own:** the application with the release's name, the one of Mix's project, and all of
-  an umbrella. They are named as not covered. So is a path dependency without a licence, but with
-  a warning, because it may also be somebody else's code that was copied in. One with a licence file is
-  a package like any other.
+- **What is the app's own:** the application of Mix's project, all of an umbrella, and the application
+  with the release's name if Mix doesn't know it for a dependency. They are named as not covered. So is
+  a path dependency without a licence, but with a warning, because it may also be somebody else's code
+  that was copied in. Licences found further down in it are kept. One with a licence file is a package
+  like any other.
 - **Warnings go where the packager has a place for them:** in `warnings` on Linux, in the log on macOS
   and Windows.
 - **The place:** `/usr/share/doc/<package>/copyright` in the `.deb`, where Debian wants it. In the
@@ -51,7 +54,7 @@ Where the texts are, checked for OTP 29.1.2 and Elixir 1.20.1:
   than before. On macOS it is in `Contents/Resources`, before signing; on Windows beside the launcher.
 - **No page in the Windows installer.** Inno Setup's licence page asks people to accept what it shows.
   These are others' licences for the parts, not terms for whoever installs the app, and with hob the
-  text has 14,000 lines.
+  text has some 15,000 lines.
 
 ## Consequences
 
@@ -63,8 +66,9 @@ anything. It doesn't cover:
   of a NIF, other than hob's;
 - the launcher for Windows, with the parts of Rust's standard library in it, and Microsoft's VC++
   runtime, which the Windows packager adds;
-- wxWidgets and the libraries in it, and `tablesorter` in `common_test`: a release with `wx` or
-  `common_test` gets a warning;
-- a licence that is only named in a README or in the head of a source file.
+- wxWidgets and the libraries in it, `tablesorter` in `common_test`, and the H.248 modules in `megaco`,
+  whose licence OTP's own source calls unknown: a release with one of these applications gets a warning;
+- a licence that is only named in a README or in the head of a source file, or whose file is called
+  something else, such as `MIT.txt` outside a folder `LICENSES`.
 
 Moving to another OTP or Elixir means going through its records again.

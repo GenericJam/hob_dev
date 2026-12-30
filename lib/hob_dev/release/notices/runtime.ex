@@ -52,7 +52,11 @@ defmodule HobDev.Release.Notices.Runtime do
       {"the ASN.1 module of PKCS #5", "a licence of its own", ["pkcs-5.txt"]},
       {"Diffie-Hellman groups", "BSD-2-Clause", ["moduli.txt"]}
     ],
-    "snmp" => [{"MIB modules of the IETF", "a licence of their own", ["mibs.txt"]}],
+    "megaco" => [{"ASN.1 modules from the H.248 standard", "unknown, says OTP's source", []}],
+    "snmp" => [
+      {"MIB modules of the IETF", "a licence of their own", ["mibs.txt"]},
+      {"the MIB module SNMP-USM-HMAC-SHA2-MIB", "the IETF Trust's BSD licence", ["ietf-mib.txt"]}
+    ],
     "stdlib" => [
       {"tables made from the Unicode Character Database 17.0.0", "Unicode-3.0",
        ["unicode-3.0.txt"]},
