@@ -29,7 +29,8 @@ it was built on. Run it on each.
 4. **Write `hob.exs`** beside `mix.exs`. Only the publisher is required.
 5. **Run `mix hob.release --check`.** It compiles the app in `:dev` to read its identity, reports all
    that is missing at once, with how to get it, and builds no release. The dependencies have to be
-   fetched and compile.
+   fetched and compile. Of those it looks only at your own `mix.exs`: a dependency that brings hob_dev
+   into production is refused after the build.
 
 Then `mix hob.release` does the same check, builds, and puts the packages in `dist/`. It prints each
 file's size and SHA-256, what to know about it, and what nobody has checked. Add `/dist/` to
@@ -75,7 +76,9 @@ config :hob_dev,
   the start. The release goes into a new folder, so nothing of an earlier one can get in.
 - If `mix.exs` has `releases`, the one named after the app is built, with the version of the project.
 - If anything fails, there are no new packages and the exit status isn't 0. Packages from before stay.
-- A run that is killed leaves a hidden folder `dist/.build-*`. You can delete it.
+- One run at a time in a project: a second one says so and stops.
+- A run that is killed leaves a hidden folder `dist/.build-*`, which you can delete, and maybe its
+  `mix release`, which goes on. Let that end before you start another.
 
 ## Without a signature
 

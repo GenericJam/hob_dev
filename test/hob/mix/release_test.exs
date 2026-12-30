@@ -98,7 +98,10 @@ defmodule Mix.Tasks.Hob.ReleaseTest do
   test "an identity that is invalid, or not the only one, is a problem", %{root: root} do
     write_tree!(root, %{"lib/sample_notes.ex" => String.replace(@identity, @id, "notes")})
     assert {output, 1} = hob_release(root, ["--check"])
-    assert output =~ "The app's identity/0 is invalid: application identity id must be"
+
+    assert output =~
+             "SampleNotes.identity/0 fails with ArgumentError: application identity id must be"
+
     assert output =~ "There is no hob.exs"
 
     # Mix can miss a file that changes again within the second.
@@ -111,6 +114,73 @@ defmodule Mix.Tasks.Hob.ReleaseTest do
     assert {output, 1} = hob_release(root, ["--check"])
     assert output =~ "several identities"
     assert output =~ @id and output =~ "org.other"
+  end
+
+  test "an identity/0 that gives something else, or raises, doesn't hide the rest", context do
+    %{root: root} = context
+
+    for {body, said} <- [
+          {":oops", "SampleNotes.identity/0 doesn't return an identity"},
+          {"nil", "SampleNotes.identity/0 doesn't return an identity"},
+          {~S|raise("no name yet")|,
+           "SampleNotes.identity/0 fails with RuntimeError: no name yet"}
+        ] do
+      File.rm_rf!(Path.join(root, "_build"))
+      source = String.replace(@identity, ~r/Hob\.Application\.Identity\.new!.*/, body)
+      write_tree!(root, %{"lib/sample_notes.ex" => source})
+      assert {output, 1} = hob_release(root, ["--check"])
+      assert output =~ said
+      assert output =~ "There is no hob.exs"
+      assert output =~ "priv/branding/icon.png is missing"
+    end
+
+    # Where it raised.
+    assert {output, 1} = hob_release(root, ["--check"])
+    assert output =~ "lib/sample_notes.ex:6"
+  end
+
+  test "one run at a time, and a run that is killed is no obstacle", context do
+    %{root: root, tmp_dir: tmp} = context
+    complete(root)
+    [building, go] = for name <- ["building", "go"], do: Path.join(tmp, name)
+
+    write_tree!(root, %{
+      "lib/slow.ex" => """
+      if Mix.env() == :prod do
+        File.write!("#{building}.new", System.pid())
+        File.rename!("#{building}.new", "#{building}")
+        wait = fn wait -> File.exists?("#{go}") || (Process.sleep(50) && wait.(wait)) end
+        wait.(wait)
+      end
+      """
+    })
+
+    first = Task.async(fn -> hob_release(root) end)
+    build = wait_for(building)
+    assert {output, 1} = hob_release(root)
+    assert [_all, holder] = Regex.run(~r/Another mix hob.release .* as process (\d+)\./, output)
+    assert output =~ "This one did nothing"
+
+    # The build goes on without the task that started it, so both.
+    for pid <- [holder, build], do: {_output, 0} = System.cmd("kill", ["-KILL", pid])
+    assert {_output, status} = Task.await(first, 60_000)
+    assert status != 0
+    assert Path.wildcard(Path.join(root, "dist/*")) == []
+
+    File.write!(go, "")
+    assert {_output, 0} = hob_release(root)
+    assert [_deb, _tarball] = Path.wildcard(Path.join(root, "dist/*"))
+  end
+
+  defp wait_for(path, tries \\ 1200) do
+    case File.read(path) do
+      {:ok, content} ->
+        content
+
+      {:error, :enoent} when tries > 0 ->
+        Process.sleep(50)
+        wait_for(path, tries - 1)
+    end
   end
 
   test "an umbrella's root isn't an app", %{tmp_dir: tmp} do

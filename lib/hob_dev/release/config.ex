@@ -43,8 +43,10 @@ defmodule HobDev.Release.Config do
   @spec read(Path.t()) :: {keyword(), [String.t()]}
   def read(path) do
     if File.regular?(path) do
-      # As the release is built, for a file that asks config_env().
-      path |> Config.Reader.read!(env: :prod) |> check()
+      case evaluate(path) do
+        {:ok, config} -> check(config)
+        {:error, sentence} -> {[], [sentence]}
+      end
     else
       {[],
        [
@@ -52,13 +54,54 @@ defmodule HobDev.Release.Config do
            "see as the app's maker:\n\n    import Config\n    #{@example}"
        ]}
     end
-  rescue
-    # Without the line itself, which the exception's own message shows: it may have a password.
-    error in [SyntaxError, TokenMissingError, MismatchedDelimiterError] ->
-      {[], ["hob.exs can't be read. Line #{error.line}: #{error.description}"]}
+  end
 
-    error in [CompileError, System.EnvError] ->
-      {[], ["hob.exs can't be read: " <> Exception.message(error)]}
+  # What Elixir says of a mistake quotes the file, or the values in it, and somebody may have put a
+  # password there. So this gives the place, and the author can ask Elixir for the rest.
+  defp evaluate(path) do
+    {result, diagnostics} =
+      Code.with_diagnostics(fn ->
+        try do
+          # As the release is built, for a file that asks config_env().
+          {:ok, Config.Reader.read!(path, env: :prod)}
+        rescue
+          # Any, because the file is a program of the author's and can raise anything.
+          error -> {:error, error, __STACKTRACE__}
+        end
+      end)
+
+    with {:error, error, stacktrace} <- result do
+      {file, line} = place(error, diagnostics, stacktrace) || {path, nil}
+      where = if line, do: ", line #{line}", else: ""
+
+      {:error,
+       "hob.exs can't be read: #{reason(error)} in #{Path.basename(file)}#{where}. Elixir says " <>
+         "more, and quotes the file: elixir -e 'Config.Reader.read!(\"hob.exs\", env: :prod)'"}
+    end
+  end
+
+  # The author wrote the first for people to read, and the second is the name of a variable.
+  defp reason(%RuntimeError{message: message}), do: "#{message},"
+  defp reason(%System.EnvError{env: name}), do: "the environment has no #{name}, asked for"
+  defp reason(error), do: inspect(error.__struct__)
+
+  defp place(%CompileError{}, diagnostics, _stacktrace) do
+    Enum.find_value(diagnostics, fn
+      %{severity: :error, file: file, position: {line, _column}} -> {file, line}
+      %{severity: :error, file: file, position: line} -> {file, line}
+      _warning -> nil
+    end)
+  end
+
+  # The three ways in which a file isn't Elixir.
+  defp place(%{file: file, line: line}, _diagnostics, _stacktrace), do: {file, line}
+
+  # Of what was running, the innermost that is in a script: hob.exs, or a file it imports.
+  defp place(_error, _diagnostics, stacktrace) do
+    Enum.find_value(stacktrace, fn {_module, _function, _arity, location} ->
+      file = to_string(location[:file])
+      if Path.extname(file) == ".exs", do: {file, location[:line]}
+    end)
   end
 
   @doc "As `read/1`, for a configuration that has been read. An option that is `nil` isn't set."

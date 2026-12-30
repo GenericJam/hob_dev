@@ -22,8 +22,12 @@ hob_dev is `only: :dev`, so its tasks run in `:dev`, while people get the produc
   itself would carry.
 - **It takes only what a packager has an option for,** and refuses the rest by name. A misspelled
   `notary_profile` would otherwise give an app that isn't notarized. All three systems' options are
-  checked on each. Our messages never repeat a value under a name they don't know, which may be a password.
-  Elixir's own compile errors do show the line.
+  checked on each.
+- **What is in `hob.exs` isn't repeated where it may be a password:** a value under an unknown name, and
+  whatever stands where the file can't be read. Elixir's messages quote the line, a token or a value, so
+  any exception from the file is caught, and the report has its type, the file and the line instead. Two
+  things are passed on: the message of a `RuntimeError`, which its author wrote for people to read, and the
+  name of a variable that isn't set. What the file prints, throws or exits with is the author's too.
 - **All problems are reported at once,** before the build, which takes minutes. The packagers know what
   they need, so each has functions that list it (`problems`, `option_problems`, `tool_problems`), and
   checks again itself.
@@ -36,6 +40,13 @@ hob_dev is `only: :dev`, so its tasks run in `:dev`, while people get the produc
   `_build/prod` is deleted first, because Mix copies `priv` where it can't make links, and never takes
   out what was deleted since. The same goes for a path dependency with such a copy. Other dependencies
   stay compiled: a hob app's native library takes long.
+- **One run at a time in a project,** with the lock that Mix takes for its own builds,
+  `Mix.Sync.Lock`. It holds a loopback socket, so it ends with the process, on all three systems.
+  Mix's public function for it waits, and a second run should stop, so the task uses the private module; a
+  test fails if that changes. It is in the temporary folder: two shells with a different `TMPDIR` don't see
+  each other, and `MIX_OS_CONCURRENCY_LOCK=0` turns it off.
+- **An `identity/0` that raises is a line in the report,** with where it raised, as in `mix hob.doctor`. It is
+  the app's own code and can raise anything, and the rest of the report is still worth having.
 - **Everything is made in a hidden folder inside `dist/`** and renamed at the end, so `dist/` never has
   half a result.
 - **The icons' age is compared by file time,** as nothing else says what they were made from. The newest

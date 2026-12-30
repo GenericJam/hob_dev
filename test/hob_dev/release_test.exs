@@ -258,11 +258,39 @@ defmodule HobDev.ReleaseTest do
       assert File.ls!(dist) == ["Café Notes-windows-x64.zip"]
     end
 
+    test "a link where a package goes stays if the packages do not get there", context do
+      %{app: app, dist: dist, options: options} = context
+      File.mkdir_p!(Path.join(dist, "Café Notes-windows-x64.zip/in the way"))
+      File.mkdir_p!(Path.join(dist, "elsewhere"))
+      File.write!(Path.join(dist, "elsewhere/kept"), "")
+      link = Path.join(dist, "Café Notes-Setup.exe")
+
+      for target <- ["/nowhere/at/all", "elsewhere", "elsewhere/kept"] do
+        File.ln_s!(target, link)
+
+        assert {:error, "Can't write " <> _file} =
+                 Release.run(:windows, app, dist, options, copy(app))
+
+        assert File.read_link(link) == {:ok, target}
+        File.rm!(link)
+      end
+
+      # And when they can, the link goes, not what it leads to.
+      File.rm_rf!(Path.join(dist, "Café Notes-windows-x64.zip"))
+      File.ln_s!("elsewhere/kept", link)
+      assert {:ok, _result} = Release.run(:windows, app, dist, options, copy(app))
+      assert File.lstat!(link).type == :regular
+      assert File.read!(Path.join(dist, "elsewhere/kept")) == ""
+    end
+
     test "packages from before are replaced together, or stay", context do
       %{app: app, dist: dist, options: options} = context
       earlier = %{"Café Notes-Setup.exe" => "earlier", "Café Notes-windows-x64.zip/kept" => ""}
       write_tree!(dist, earlier)
-      assert {:error, _sentence} = Release.run(:windows, app, dist, options, copy(app))
+
+      assert {:error, "Can't write " <> _file} =
+               Release.run(:windows, app, dist, options, copy(app))
+
       assert contents(dist) == earlier
 
       File.rm_rf!(Path.join(dist, "Café Notes-windows-x64.zip"))

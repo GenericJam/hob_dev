@@ -179,41 +179,75 @@ defmodule HobDev.Release.ConfigTest do
       assert sentence =~ ~s(config :hob_dev, publisher: "Your name")
     end
 
-    test "one that wants a variable that isn't set is a problem", %{tmp_dir: dir} do
-      path = Path.join(dir, "hob.exs")
-      name = "NOT_SET_ANYWHERE"
+    # Each of these has the password in Elixir's own message, or in what Elixir prints beside it.
+    @mistakes [
+      ~S|config :hob_dev, publisher: "a" "hunter2"|,
+      ~S|config :hob_dev, publisher: "hunter2|,
+      ~S|config :hob_dev, publisher: "hunter2")|,
+      ~S|config :hob_dev, publisher: hunter2|,
+      ~S|config :hob_dev, publisher: hunter2("x")|,
+      ~S|config :hob_dev, publisher: ~D[hunter2]|,
+      ~S|config :hob_dev, "hunter2"|,
+      ~S|config :hob_dev, ["hunter2"]|,
+      ~S|config :hob_dev, publisher: %{password: "hunter2"}.publisher|,
+      ~S|{:ok, _password} = "hunter2"|,
+      ~S|File.read!("hunter2")|,
+      ~S|Sytem.put_env("PASSWORD", "hunter2")|
+    ]
 
-      File.write!(
-        path,
-        "import Config\nconfig :hob_dev, publisher: System.fetch_env!(\"#{name}\")"
-      )
+    test "a mistake is a problem with its file and line, and never what is there", context do
+      path = Path.join(context.tmp_dir, "hob.exs")
+      other = Path.join(context.tmp_dir, "other.exs")
 
-      assert {[], ["hob.exs can't be read: " <> reason]} = Config.read(path)
-      assert reason =~ name
+      for mistake <- @mistakes do
+        File.write!(path, "import Config\n" <> mistake)
+        {sentence, printed} = read_mistake(path)
+        assert sentence =~ "in hob.exs, line 2.", mistake
+        refute sentence <> printed =~ "hunter2"
+
+        File.write!(path, ~s|import Config\nimport_config "other.exs"|)
+        File.write!(other, "import Config\n\n" <> mistake)
+        {sentence, printed} = read_mistake(path)
+        # Of a macro that raises while it is expanded, Elixir keeps only the line of the import.
+        place = if mistake =~ "~D", do: "in hob.exs, line 2.", else: "in other.exs, line 3."
+        assert sentence =~ place, mistake
+        refute sentence <> printed =~ "hunter2"
+      end
+    end
+
+    test "a byte that isn't text is a problem too, though Elixir doesn't say where", context do
+      path = Path.join(context.tmp_dir, "hob.exs")
+      File.write!(path, ["import Config\nconfig :hob_dev, publisher: \"", 0xFF, ?"])
+
+      assert {"hob.exs can't be read: UnicodeConversionError in " <> _place, ""} =
+               read_mistake(path)
+    end
+
+    defp read_mistake(path) do
+      ExUnit.CaptureIO.with_io(:stderr, fn ->
+        assert {[], [sentence]} = Config.read(path)
+        sentence
+      end)
+    end
+
+    test "what the author wrote for people is passed on, and so is a variable's name", context do
+      path = Path.join(context.tmp_dir, "hob.exs")
+
+      for {line, said} <- [
+            {~S|System.fetch_env!("NOT_SET_ANYWHERE")|,
+             "the environment has no NOT_SET_ANYWHERE"},
+            {~S|raise "Set the publisher first"|, "Set the publisher first"}
+          ] do
+        File.write!(path, "import Config\n" <> line)
+        assert {[], [sentence]} = Config.read(path)
+        assert sentence =~ said and sentence =~ "in hob.exs, line 2."
+      end
     end
 
     test "config_env() is the environment the release is built for", %{tmp_dir: dir} do
       path = Path.join(dir, "hob.exs")
       File.write!(path, "import Config\nconfig :hob_dev, publisher: to_string(config_env())")
       assert {[publisher: "prod"], []} = Config.read(path)
-    end
-
-    test "a syntax error gives the line's number, and not what is in it", %{tmp_dir: dir} do
-      path = Path.join(dir, "hob.exs")
-      File.write!(path, "import Config\nconfig :hob_dev, password: \"hunter2\")")
-      assert {[], [sentence]} = Config.read(path)
-      assert sentence =~ "Line 2"
-      refute sentence =~ "hunter2"
-    end
-
-    test "one that isn't Elixir is a problem with its line, not a crash", %{tmp_dir: dir} do
-      path = Path.join(dir, "hob.exs")
-
-      for wrong <- ["import Config\nconfig :hob_dev, [", "import Config\nconfig :hob_dev, )"] do
-        File.write!(path, wrong)
-        assert {[], ["hob.exs can't be read. " <> reason]} = Config.read(path)
-        assert reason =~ "Line 2"
-      end
     end
   end
 end

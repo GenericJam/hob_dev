@@ -20,7 +20,7 @@ defmodule HobDev.Release.Build do
     app = Atom.to_string(project[:app])
     build_path = build_path(project)
     libraries = Path.join(build_path, "lib")
-    for name <- [app | copied(libraries)], do: File.rm_rf!(Path.join(libraries, name))
+    delete_in(libraries, [app | copied(libraries)])
 
     # Mix wants the name if mix.exs has releases, and refuses it if not.
     name = if project[:releases] in [nil, []], do: [], else: [app]
@@ -33,12 +33,24 @@ defmodule HobDev.Release.Build do
     case System.cmd(program, args, env: env, use_stdio: false) do
       {_output, 0} ->
         # From a release with the step :tar, which writes it into the folder it packs.
-        File.rm(Path.join(release_dir, "#{app}-#{project[:version]}.tar.gz"))
-        :ok
+        delete_in(release_dir, ["#{app}-#{project[:version]}.tar.gz"])
 
       {_output, status} ->
         {:error, "The release doesn't build: mix release failed (exit #{status}). See above."}
     end
+  end
+
+  # Goes by what is in `folder`, so that a name such as "../notes" can't lead out of it.
+  defp delete_in(folder, names) do
+    case File.ls(folder) do
+      {:ok, present} ->
+        for name <- present, name in names, do: File.rm_rf!(Path.join(folder, name))
+
+      {:error, :enoent} ->
+        []
+    end
+
+    :ok
   end
 
   # Production's, which is beside that of this VM's environment.

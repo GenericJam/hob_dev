@@ -22,6 +22,7 @@ defmodule HobDev.Release.Facts do
   # Accepted by every packager, so that a missing fact is reported once and not also as invalid.
   @stand_ins %{
     name: "App",
+    otp_app: "app",
     version: "1.0.0",
     identifier: "com.example.app",
     publisher: "Publisher"
@@ -47,11 +48,13 @@ defmodule HobDev.Release.Facts do
         {:error, sentence} -> {%{}, [sentence]}
       end
 
+    {otp_app, otp_app_problems} = otp_app(Atom.to_string(project[:app]))
     {texts, text_problems} = texts(project)
 
     facts =
       @stand_ins
       |> Map.merge(identity)
+      |> Map.merge(otp_app)
       |> Map.merge(texts)
       |> Map.merge(Map.new(Keyword.take(settings, [:publisher, :categories])))
 
@@ -59,7 +62,7 @@ defmodule HobDev.Release.Facts do
       struct!(
         %App{
           name: nil,
-          otp_app: Atom.to_string(project[:app]),
+          otp_app: nil,
           version: nil,
           identifier: nil,
           publisher: nil,
@@ -75,12 +78,26 @@ defmodule HobDev.Release.Facts do
 
     {app,
      identity_problems ++
+       otp_app_problems ++
        text_problems ++ refused ++ release_problems(project) ++ dependency_problems(project)}
   end
 
   defp refused(:linux, app), do: Linux.Files.problems(app)
   defp refused(:macos, app), do: MacOS.problems(app)
   defp refused(:windows, app), do: Windows.Files.problems(app)
+
+  # Here and not only in the packagers, some of which ask for more: folders are named after it, and
+  # Mix lets an app be called "../notes".
+  defp otp_app(name) do
+    if name =~ ~r/\A[a-z][a-z0-9_]*\z/,
+      do: {%{otp_app: name}, []},
+      else:
+        {%{},
+         [
+           "The app's name must be lowercase letters, digits and underscores, starting with a " <>
+             "letter, not #{inspect(name)}. #{@origins.otp_app}"
+         ]}
+  end
 
   defp texts(project) do
     given = [

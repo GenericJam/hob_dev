@@ -32,16 +32,34 @@ defmodule Mix.Tasks.Hob.Release do
     if Mix.Project.get() == nil or Mix.Project.umbrella?(project),
       do: Mix.raise("Run mix hob.release in the folder of the app, where its mix.exs is.")
 
+    if only_check?,
+      do: check!(system, project),
+      else: alone(fn -> make(system, project) end)
+
+    :ok
+  end
+
+  defp make(system, project) do
     {app, options} = check!(system, project)
+    Mix.shell().info("Building the release...")
 
-    unless only_check? do
-      Mix.shell().info("Building the release...")
+    system
+    |> Release.run(app, @output_dir, options, &Build.run(project, &1))
+    |> ok!()
+    |> report()
+  end
 
-      system
-      |> Release.run(app, @output_dir, options, &Build.run(project, &1))
-      |> ok!()
-      |> report()
-    end
+  # Two runs would delete each other's build, and mix their packages in dist/. The lock is the one
+  # Mix takes for its own builds. It ends with this process, however that ends.
+  defp alone(fun) do
+    Mix.Sync.Lock.with_lock(["mix hob.release in ", File.cwd!()], fun,
+      on_taken: fn os_pid ->
+        Mix.raise(
+          "Another mix hob.release is working on this project, as process #{os_pid}. " <>
+            "This one did nothing. Run it again when the other has ended."
+        )
+      end
+    )
   end
 
   defp parse!(args) do
@@ -108,27 +126,51 @@ defmodule Mix.Tasks.Hob.Release do
         :not_compiled -> []
       end
 
-    found = for module <- modules, identity = Hob.Application.identity(module), do: identity
+    answers =
+      for module <- modules, function_exported?(module, :identity, 0), do: ask_identity(module)
 
-    case Enum.uniq_by(found, &{&1.id, &1.name}) do
-      [identity] ->
-        {:ok, %{id: identity.id, name: identity.name}}
+    problems = for {:error, sentence} <- answers, do: sentence
+    found = for {:ok, identity} <- answers, do: identity
 
-      [] ->
+    case {problems, Enum.uniq(found)} do
+      {[], [identity]} ->
+        {:ok, identity}
+
+      {[], []} ->
         {:error,
          "No module that uses Hob.Application says what the app is called. Give it one: " <>
            ~s|def identity, do: Hob.Application.Identity.new!(id: "com.example.app", name: "App")|}
 
-      several ->
+      {[], several} ->
         {:error,
          "The app's modules have several identities, and a package has one: " <>
            Enum.map_join(several, ", ", &"#{&1.name} (#{&1.id})")}
+
+      {problems, _found} ->
+        {:error, Enum.join(problems, "\n")}
+    end
+  end
+
+  defp ask_identity(module) do
+    case module.identity() do
+      %Hob.Application.Identity{} = identity ->
+        Hob.Application.Identity.validate!(identity)
+        {:ok, %{id: identity.id, name: identity.name}}
+
+      _other ->
+        {:error,
+         "#{inspect(module)}.identity/0 doesn't return an identity. It has to end in " <>
+           "Hob.Application.Identity.new!(id: ..., name: ...)."}
     end
   rescue
-    # What Hob.Application.Identity.new!/1 raises. Anything else is a mistake in the app's own code,
-    # and Elixir says where.
-    error in [ArgumentError, KeyError] ->
-      {:error, "The app's identity/0 is invalid: #{Exception.message(error)}"}
+    # Any, because it is the app's own code. The rest of the report is still worth having.
+    error ->
+      where =
+        Enum.map_join(Enum.take(__STACKTRACE__, 3), "\n", &Exception.format_stacktrace_entry/1)
+
+      {:error,
+       "#{inspect(module)}.identity/0 fails with #{inspect(error.__struct__)}: " <>
+         "#{Exception.message(error)}\n#{where}"}
   end
 
   defp report(result) do

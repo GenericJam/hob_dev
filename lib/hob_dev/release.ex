@@ -217,15 +217,15 @@ defmodule HobDev.Release do
     if rcedit, do: [tools: %{rcedit: rcedit}] ++ options, else: options
   end
 
-  # Earlier packages by the same names are kept in `aside` until all the new ones are in place.
+  # Whatever has the same names is kept in `aside` until all the new files are in place.
   defp put_in_place(files, output_dir, aside) do
     File.mkdir_p!(aside)
     targets = Enum.map(files, &Path.join(output_dir, Path.basename(&1)))
 
-    # A folder isn't ours to move, and stops the rename that follows.
+    # A link as such, wherever it leads. A folder stays, and stops the rename that follows.
     earlier =
       for target <- targets,
-          File.regular?(target),
+          {:ok, %{type: type}} when type != :directory <- [File.lstat(target)],
           do: {target, Path.join(aside, Path.basename(target))}
 
     with :ok <- move(earlier ++ Enum.zip(files, targets), []), do: {:ok, targets}

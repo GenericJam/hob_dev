@@ -17,6 +17,7 @@ defmodule HobDev.Release.FactsTest do
   # What is wrong for a system: where it is written, a value, and what the sentence says.
   @wrong %{
     linux: [
+      {:project, :app, :"../notes", "The app's name must be lowercase letters"},
       {:identity, :name, "a\nb", "name must be one line"},
       {:identity, :id, "notes", "identifier must be a reverse-DNS name"},
       {:project, :version, "one", "version must be a semantic version"},
@@ -26,11 +27,13 @@ defmodule HobDev.Release.FactsTest do
       {:settings, :categories, ["No good"], "categories must be"}
     ],
     macos: [
+      {:project, :app, :"../notes", "The app's name must be lowercase letters"},
       {:identity, :name, "epmd", "can't be called epmd"},
       {:identity, :id, "notes", "macOS takes an app identifier"},
       {:project, :version, "one", "version must be like 1.2.3"}
     ],
     windows: [
+      {:project, :app, :"../notes", "The app's name must be lowercase letters"},
       {:identity, :name, "a\nb", "name must be one line"},
       {:identity, :id, "a b", "identifier must be"},
       {:project, :version, "1.2.99999", "version must be like 1.2.3"},
@@ -77,6 +80,21 @@ defmodule HobDev.Release.FactsTest do
 
       assert length(problems) == length(wrong)
       for {_place, _name, _value, said} <- wrong, do: assert(Enum.any?(problems, &(&1 =~ said)))
+    end
+  end
+
+  property "only a name that is one plain folder passes, on every system" do
+    awkward = one_of([string(:printable, max_length: 8), string([?., ?/, ?\\, ?a, ?_, ?\n])])
+
+    check all(
+            name <- awkward,
+            system <- member_of([:linux, :macos, :windows]),
+            name == "" or name =~ ~r/[^a-z0-9_]/ or name =~ ~r/\A[^a-z]/
+          ) do
+      {app, problems} = gather(system, [{:project, :app, String.to_atom(name)}])
+      assert [sentence] = problems
+      assert sentence =~ "The app's name must be"
+      assert app.otp_app == "app"
     end
   end
 
