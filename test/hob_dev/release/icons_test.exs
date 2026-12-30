@@ -65,6 +65,13 @@ defmodule HobDev.Release.IconsTest do
     end
   end
 
+  test "icons that didn't change when the others were made again don't count", %{tmp_dir: root} do
+    # As git pull leaves them: only what differs is written.
+    small = "priv/branding/generated/hicolor/16x16/apps/#{@id}.png"
+    write_tree!(root, %{small => "new", "priv/branding/icon-small.png" => "new"})
+    assert Icons.problems(:linux, root, @id) == []
+  end
+
   test "without a picture there is one thing to do, not two", %{tmp_dir: root} do
     File.rm_rf!(Path.join(root, "priv"))
 

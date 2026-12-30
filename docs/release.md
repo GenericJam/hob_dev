@@ -28,7 +28,8 @@ it was built on. Run it on each.
 3. **Make the icons:** `mix hob.icon --source picture.png --platforms`.
 4. **Write `hob.exs`** beside `mix.exs`. Only the publisher is required.
 5. **Run `mix hob.release --check`.** It compiles the app in `:dev` to read its identity, reports all
-   that is missing at once, with how to get it, and builds no release.
+   that is missing at once, with how to get it, and builds no release. The dependencies have to be
+   fetched and compile.
 
 Then `mix hob.release` does the same check, builds, and puts the packages in `dist/`. It prints each
 file's size and SHA-256, what to know about it, and what nobody has checked. Add `/dist/` to

@@ -10,7 +10,7 @@ defmodule HobDev.Release.Icons do
   @source "#{@branding}/icon.png"
   @small_source "#{@branding}/icon-small.png"
 
-  # Git writes files in any order when it clones, so both can be of the same moment.
+  # Git writes files in any order, so both can be of the same moment.
   @tolerance_seconds 2
 
   @doc "Where `mix hob.icon --platforms` puts the icons, below the project's folder."
@@ -46,7 +46,8 @@ defmodule HobDev.Release.Icons do
             "This makes them: mix hob.icon --platforms"
         ]
 
-      Enum.min(made) + @tolerance_seconds < Enum.max(sources) ->
+      # The newest: all are made at once, but git pull writes only those that differ from before.
+      Enum.max(made) + @tolerance_seconds < Enum.max(sources) ->
         [
           "The icons in #{folder()} are older than the picture they are made from. " <>
             "This makes them again: mix hob.icon --platforms"

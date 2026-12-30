@@ -43,7 +43,8 @@ defmodule HobDev.Release.Config do
   @spec read(Path.t()) :: {keyword(), [String.t()]}
   def read(path) do
     if File.regular?(path) do
-      path |> Config.Reader.read!() |> check()
+      # As the release is built, for a file that asks config_env().
+      path |> Config.Reader.read!(env: :prod) |> check()
     else
       {[],
        [
@@ -52,7 +53,11 @@ defmodule HobDev.Release.Config do
        ]}
     end
   rescue
-    error in [SyntaxError, TokenMissingError, MismatchedDelimiterError, CompileError] ->
+    # Without the line itself, which the exception's own message shows: it may have a password.
+    error in [SyntaxError, TokenMissingError, MismatchedDelimiterError] ->
+      {[], ["hob.exs can't be read. Line #{error.line}: #{error.description}"]}
+
+    error in [CompileError, System.EnvError] ->
       {[], ["hob.exs can't be read: " <> Exception.message(error)]}
   end
 

@@ -159,8 +159,7 @@ defmodule HobDev.Release.StandIns do
 
   @doc """
   Puts Apple's tools on the PATH as scripts that write down in the returned file how they were
-  called. `codesign` and `xcrun` fail for what is in `REFUSE`, `ANSWER` is what `xcrun` says, and
-  `security` knows the certificate `Developer ID Application: Example (TEAM)`.
+  called. `codesign` and `xcrun` fail for what is in `REFUSE`, and `ANSWER` is what `xcrun` says.
   """
   @spec mac_tools!(Path.t()) :: Path.t()
   def mac_tools!(dir) do
@@ -185,10 +184,6 @@ defmodule HobDev.Release.StandIns do
       for last; do :; done
       grep -q "<key>CFBundleExecutable" "$last" || { echo "no value"; exit 1; }
       sed -n 's|.*<key>CFBundleExecutable</key><string>\(.*\)</string>.*|\1|p' "$last"
-      """,
-      "security" => ~S"""
-      echo '  1) 0A1B2C3D "Developer ID Application: Example (TEAM)"'
-      echo '     1 valid identities found'
       """,
       "xcrun" => ~S"""
       case "$*" in *"$REFUSE"*) echo "refused: $REFUSE"; exit 69;; esac

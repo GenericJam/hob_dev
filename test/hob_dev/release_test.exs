@@ -122,6 +122,7 @@ defmodule HobDev.ReleaseTest do
 
       for {options, identity, said} <- [
             {[], "-", "isn't signed with a Developer ID"},
+            {[signing_identity: "-"], "-", "isn't signed with a Developer ID"},
             {[signing_identity: @certificate], @certificate, "not notarized"}
           ] do
         assert {:ok, result} = Release.run(:macos, app, dist, options, copy(app))
@@ -152,21 +153,31 @@ defmodule HobDev.ReleaseTest do
       assert File.ls!(context.dist) == []
     end
 
-    test "the certificate and the login are looked for before the build" do
-      options = [signing_identity: "Developer ID Application: Other", notary_profile: "notary"]
-      System.put_env("REFUSE", "notarytool history")
+    test "the certificate and the login are tried before the build", context do
+      options = [signing_identity: @certificate, notary_profile: "notary"]
 
-      assert [certificate, login] = Release.machine_problems(:macos, options)
-      assert certificate =~ ~s(no valid certificate "Developer ID Application: Other")
+      System.put_env("REFUSE", "notarytool history")
+      assert [login] = Release.machine_problems(:macos, options)
       assert login =~ "Can't log in" and login =~ "xcrun notarytool store-credentials"
 
-      System.put_env("REFUSE", "nothing at all")
-      # By the name, a part of it, or the certificate's SHA-1.
-      for identity <- [@certificate, "Developer ID Application", "0a1b2c3d"],
-          do: assert(Release.machine_problems(:macos, signing_identity: identity) == [])
+      System.put_env("REFUSE", @certificate)
+      assert [certificate] = Release.machine_problems(:macos, options)
+      assert certificate =~ ~s(This Mac can't sign with "#{@certificate}")
+      assert certificate =~ "refused: " <> @certificate
 
-      assert [sentence] = Release.machine_problems(:macos, notary_profile: "notary")
-      assert sentence =~ "needs a signing_identity"
+      # On a program of its own, not Erlang's.
+      tried = context.log |> calls() |> Enum.find(&(hd(&1) == "codesign")) |> List.last()
+      assert String.starts_with?(tried, System.tmp_dir!())
+      refute File.exists?(tried)
+    end
+
+    test "Apple notarizes nothing without a certificate, which - isn't" do
+      for options <- [[], [signing_identity: "-"]] do
+        assert [sentence] =
+                 Release.machine_problems(:macos, [notary_profile: "notary"] ++ options)
+
+        assert sentence =~ "needs a signing_identity"
+      end
     end
   end
 
@@ -245,6 +256,20 @@ defmodule HobDev.ReleaseTest do
       assert {:error, sentence} = Release.run(:windows, app, dist, options, copy(app))
       assert sentence =~ "Can't write" and sentence =~ "windows-x64.zip"
       assert File.ls!(dist) == ["Café Notes-windows-x64.zip"]
+    end
+
+    test "packages from before are replaced together, or stay", context do
+      %{app: app, dist: dist, options: options} = context
+      earlier = %{"Café Notes-Setup.exe" => "earlier", "Café Notes-windows-x64.zip/kept" => ""}
+      write_tree!(dist, earlier)
+      assert {:error, _sentence} = Release.run(:windows, app, dist, options, copy(app))
+      assert contents(dist) == earlier
+
+      File.rm_rf!(Path.join(dist, "Café Notes-windows-x64.zip"))
+      assert {:ok, _result} = Release.run(:windows, app, dist, options, copy(app))
+      assert %{"Café Notes-Setup.exe" => installer} = contents(dist)
+      assert installer != "earlier"
+      assert length(File.ls!(dist)) == 2
     end
   end
 

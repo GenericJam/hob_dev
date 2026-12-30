@@ -87,7 +87,6 @@ defmodule HobDev.Release.MacOS do
     "ditto" => @from_apple,
     "hdiutil" => @from_apple,
     "plutil" => @from_apple,
-    "security" => @from_apple,
     "xcrun" => "Install Xcode, or its command line tools: xcode-select --install"
   }
 
@@ -224,8 +223,8 @@ defmodule HobDev.Release.MacOS do
 
   @doc """
   What this Mac lacks for `package/3` and signing with `identity`, and for notarizing with `login`
-  unless that is `nil`. It looks for the certificate, and logs in to the notary service, because
-  both otherwise fail only after the build.
+  unless that is `nil`. It signs a small program and logs in to the notary service, because both
+  otherwise fail only after the build.
   """
   @spec tool_problems(String.t(), notary_login() | nil) :: [String.t()]
   def tool_problems(identity, login) do
@@ -238,20 +237,27 @@ defmodule HobDev.Release.MacOS do
 
   defp identity_problems("-"), do: []
 
+  # Only signing tells for sure: codesign also takes part of a certificate's name, unless that fits
+  # several, its SHA-1, and names that the keychain has for a certificate.
   defp identity_problems(identity) do
-    case run("security", ["find-identity", "-v", "-p", "codesigning"]) do
-      {:ok, output} ->
-        # codesign takes part of the name, or the certificate's SHA-1 in either case.
-        if String.contains?(output, [identity, String.upcase(identity)]),
-          do: [],
-          else: [
-            "The keychain has no valid certificate #{inspect(identity)}. This lists what it has: " <>
-              "security find-identity -v -p codesigning"
-          ]
+    erts = "erts-#{:erlang.system_info(:version)}"
 
-      {:error, sentence} ->
-        [sentence]
-    end
+    in_temporary_dir(System.tmp_dir!(), fn dir ->
+      program = Path.join(dir, "erl_child_setup")
+      File.cp!(Path.join([:code.root_dir(), erts, "bin/erl_child_setup"]), program)
+      File.chmod!(program, 0o755)
+
+      # Without codesign there is nothing to try, which is reported already.
+      with {:ok, _path} <- find_tool("codesign"),
+           {:error, sentence} <- run("codesign", ["--force", "--sign", identity, program]) do
+        [
+          "This Mac can't sign with #{inspect(identity)}. This lists the certificates it has: " <>
+            "security find-identity -v -p codesigning\n" <> sentence
+        ]
+      else
+        _signed_or_no_codesign -> []
+      end
+    end)
   end
 
   defp login_problems(nil), do: []
@@ -302,14 +308,27 @@ defmodule HobDev.Release.MacOS do
 
   defp check_document_type(type) do
     kinds = extensions(type) ++ Map.get(type, :content_types, [])
+    unknown = Map.keys(type) -- @document_type_keys
 
-    if Map.keys(type) -- @document_type_keys != [] or type[:name] in [nil, ""] or kinds == [] or
-         "" in kinds,
-       do:
-         {:error,
-          "A document type needs a :name, and :extensions or :content_types, and can have a " <>
-            ":role and a :rank. This one doesn't fit: #{inspect(type)}"},
-       else: :ok
+    wrong =
+      cond do
+        # Without its value, which can be anything.
+        unknown != [] ->
+          "This one has something else: #{Enum.map_join(unknown, ", ", &inspect/1)}."
+
+        type[:name] in [nil, ""] or kinds == [] or "" in kinds ->
+          "This one doesn't fit: #{inspect(type)}"
+
+        true ->
+          nil
+      end
+
+    if wrong,
+      do:
+        {:error,
+         "A document type needs a :name, and :extensions or :content_types, and can have a " <>
+           ":role and a :rank. #{wrong}"},
+      else: :ok
   end
 
   defp extensions(type),

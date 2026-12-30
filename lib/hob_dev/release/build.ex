@@ -11,14 +11,16 @@ defmodule HobDev.Release.Build do
   `project` is its `Mix.Project.config/0`. The release goes to `release_dir`, which must not exist
   yet; its output goes to the terminal.
 
-  Dependencies that are compiled for production stay so. The app itself is compiled again: where
-  Mix can't link to `priv` it copies it, and never takes out what has been deleted since.
+  Dependencies that are compiled for production stay so. The app itself is compiled again, and so is
+  a dependency in a folder of the author's whose `priv` Mix had to copy: it does that where it can't
+  make links, and never takes out what has been deleted since.
   """
   @spec run(keyword(), Path.t()) :: :ok | {:error, String.t()}
   def run(project, release_dir) do
     app = Atom.to_string(project[:app])
-    build_path = project |> Mix.Project.build_path() |> Path.dirname() |> Path.join("prod")
-    File.rm_rf!(Path.join([build_path, "lib", app]))
+    build_path = build_path(project)
+    libraries = Path.join(build_path, "lib")
+    for name <- [app | copied(libraries)], do: File.rm_rf!(Path.join(libraries, name))
 
     # Mix wants the name if mix.exs has releases, and refuses it if not.
     name = if project[:releases] in [nil, []], do: [], else: [app]
@@ -32,14 +34,29 @@ defmodule HobDev.Release.Build do
       {_output, 0} ->
         # From a release with the step :tar, which writes it into the folder it packs.
         File.rm(Path.join(release_dir, "#{app}-#{project[:version]}.tar.gz"))
-
-        if File.dir?(release_dir),
-          do: :ok,
-          else: {:error, "mix release reported success, but made no #{release_dir}."}
+        :ok
 
       {_output, status} ->
         {:error, "The release doesn't build: mix release failed (exit #{status}). See above."}
     end
+  end
+
+  # Production's, which is beside that of this VM's environment.
+  defp build_path(project) do
+    current = Mix.Project.build_path(project)
+
+    # One folder for all environments, wherever its author wants it, and nothing beside it is ours.
+    if System.get_env("MIX_BUILD_PATH") in [nil, ""],
+      do: Path.join(Path.dirname(current), "prod"),
+      else: current <> "-prod"
+  end
+
+  # Dependencies given as a path, siblings in an umbrella among them.
+  defp copied(libraries) do
+    for {name, Mix.SCM.Path} <- Mix.Project.deps_scms(),
+        name = Atom.to_string(name),
+        match?({:ok, %{type: :directory}}, File.lstat(Path.join([libraries, name, "priv"]))),
+        do: name
   end
 
   # The Elixir that runs this, and not another one that PATH may have.

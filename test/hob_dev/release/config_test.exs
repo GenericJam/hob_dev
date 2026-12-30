@@ -16,7 +16,9 @@ defmodule HobDev.Release.ConfigTest do
   defp valid do
     text = one_line_text()
     # One that says what is allowed: a macOS key, a number.
-    usage = member_of(["NSCameraUsageDescription", "NSMicrophoneUsageDescription"])
+    usage =
+      optional_map(%{"NSCameraUsageDescription" => text, "NSPhotosUsageDescription" => text})
+
     number = map({integer(1..99), integer(0..99)}, fn {major, minor} -> "#{major}.#{minor}" end)
 
     document_type =
@@ -38,7 +40,7 @@ defmodule HobDev.Release.ConfigTest do
           minimum_system_version: number,
           notary_profile: text,
           signing_identity: text,
-          usage_descriptions: map_of(usage, text, max_length: 2)
+          usage_descriptions: usage
         }),
       windows:
         optional_map(%{
@@ -87,7 +89,13 @@ defmodule HobDev.Release.ConfigTest do
             secret <- string(:alphanumeric, min_length: 12),
             place <- member_of([[], [:linux], [:macos], [:windows]]),
             {name, value} <-
-              member_of([{:password, & &1}, {:publisher, &[&1]}, {:sign, & &1}, {:scope, & &1}])
+              member_of([
+                {:password, & &1},
+                {:publisher, &[&1]},
+                {:sign, & &1},
+                {:scope, & &1},
+                {:document_types, &[%{name: "Note", extensions: ["note"], password: &1}]}
+              ])
           ) do
       options =
         List.foldr(place, [{name, value.(secret)}], fn system, inner -> [{system, inner}] end)
@@ -171,13 +179,40 @@ defmodule HobDev.Release.ConfigTest do
       assert sentence =~ ~s(config :hob_dev, publisher: "Your name")
     end
 
+    test "one that wants a variable that isn't set is a problem", %{tmp_dir: dir} do
+      path = Path.join(dir, "hob.exs")
+      name = "NOT_SET_ANYWHERE"
+
+      File.write!(
+        path,
+        "import Config\nconfig :hob_dev, publisher: System.fetch_env!(\"#{name}\")"
+      )
+
+      assert {[], ["hob.exs can't be read: " <> reason]} = Config.read(path)
+      assert reason =~ name
+    end
+
+    test "config_env() is the environment the release is built for", %{tmp_dir: dir} do
+      path = Path.join(dir, "hob.exs")
+      File.write!(path, "import Config\nconfig :hob_dev, publisher: to_string(config_env())")
+      assert {[publisher: "prod"], []} = Config.read(path)
+    end
+
+    test "a syntax error gives the line's number, and not what is in it", %{tmp_dir: dir} do
+      path = Path.join(dir, "hob.exs")
+      File.write!(path, "import Config\nconfig :hob_dev, password: \"hunter2\")")
+      assert {[], [sentence]} = Config.read(path)
+      assert sentence =~ "Line 2"
+      refute sentence =~ "hunter2"
+    end
+
     test "one that isn't Elixir is a problem with its line, not a crash", %{tmp_dir: dir} do
       path = Path.join(dir, "hob.exs")
 
       for wrong <- ["import Config\nconfig :hob_dev, [", "import Config\nconfig :hob_dev, )"] do
         File.write!(path, wrong)
-        assert {[], ["hob.exs can't be read: " <> reason]} = Config.read(path)
-        assert reason =~ "hob.exs:2"
+        assert {[], ["hob.exs can't be read. " <> reason]} = Config.read(path)
+        assert reason =~ "Line 2"
       end
     end
   end

@@ -62,7 +62,7 @@ defmodule HobDev.Release do
     profile = options[:notary_profile]
 
     unsigned =
-      if profile && options[:signing_identity] == nil,
+      if profile && signing_identity(options) == "-",
         do: [
           "hob.exs, macos: notary_profile needs a signing_identity, as Apple notarizes only " <>
             "what is signed with a Developer ID."
@@ -70,7 +70,7 @@ defmodule HobDev.Release do
         else: []
 
     login = if profile, do: {:keychain_profile, profile}
-    unsigned ++ MacOS.tool_problems(options[:signing_identity] || "-", login)
+    unsigned ++ MacOS.tool_problems(signing_identity(options), login)
   end
 
   def machine_problems(:windows, options), do: Windows.tool_problems(windows_options(options))
@@ -81,7 +81,7 @@ defmodule HobDev.Release do
 
   def warnings(:macos, _app, options) do
     cond do
-      options[:signing_identity] == nil ->
+      signing_identity(options) == "-" ->
         [
           "The app isn't signed with a Developer ID. #{@mac_warning} " <>
             "To change that, set signing_identity and notary_profile under macos in hob.exs."
@@ -139,7 +139,7 @@ defmodule HobDev.Release do
       with :ok <- build.(app.release_dir),
            :ok <- check_contents(app.release_dir),
            {:ok, made} <- package(system, app, Path.join(work, "packages"), options),
-           {:ok, files} <- put_in_place(made.files, output_dir) do
+           {:ok, files} <- put_in_place(made.files, output_dir, Path.join(work, "replaced")) do
         {:ok,
          %{made | files: Enum.map(files, &describe/1)} |> Map.put(:unchecked, unchecked(system))}
       end
@@ -164,7 +164,8 @@ defmodule HobDev.Release do
           else: :ok
 
       {:error, reason} ->
-        {:error, "The release has no lib folder: #{:file.format_error(reason)}."}
+        {:error,
+         "mix release made no release: can't read #{release_dir}/lib: #{:file.format_error(reason)}."}
     end
   end
 
@@ -178,7 +179,7 @@ defmodule HobDev.Release do
   end
 
   defp package(:macos, app, dir, options) do
-    identity = options[:signing_identity] || "-"
+    identity = signing_identity(options)
 
     with {:ok, bundle} <- MacOS.package(app, dir, Keyword.take(options, @info_options)),
          {:ok, _signed} <- MacOS.sign(app, bundle, identity, options[:entitlements] || %{}),
@@ -200,6 +201,9 @@ defmodule HobDev.Release do
     end
   end
 
+  # `"-"` is what `codesign` calls no certificate, and somebody may write that.
+  defp signing_identity(options), do: options[:signing_identity] || "-"
+
   defp notarize(_dmg, nil), do: {:ok, []}
 
   defp notarize(dmg, profile) do
@@ -213,20 +217,31 @@ defmodule HobDev.Release do
     if rcedit, do: [tools: %{rcedit: rcedit}] ++ options, else: options
   end
 
-  # Those already moved go again if one can't be.
-  defp put_in_place(files, output_dir) do
-    Enum.reduce_while(files, {:ok, []}, fn file, {:ok, placed} ->
-      target = Path.join(output_dir, Path.basename(file))
+  # Earlier packages by the same names are kept in `aside` until all the new ones are in place.
+  defp put_in_place(files, output_dir, aside) do
+    File.mkdir_p!(aside)
+    targets = Enum.map(files, &Path.join(output_dir, Path.basename(&1)))
 
-      case File.rename(file, target) do
-        :ok ->
-          {:cont, {:ok, placed ++ [target]}}
+    # A folder isn't ours to move, and stops the rename that follows.
+    earlier =
+      for target <- targets,
+          File.regular?(target),
+          do: {target, Path.join(aside, Path.basename(target))}
 
-        {:error, reason} ->
-          Enum.each(placed, &File.rm!/1)
-          {:halt, {:error, "Can't write #{target}: #{:file.format_error(reason)}."}}
-      end
-    end)
+    with :ok <- move(earlier ++ Enum.zip(files, targets), []), do: {:ok, targets}
+  end
+
+  defp move([], _done), do: :ok
+
+  defp move([{from, to} | rest], done) do
+    case File.rename(from, to) do
+      :ok ->
+        move(rest, [{from, to} | done])
+
+      {:error, reason} ->
+        for {from, to} <- done, do: File.rename!(to, from)
+        {:error, "Can't write #{to}: #{:file.format_error(reason)}."}
+    end
   end
 
   # Read back from where the author will find it.

@@ -22,22 +22,25 @@ hob_dev is `only: :dev`, so its tasks run in `:dev`, while people get the produc
   itself would carry.
 - **It takes only what a packager has an option for,** and refuses the rest by name. A misspelled
   `notary_profile` would otherwise give an app that isn't notarized. All three systems' options are
-  checked on each. A message never repeats a value under a name it doesn't know, which may be a password.
+  checked on each. Our messages never repeat a value under a name they don't know, which may be a password.
+  Elixir's own compile errors do show the line.
 - **All problems are reported at once,** before the build, which takes minutes. The packagers know what
   they need, so each has functions that list it (`problems`, `option_problems`, `tool_problems`), and
   checks again itself.
-- **The certificate and the notary login are tried before the build,** with `security` and
-  `notarytool history`.
+- **The certificate and the notary login are tried before the build,** by signing a small program and with
+  `notarytool history`. A list of certificates wouldn't do: `codesign` takes names that aren't in it.
 - **The release is built by a second Elixir with `MIX_ENV=prod`,** the same one that runs the task.
   Switching the environment inside one VM would leave `:dev`'s modules loaded. That a release has no
   hob_dev in it is checked twice: in `mix.exs` before, and in the release after.
 - **Clean means two things.** The release goes to a folder that didn't exist. And the app's own part of
   `_build/prod` is deleted first, because Mix copies `priv` where it can't make links, and never takes
-  out what was deleted since. Dependencies stay compiled: a hob app's native library takes long.
+  out what was deleted since. The same goes for a path dependency with such a copy. Other dependencies
+  stay compiled: a hob app's native library takes long.
 - **Everything is made in a hidden folder inside `dist/`** and renamed at the end, so `dist/` never has
   half a result.
-- **The icons' age is compared by file time,** as nothing else says what they were made from. Two
-  seconds are forgiven, because `git clone` writes files in any order.
+- **The icons' age is compared by file time,** as nothing else says what they were made from. The newest
+  icon counts, because `git pull` writes only the files that differ, and two seconds are forgiven,
+  because git writes them in any order.
 - **One option, `--check`.** There is none for the target system, because there is no choice.
 
 ## Consequences

@@ -32,7 +32,6 @@ defmodule Mix.Tasks.Hob.Release do
     if Mix.Project.get() == nil or Mix.Project.umbrella?(project),
       do: Mix.raise("Run mix hob.release in the folder of the app, where its mix.exs is.")
 
-    Mix.ensure_application!(:crypto)
     {app, options} = check!(system, project)
 
     unless only_check? do
@@ -126,7 +125,8 @@ defmodule Mix.Tasks.Hob.Release do
            Enum.map_join(several, ", ", &"#{&1.name} (#{&1.id})")}
     end
   rescue
-    # What Hob.Application.Identity.new!/1 raises.
+    # What Hob.Application.Identity.new!/1 raises. Anything else is a mistake in the app's own code,
+    # and Elixir says where.
     error in [ArgumentError, KeyError] ->
       {:error, "The app's identity/0 is invalid: #{Exception.message(error)}"}
   end

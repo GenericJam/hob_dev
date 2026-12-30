@@ -54,7 +54,7 @@ defmodule Mix.Tasks.Hob.ReleaseTest do
     })
   end
 
-  defp hob_release(root, args \\ [], path \\ System.get_env("PATH")) do
+  defp hob_release(root, args \\ [], env \\ []) do
     modules = Path.wildcard(Path.join(Mix.Project.build_path(), "lib/{hob,hob_dev}/ebin"))
     elixir = Path.expand("../../bin", Application.app_dir(:elixir))
     home = Path.join(Path.dirname(root), "home")
@@ -64,7 +64,7 @@ defmodule Mix.Tasks.Hob.ReleaseTest do
       Path.join(elixir, "elixir"),
       Enum.flat_map(modules, &["-pa", &1]) ++ [Path.join(elixir, "mix"), "hob.release"] ++ args,
       cd: root,
-      env: [{"MIX_ENV", "dev"}, {"HOME", home}, {"PATH", path} | xdg],
+      env: [{"MIX_ENV", "dev"}, {"HOME", home}] ++ xdg ++ env,
       stderr_to_stdout: true
     )
   end
@@ -93,6 +93,49 @@ defmodule Mix.Tasks.Hob.ReleaseTest do
       refute File.exists?(Path.join(root, "_build/prod"))
       refute File.exists?(Path.join(root, "dist"))
     end
+  end
+
+  test "an identity that is invalid, or not the only one, is a problem", %{root: root} do
+    write_tree!(root, %{"lib/sample_notes.ex" => String.replace(@identity, @id, "notes")})
+    assert {output, 1} = hob_release(root, ["--check"])
+    assert output =~ "The app's identity/0 is invalid: application identity id must be"
+    assert output =~ "There is no hob.exs"
+
+    other =
+      @identity |> String.replace("SampleNotes", "Other") |> String.replace(@id, "org.other")
+
+    write_tree!(root, %{"lib/sample_notes.ex" => @identity, "lib/other.ex" => other})
+    assert {output, 1} = hob_release(root, ["--check"])
+    assert output =~ "several identities"
+    assert output =~ @id and output =~ "org.other"
+  end
+
+  test "an umbrella's root isn't an app", %{tmp_dir: tmp} do
+    root =
+      write_tree!(Path.join(tmp, "umbrella"), %{
+        "apps/.keep" => "",
+        "mix.exs" => """
+        defmodule Umbrella.MixProject do
+          use Mix.Project
+          def project, do: [apps_path: "apps", version: "1.0.0", prune_code_paths: false]
+        end
+        """
+      })
+
+    assert {output, 1} = hob_release(root, ["--check"])
+    assert output =~ "Run mix hob.release in the folder of the app"
+  end
+
+  test "with MIX_BUILD_PATH set, production is still built apart", context do
+    complete(context.root)
+    elsewhere = Path.join(context.tmp_dir, "elsewhere")
+    mine = %{"prod/lib/sample_notes/mine" => ""}
+    write_tree!(elsewhere, mine)
+
+    env = [{"MIX_BUILD_PATH", Path.join(elsewhere, "build")}]
+    assert {_output, 0} = hob_release(context.root, [], env)
+    assert Enum.sort(File.ls!(elsewhere)) == ["build", "build-prod", "prod"]
+    assert File.exists?(Path.join(elsewhere, "prod/lib/sample_notes/mine"))
   end
 
   test "an app that doesn't compile is one of the problems", %{root: root} do
@@ -132,6 +175,7 @@ defmodule Mix.Tasks.Hob.ReleaseTest do
     # Checked with something that isn't ours.
     {sums, 0} = System.cmd("sha256sum", [deb, tarball])
     for line <- String.split(sums, "\n", trim: true), do: assert(output =~ hd(String.split(line)))
+    assert output =~ ~r/Note:\s+\* The app needs glibc 2\.\d+ or later/
     assert output =~ "Not checked:"
 
     files = contents(tarball)
@@ -156,6 +200,40 @@ defmodule Mix.Tasks.Hob.ReleaseTest do
 
     assert Enum.any?(files, &(&1 =~ "sample_notes-1.1.0/ebin/"))
     refute Enum.any?(files, &(&1 =~ ~r/1\.0\.0|old\.txt|Old\.beam/))
+  end
+
+  test "nor does what a path dependency had in priv before", %{root: root, tmp_dir: tmp} do
+    complete(root)
+
+    library =
+      write_tree!(Path.join(tmp, "notes_lib"), %{
+        "priv/kept.txt" => "",
+        "priv/old.txt" => "",
+        "mix.exs" => """
+        defmodule NotesLib.MixProject do
+          use Mix.Project
+          def project, do: [app: :notes_lib, version: "0.1.0"]
+        end
+        """
+      })
+
+    dependency = "deps: [{:notes_lib, path: \"../notes_lib\"}], version: "
+
+    File.write!(
+      Path.join(root, "mix.exs"),
+      String.replace(mix_exs("1.0.0"), "version: ", dependency)
+    )
+
+    assert {_output, 0} = hob_release(root)
+    priv = Path.join(root, "_build/prod/lib/notes_lib/priv")
+    File.rm!(priv)
+    File.cp_r!(Path.join(library, "priv"), priv)
+    File.rm!(Path.join(library, "priv/old.txt"))
+
+    assert {_output, 0} = hob_release(root)
+    files = root |> Path.join("dist/*.tar.gz") |> Path.wildcard() |> hd() |> contents()
+    assert Enum.any?(files, &(&1 =~ "notes_lib-0.1.0/priv/kept.txt"))
+    refute Enum.any?(files, &(&1 =~ "old.txt"))
   end
 
   test "a mix.exs with releases: the app's is built, without its own tarball", %{root: root} do
@@ -204,25 +282,50 @@ defmodule Mix.Tasks.Hob.ReleaseTest do
 
   test "a tool that goes in the middle of packaging is named, and leaves no packages", context do
     complete(context.root)
-    # Everything but readelf, which is here until the packager has started the app with timeout.
-    tools = Path.join(context.tmp_dir, "tools")
-    File.mkdir!(tools)
-    for name <- File.ls!("/usr/bin"), do: File.ln_s!("/usr/bin/" <> name, Path.join(tools, name))
-    File.rm!(Path.join(tools, "timeout"))
+    # Here until the packager has started the app, with timeout.
+    {path, tools} = path_without(context, ["timeout"])
 
     write_tree!(tools, %{
       "timeout" => "#!/bin/sh\nrm '#{tools}/readelf'\nexec /usr/bin/timeout \"$@\"\n"
     })
 
-    path = Enum.map_join(["elixir", "erl"], ":", &folder_of/1) <> ":" <> tools
-
-    assert {output, 1} = hob_release(context.root, [], path)
+    assert {output, 1} = hob_release(context.root, [], [{"PATH", path}])
     assert output =~ "readelf not found. On Debian and Ubuntu: sudo apt install binutils"
     assert output =~ "No packages were made"
     assert packages(context.root) == []
   end
 
-  # On its own: PATH would bring back the readelf beside it.
+  test "--check looks for the tools, and says what the packages will lack", context do
+    complete(context.root)
+
+    File.write!(
+      Path.join(context.root, "hob.exs"),
+      "import Config\nconfig :hob_dev, publisher: \"Me\""
+    )
+
+    {path, tools} = path_without(context, ["readelf", "appstreamcli"])
+    assert {output, 1} = hob_release(context.root, ["--check"], [{"PATH", path}])
+    assert output =~ "Not found: readelf"
+
+    File.ln_s!("/usr/bin/readelf", Path.join(tools, "readelf"))
+    assert {output, 0} = hob_release(context.root, ["--check"], [{"PATH", path}])
+    assert output =~ "Before you build:"
+    assert output =~ ~s("Me", has no address)
+    assert output =~ "appstreamcli not found"
+  end
+
+  defp path_without(context, missing) do
+    tools = Path.join(context.tmp_dir, "tools")
+    File.mkdir!(tools)
+
+    for name <- File.ls!("/usr/bin"),
+        name not in missing,
+        do: File.ln_s!("/usr/bin/" <> name, Path.join(tools, name))
+
+    {Enum.map_join(["elixir", "erl"], ":", &folder_of/1) <> ":" <> tools, tools}
+  end
+
+  # Not /usr/bin, which would bring back what is missing.
   defp folder_of(program) do
     folder = program |> System.find_executable() |> Path.dirname()
     if folder in ["/usr/bin", "/bin"], do: "/nowhere", else: folder
