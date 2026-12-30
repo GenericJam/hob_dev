@@ -39,7 +39,7 @@ defmodule Hob.DevServer.TraceFiles do
   defp serve(conn, _id, dir, ["index.html"] = rest) do
     path = Path.join([dir | rest])
 
-    if File.regular?(path) do
+    if servable?(dir, rest) do
       send_path(conn, path)
     else
       case Trace.render_html(dir) do
@@ -51,7 +51,7 @@ defmodule Hob.DevServer.TraceFiles do
 
   defp serve(conn, _id, dir, rest) do
     path = Path.join([dir | rest])
-    if File.regular?(path), do: send_path(conn, path), else: not_found(conn)
+    if servable?(dir, rest), do: send_path(conn, path), else: not_found(conn)
   end
 
   defp send_path(conn, path) do
@@ -61,6 +61,14 @@ defmodule Hob.DevServer.TraceFiles do
     |> put_resp_content_type(type)
     |> put_resp_header("cache-control", "no-cache")
     |> send_file(200, path)
+  end
+
+  # A file reached through no link, as one could lead out of the trace.
+  defp servable?(dir, rest) do
+    File.regular?(Path.join([dir | rest])) and
+      rest
+      |> Enum.scan(dir, &Path.join(&2, &1))
+      |> Enum.all?(&(not match?({:ok, %{type: :symlink}}, File.lstat(&1))))
   end
 
   # Path segments that stay inside the trace directory.

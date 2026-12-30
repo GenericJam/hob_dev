@@ -23,7 +23,11 @@ defmodule Hob.DevServer.TracesTest do
 
     assert Traces.lookup(Traces.id(trace)) == {:ok, trace}
 
-    for dir <- [root <> "/..", root <> "/.", trace <> "/../..", root] do
+    link = Path.join(root, "link")
+    File.ln_s!(trace, link)
+    assert Enum.map(Traces.list(), & &1.dir) == [trace]
+
+    for dir <- [link, root <> "/..", root <> "/.", trace <> "/../..", root] do
       assert {dir, Traces.lookup(Base.url_encode64(dir, padding: false))} == {dir, :error}
     end
   end

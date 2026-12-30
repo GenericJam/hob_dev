@@ -96,10 +96,12 @@ and writes the same details (`url`, `mcp_url`, `dashboard_url`, `token`, `port`,
 `os_pid`) to `server.json` in the `hob/dev` user cache directory
 (`~/Library/Caches/hob/dev/server.json` on macOS, `~/.cache/hob/dev/server.json`
 on Linux, `%LOCALAPPDATA%\hob\Cache\dev\server.json` on Windows), or to
-`HOB_DEV_SERVER_FILE` / `--file`. The file is readable only by you.
+`HOB_DEV_SERVER_FILE` / `--file`. The file is readable only by you;
+on Windows it takes the access list of its folder.
 
 Reach the server as `127.0.0.1`, `localhost` or `[::1]`, on any port: it refuses every
-other `Host`, `host.docker.internal` included.
+other `Host`, `host.docker.internal` included, and requests from web pages of any other
+`Origin`.
 
 The token is the password for the run. A new token invalidates earlier MCP
 configurations, so give a fixed one with `--token` or `HOB_DEV_TOKEN` if you

@@ -87,7 +87,7 @@ defmodule Hob.DevServer.Traces do
   end
 
   defp known?(dir) do
-    (dir in registered() or Path.dirname(dir) == Path.expand(Trace.root())) and
+    (dir in registered() or dir in under_root()) and
       File.regular?(Path.join(dir, "trace.jsonl"))
   end
 
@@ -99,8 +99,11 @@ defmodule Hob.DevServer.Traces do
     root = Path.expand(Trace.root())
 
     case File.ls(root) do
-      {:ok, names} -> Enum.map(names, &Path.join(root, &1))
+      {:ok, names} -> names |> Enum.map(&Path.join(root, &1)) |> Enum.filter(&directory?/1)
       {:error, _} -> []
     end
   end
+
+  # Not a link to one, which would serve a folder from elsewhere.
+  defp directory?(path), do: match?({:ok, %{type: :directory}}, File.lstat(path))
 end

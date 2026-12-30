@@ -1,6 +1,7 @@
 defmodule HobDev.Push.PrivateFile do
   @moduledoc """
-  Writes files only their owner can read: a machine's key, and the list of keys it trusts.
+  Writes files only their owner can read: a machine's key, the list of keys it trusts, and the
+  development server's token.
 
   The BEAM can't create a file with a mode, and a `chmod` after writing leaves a moment in which
   others can open it. So the file is written inside a new directory that is already closed to

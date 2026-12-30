@@ -80,28 +80,6 @@ defmodule Hob.DevServer.MCPTest do
     assert post_mcp(message, token: "wrong").status == 401
   end
 
-  test "browser requests from another origin are refused" do
-    conn =
-      conn(:post, "/mcp", JSON.encode!(%{"jsonrpc" => "2.0", "id" => 1, "method" => "ping"}))
-      |> put_req_header("origin", "http://evil.example")
-      |> authorize(@token)
-      |> MCP.Plug.call([])
-
-    assert conn.status == 403
-  end
-
-  test "a request with a second, foreign origin is refused" do
-    message = JSON.encode!(%{"jsonrpc" => "2.0", "id" => 1, "method" => "ping"})
-
-    local =
-      conn(:post, "/mcp", message) |> authorize(@token) |> origins(["http://localhost:4050"])
-
-    assert MCP.Plug.call(local, []).status == 200
-
-    both = origins(local, ["http://localhost:4050", "http://evil.example"])
-    assert MCP.Plug.call(both, []).status == 403
-  end
-
   test "there is no server-initiated stream" do
     conn = conn(:get, "/mcp") |> authorize(@token) |> MCP.Plug.call([])
     assert conn.status == 405
@@ -420,9 +398,6 @@ defmodule Hob.DevServer.MCPTest do
     |> authorize(Keyword.get(opts, :token, @token))
     |> MCP.Plug.call([])
   end
-
-  defp origins(conn, origins),
-    do: prepend_req_headers(conn, for(origin <- origins, do: {"origin", origin}))
 
   defp authorize(conn, token), do: put_req_header(conn, "authorization", "Bearer #{token}")
 end

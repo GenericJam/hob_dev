@@ -11,10 +11,10 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `hob.monkey`, `hob.record` and `hob.gen.flow_test`. Names and behaviour are unchanged; apps now
   depend on this repository for them. What changed before the move is in
   [docs/changelog-before-the-import.md](https://github.com/GenericJam/hob_dev/blob/main/docs/changelog-before-the-import.md).
-- `mix hob.server` refuses requests whose `Host` isn't `127.0.0.1`, `localhost` or `[::1]`, checks every
-  `Origin` it is sent, and never leaves the token readable by others while it writes `server.json`. The
-  file is now replaced instead of written over, so `--file` can't name a device such as `/dev/null`. An
-  id for the folder above the default traces no longer passes for a trace.
+- `mix hob.server` answers only requests whose `Host`, and `Origin` if there is one, is `127.0.0.1`,
+  `localhost` or `[::1]`, on every path. `server.json` is replaced in one step instead of written over,
+  and on Linux and macOS nobody else can read the token while that happens. A file in a trace
+  folder that is a link, or reached through one, isn't served.
 - The repository: project file, checks (`mix ci`), CI, and the first decision record.
 - `HobDev.Release.MacOS`: a macOS app bundle from a finished `mix release`, with signing,
   notarizing, and a disk image or zip. Frameworks in an app's `priv` are signed too. Signing with a

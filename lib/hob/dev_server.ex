@@ -140,7 +140,8 @@ defmodule Hob.DevServer do
       adapter: Bandit.PhoenixAdapter,
       http: [ip: {127, 0, 0, 1}, port: port],
       url: [host: "127.0.0.1"],
-      check_origin: ["//127.0.0.1", "//localhost"],
+      # Hob.DevServer.LocalHost checks it, for every request; Phoenix reads only the first.
+      check_origin: false,
       server: true,
       log_access_url: false,
       pubsub_server: Hob.DevServer.PubSub,
