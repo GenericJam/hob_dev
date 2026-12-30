@@ -88,14 +88,23 @@ Tested on Linux, over loopback, with two BEAMs. Not tried on Windows or macOS.
   known. The next push compares again and sends what is missing.
 - Pushed modules are in memory only. When the host stops they are gone, and the next push sends all.
 
+**What the hashes protect against, and what not.** The VM believes what it loads. Erlang has no check that
+a module's code is sound. While this was being tested, modules with one changed byte and a matching hash
+ended the receiving VM, or made it take memory without limit: 51 GB, twice, which took the whole desktop
+down. So no byte of a push reaches the VM's loader before the SHA-256 of every module in it is right. That
+protects against damage on the way and against tampering, and against nothing else. A machine that is
+trusted can still take the host down, by mistake or on purpose, and more than that, as it can run any code.
+No test may load a damaged module; the tests check that one is refused before that.
+
 **Atoms.** The VM never frees one, and stops when its table is full. Reading a message makes none; module
 names stay text. Loading makes atoms of a module's name and the names in it, as it has to. The host counts
 them first, in the module's own table, and refuses a push that could fill more than nine tenths of the VM's.
 
 **What counts as changed.** A hash of the module without four parts: the syntax tree, the
 documentation, notes for the compiler, and names of private functions. The VM doesn't read any of
-them, which a test asks the VM itself. What a program can see through `module_info/1` counts, also the
-compiler options and the path of the source. So building in another directory sends everything once.
+them: a test loads a module without them and sees no difference. What a program can see through
+`module_info/1` counts, also the compiler options and the path of the source. So building in another
+directory sends everything once.
 
 ### Limits
 
@@ -104,6 +113,7 @@ compiler options and the path of the source. So building in another directory se
   consolidation.
 - **A process that never leaves old code** stops the third push of its module, with an explanation. The
   other way, killing it, is what `:code.load_binary/3` does, and would lose its state without a word.
+- **An `@on_load` function that never returns** blocks the host, and no other push gets through.
 - **The certificates' dates aren't used**, so that a wrong clock on one machine doesn't matter.
 
 ## Why TLS with pinned keys
@@ -123,7 +133,9 @@ second choice below.
 **How does a target decide whom to trust, once the two are on different machines?** What exists works
 with each of these. They differ in who listens to the network, and in what you do once per target.
 
-In all of them the host program has to be started in the desktop session of the target.
+In all of them the host program has to be started in the desktop session of the target, and a machine that
+is trusted can run anything there as that user, or take the host down. The question is only who gets that
+far. What is said about Windows and macOS below is general knowledge and wasn't tried.
 
 ### 1. A pairing code, and the target listens
 
@@ -177,9 +189,9 @@ None of this exists.
 
 - **The answer to the question above**, and listening beyond loopback if the answer needs it.
 - **The app in a VM of its own**, started by the host and controlled through its standard input and
-  output, as the tests here do with OTP's `:peer`. Then an app that crashes leaves the host running,
-  and restarting it is how native code and stuck processes are dealt with. The host stops only what it
-  started.
+  output, as the tests here do with OTP's `:peer`. Then an app that crashes, or a module that ends the VM,
+  leaves the host running, and restarting the app is how native code and stuck processes are dealt with.
+  That VM needs a limit on its memory, set by the operating system. The host stops only what it started.
 - **`priv` files and configuration.** Paths need the care that module names got: nothing absolute, no
   `..`, no links out of the directory. Configuration is read on the development machine, as `mob_dev` does,
   so `System.get_env/1` in `runtime.exs` sees that machine's environment.
