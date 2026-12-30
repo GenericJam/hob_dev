@@ -94,9 +94,8 @@ defmodule Hob.DevServer.MCP.Plug do
   end
 
   defp local_origin?(conn) do
-    case get_req_header(conn, "origin") do
-      [] -> true
-      [origin | _] -> URI.parse(origin).host in ["localhost", "127.0.0.1", "::1", "[::1]"]
-    end
+    conn
+    |> get_req_header("origin")
+    |> Enum.all?(&(URI.parse(&1).host in ["localhost", "127.0.0.1", "::1", "[::1]"]))
   end
 end

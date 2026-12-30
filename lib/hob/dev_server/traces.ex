@@ -77,7 +77,8 @@ defmodule Hob.DevServer.Traces do
   @doc "The directory of a known trace with this id."
   @spec lookup(String.t()) :: {:ok, Path.t()} | :error
   def lookup(id) do
-    with {:ok, dir} <- Base.url_decode64(id, padding: false),
+    with {:ok, decoded} <- Base.url_decode64(id, padding: false),
+         dir = Path.expand(decoded),
          true <- known?(dir) do
       {:ok, dir}
     else

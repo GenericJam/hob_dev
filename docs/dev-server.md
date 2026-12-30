@@ -98,6 +98,9 @@ and writes the same details (`url`, `mcp_url`, `dashboard_url`, `token`, `port`,
 on Linux, `%LOCALAPPDATA%\hob\Cache\dev\server.json` on Windows), or to
 `HOB_DEV_SERVER_FILE` / `--file`. The file is readable only by you.
 
+Reach the server as `127.0.0.1`, `localhost` or `[::1]`, on any port: it refuses every
+other `Host`, `host.docker.internal` included.
+
 The token is the password for the run. A new token invalidates earlier MCP
 configurations, so give a fixed one with `--token` or `HOB_DEV_TOKEN` if you
 don't want to re-add the server after every restart.

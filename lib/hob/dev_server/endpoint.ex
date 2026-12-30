@@ -7,6 +7,15 @@ defmodule Hob.DevServer.Endpoint do
     websocket: [connect_info: [session: {__MODULE__, :session_options, []}]]
   )
 
+  # Not a plug: Phoenix dispatches sockets before the first of them.
+  @impl Plug
+  def call(conn, opts) do
+    case Hob.DevServer.LocalHost.call(conn, []) do
+      %{halted: true} = refused -> refused
+      conn -> super(conn, opts)
+    end
+  end
+
   # The MCP endpoint authenticates with its bearer token and reads its own body.
   plug(Hob.DevServer.MCP.Plug)
 

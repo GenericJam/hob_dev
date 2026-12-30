@@ -30,6 +30,7 @@ defmodule Hob.DevServer do
   """
 
   alias Hob.DevServer.{Auth, Endpoint}
+  alias HobDev.Push.PrivateFile
 
   @default_port 4050
 
@@ -163,8 +164,6 @@ defmodule Hob.DevServer do
   end
 
   defp write_connection_file(info) do
-    File.mkdir_p!(Path.dirname(info.file))
-
     body =
       JSON.encode!(%{
         url: info.url,
@@ -177,7 +176,8 @@ defmodule Hob.DevServer do
         started_at: DateTime.utc_now()
       })
 
-    File.write!(info.file, body)
-    File.chmod(info.file, 0o600)
+    # It holds the token, so nobody else may read it, not even while it is being written.
+    with {:error, reason} <- PrivateFile.write(info.file, body),
+         do: raise(File.Error, reason: reason, action: "write to file", path: info.file)
   end
 end
