@@ -80,16 +80,6 @@ defmodule Hob.DevServer.MCPTest do
     assert post_mcp(message, token: "wrong").status == 401
   end
 
-  test "browser requests from another origin are refused" do
-    conn =
-      conn(:post, "/mcp", JSON.encode!(%{"jsonrpc" => "2.0", "id" => 1, "method" => "ping"}))
-      |> put_req_header("origin", "http://evil.example")
-      |> authorize(@token)
-      |> MCP.Plug.call([])
-
-    assert conn.status == 403
-  end
-
   test "there is no server-initiated stream" do
     conn = conn(:get, "/mcp") |> authorize(@token) |> MCP.Plug.call([])
     assert conn.status == 405

@@ -2,9 +2,9 @@ defmodule Hob.DevServer.MCP.Plug do
   @moduledoc false
   # The MCP Streamable HTTP transport at `/mcp`: JSON-RPC messages are POSTed and
   # answered with a JSON body (202 for notifications). There is no server-initiated
-  # stream, so GET and DELETE are 405. Requests need `Authorization: Bearer <token>`; a
-  # browser `Origin` other than localhost is refused (DNS rebinding). Other paths pass
-  # through untouched.
+  # stream, so GET and DELETE are 405. Requests need `Authorization: Bearer <token>`;
+  # `Hob.DevServer.LocalHost` has refused foreign hosts and origins before this. Other paths
+  # pass through untouched.
 
   @behaviour Plug
 
@@ -20,9 +20,6 @@ defmodule Hob.DevServer.MCP.Plug do
   @impl Plug
   def call(%Plug.Conn{path_info: ["mcp"]} = conn, _opts) do
     cond do
-      not local_origin?(conn) ->
-        conn |> plain(403, "Forbidden origin\n") |> halt()
-
       not Auth.bearer?(conn) ->
         conn |> unauthorized() |> halt()
 
@@ -90,13 +87,6 @@ defmodule Hob.DevServer.MCP.Plug do
     case get_req_header(conn, "mcp-protocol-version") do
       [] -> true
       [version | _] -> version in MCP.versions()
-    end
-  end
-
-  defp local_origin?(conn) do
-    case get_req_header(conn, "origin") do
-      [] -> true
-      [origin | _] -> URI.parse(origin).host in ["localhost", "127.0.0.1", "::1", "[::1]"]
     end
   end
 end

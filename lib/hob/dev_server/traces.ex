@@ -77,7 +77,8 @@ defmodule Hob.DevServer.Traces do
   @doc "The directory of a known trace with this id."
   @spec lookup(String.t()) :: {:ok, Path.t()} | :error
   def lookup(id) do
-    with {:ok, dir} <- Base.url_decode64(id, padding: false),
+    with {:ok, decoded} <- Base.url_decode64(id, padding: false),
+         dir = Path.expand(decoded),
          true <- known?(dir) do
       {:ok, dir}
     else
@@ -86,7 +87,7 @@ defmodule Hob.DevServer.Traces do
   end
 
   defp known?(dir) do
-    (dir in registered() or Path.dirname(dir) == Path.expand(Trace.root())) and
+    (dir in registered() or dir in under_root()) and
       File.regular?(Path.join(dir, "trace.jsonl"))
   end
 
@@ -98,8 +99,11 @@ defmodule Hob.DevServer.Traces do
     root = Path.expand(Trace.root())
 
     case File.ls(root) do
-      {:ok, names} -> Enum.map(names, &Path.join(root, &1))
+      {:ok, names} -> names |> Enum.map(&Path.join(root, &1)) |> Enum.filter(&directory?/1)
       {:error, _} -> []
     end
   end
+
+  # Not a link to one, which would serve a folder from elsewhere.
+  defp directory?(path), do: match?({:ok, %{type: :directory}}, File.lstat(path))
 end
