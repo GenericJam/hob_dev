@@ -54,12 +54,17 @@ defmodule HobDev.Release.Windows do
   def package(%App{} = app, output_dir, opts \\ []) do
     opts = Keyword.validate!(opts, scope: :user, sign: nil, tools: %{})
     tools = opts[:tools]
-    folder = output_dir |> Path.expand() |> Path.join(Files.file_name(app))
     # Not in output_dir, where it could meet an app of the same name, or the release.
-    build = Path.join(System.tmp_dir!(), "hob-launcher-#{System.pid()}")
+    build =
+      Path.join(
+        System.tmp_dir!(),
+        "hob-launcher-#{System.pid()}-#{System.unique_integer([:positive])}"
+      )
 
     try do
-      with {:ok, _erts} <- check(app, folder),
+      with :ok <- Files.check(app),
+           folder = output_dir |> Path.expand() |> Path.join(Files.file_name(app)),
+           {:ok, _erts} <- check(app, folder),
            {:ok, _rcedit} <- find_tool(:rcedit, tools),
            {:ok, _iscc} <- find_tool(:iscc, tools),
            {:ok, crt} <- vc_runtime(tools),
@@ -128,7 +133,7 @@ defmodule HobDev.Release.Windows do
          {:ok, erts} <- check_release(app),
          :ok <- check_files([icon(app)]),
          :ok <- check_folder(app, folder),
-         :ok <- check_links(app.release_dir, [real_path(app.release_dir)]) do
+         :ok <- check_links(app.release_dir, [real_path(app.release_dir)], real_path(folder)) do
       {:ok, erts}
     end
   end
@@ -196,22 +201,34 @@ defmodule HobDev.Release.Windows do
     end
   end
 
-  # Copying follows links, and two links to a folder they are in would be copied until the disk is
-  # full. `above` is the folder and all it is in, as they are really called.
-  defp check_links(folder, above) do
-    folder
-    |> File.ls!()
-    |> Enum.find_value(:ok, fn name ->
-      path = Path.join(folder, name)
-      real = if File.dir?(path), do: real_path(path)
+  # Copying follows links, and a link to a folder it is in, or to the copy, would be copied until
+  # the disk is full. `above` is the folder and all it is in, as they are really called.
+  defp check_links(folder, above, copy) do
+    with {:ok, names} <- File.ls(folder) do
+      Enum.find_value(names, :ok, fn name ->
+        path = Path.join(folder, name)
+        real = if File.dir?(path), do: real_path(path)
 
-      cond do
-        not File.exists?(path) -> {:error, "#{path} is a link that leads nowhere."}
-        is_nil(real) -> nil
-        real in above -> {:error, "#{path} is a link back to a folder it is in."}
-        true -> with :ok <- check_links(path, [real | above]), do: nil
-      end
-    end)
+        cond do
+          not File.exists?(path) ->
+            {:error, "#{path} is a link that leads nowhere."}
+
+          is_nil(real) ->
+            nil
+
+          real in above ->
+            {:error, "#{path} is a link back to a folder it is in."}
+
+          List.starts_with?(Path.split(copy), Path.split(real)) ->
+            {:error, "#{path} is a link to where the package is made."}
+
+          true ->
+            with :ok <- check_links(path, [real | above], copy), do: nil
+        end
+      end)
+    else
+      {:error, reason} -> {:error, "Can't read #{folder}: #{:file.format_error(reason)}."}
+    end
   end
 
   # What is there gets deleted, so it has to be this app's, and neither hold the release nor be in

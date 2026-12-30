@@ -3,21 +3,34 @@
 
 use std::fs::File;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub fn script(otp_app: &str) -> String {
     otp_app.to_string()
 }
 
-pub struct Lock;
+/// A file that is there as long as this is.
+pub struct Lock(PathBuf);
 
-pub fn lock(_name: &str) -> io::Result<Option<Lock>> {
-    Ok(Some(Lock))
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
-pub fn bring_forward(_folder: &Path) -> bool {
-    false
+pub fn lock(name: &str) -> io::Result<Option<Lock>> {
+    let path = std::env::temp_dir().join(name.replace('\\', "_"));
+    match File::create_new(&path) {
+        Ok(_) => Ok(Some(Lock(path))),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// An app has a window when there is a file called that in its folder.
+pub fn bring_forward(folder: &Path) -> bool {
+    folder.join("window").exists()
 }
 
 pub fn show_error(title: &str, message: &str) {

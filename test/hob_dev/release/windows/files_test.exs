@@ -180,27 +180,31 @@ defmodule HobDev.Release.Windows.FilesTest do
       elixir_bat = File.read!(Application.app_dir(:elixir, "../../bin/elixir.bat"))
       assert {:ok, patched} = Files.elixir_bat(sample_app(), elixir_bat)
 
-      assert String.replace(patched, "sample_notes.exe", "erl.exe")
-             |> String.replace(~S("!arg1!"), ~S("%~1"))
-             |> String.replace(~S("!arg2!"), ~S("%~2"))
-             |> String.replace(~s(set "arg1=%~1"\nset "arg2=%~2"\n), "") == elixir_bat
+      added = ~s(set "arg1=%~1"\nset "arg2=%~2"\n)
+      assert patched =~ "\nshift\n" <> added
+
+      # Nothing else is different: the quotes of a value are part of %1 and not of %~1.
+      assert patched
+             |> String.replace(added, "")
+             |> String.replace("sample_notes.exe", "erl.exe")
+             |> String.replace(~r/!arg([12])!/, "%~\\1") ==
+               String.replace(elixir_bat, ~r/(handle_\w+_reports )%1/, "\\1%~1")
     end
 
-    # Each path is read into a block in parentheses, which a `)` in it would end.
-    test "no option's value is written into a block as it is" do
+    # cmd.exe writes an argument into a line before reading it, whether or not the line is about
+    # that option, and a `)` in the argument would end the line's block.
+    test "no line with a block has an argument written into it" do
       elixir_bat = File.read!(Application.app_dir(:elixir, "../../bin/elixir.bat"))
       assert {:ok, patched} = Files.elixir_bat(sample_app(), elixir_bat)
 
-      for option <- ~w(boot boot-var erl-config vm-args) do
-        assert [line] =
-                 patched |> String.split("\n") |> Enum.filter(&(&1 =~ ~s(=!par:--#{option}=!)))
-
-        assert line =~ ~S("!arg1!")
-        refute line =~ "%~"
+      with_argument = fn bat ->
+        [_before, loop] = String.split(bat, "\n:startloop\n")
+        [loop, _run] = String.split(loop, "\n:run\n")
+        for line <- String.split(loop, "\n"), line =~ "(", line =~ ~r/%~?\d/, do: line
       end
 
-      # Read after the option itself is shifted away, when its value comes first.
-      assert patched =~ ~s(\nshift\nset "arg1=%~1"\nset "arg2=%~2"\nset par=)
+      assert [_boot, _boot_var | _others] = with_argument.(elixir_bat)
+      assert with_argument.(patched) == []
     end
 
     test "one written in another way is refused" do
@@ -211,7 +215,7 @@ defmodule HobDev.Release.Windows.FilesTest do
             ~s("%ERTS_BIN%erl.exe" -x\r\n%ERTS_BIN%erl.exe -y\r\n),
             "erl.exe",
             String.replace(elixir_bat, "\nshift\n", "\n shift\n"),
-            String.replace(elixir_bat, ~S("%~1"), "%1")
+            String.replace(elixir_bat, "\n:run\n", "\n:start\n")
           ] do
         assert {:error, message} = Files.elixir_bat(sample_app(), odd)
         assert message =~ "elixir.bat"
@@ -392,7 +396,12 @@ defmodule HobDev.Release.Windows.FilesTest do
 
       assert code(script, "function ReleaseLeft") == ~S"""
              begin
-             Result := DirExists(ExpandConstant('{app}\lib')) or DirExists(ExpandConstant('{app}\bin'));
+             Result := DirExists(ExpandConstant('{app}\bin')) or DirExists(ExpandConstant('{app}\lib')) or
+             DirExists(ExpandConstant('{app}\releases'));
+             if FindFirst(ExpandConstant('{app}\erts-*'), Found) then begin
+             FindClose(Found);
+             Result := True;
+             end;
              end;
              """
 

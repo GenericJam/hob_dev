@@ -189,6 +189,29 @@ defmodule HobDev.Release.WindowsTest do
       refute File.exists?(folder)
     end
 
+    test "a link to where the package is made, or to what holds it, is refused", context do
+      %{app: app, folder: folder} = context
+      File.mkdir_p!(folder)
+      link = Path.join(app.release_dir, "lib/out")
+
+      for target <- [folder, Path.dirname(folder)] do
+        File.ln_s!(target, link)
+        assert {:error, message} = Windows.stage(app, folder, context.launcher, context.crt)
+        assert message == "#{link} is a link to where the package is made."
+        assert File.ls!(folder) == []
+        File.rm!(link)
+      end
+    end
+
+    test "a folder of the release that can't be read is an error", context do
+      %{app: app, folder: folder} = context
+      closed = Path.join(app.release_dir, "lib/notes-1.2.3")
+      File.chmod!(closed, 0o000)
+      on_exit(fn -> File.chmod!(closed, 0o755) end)
+      assert {:error, message} = Windows.stage(app, folder, context.launcher, context.crt)
+      assert message == "Can't read #{closed}: permission denied."
+    end
+
     test "never stages over, into or around the release", context do
       %{app: app, tmp_dir: tmp} = context
       File.ln_s!(app.release_dir, Path.join(tmp, "link"))
@@ -548,6 +571,11 @@ defmodule HobDev.Release.WindowsPackageTest do
     assert message =~ "overlap"
     assert contents(app.release_dir) == before
     refute File.exists?(context.log)
+  end
+
+  test "package/3 has a sentence for a name that isn't text", %{app: app, out: out} do
+    assert {:error, message} = Windows.package(%{app | name: <<"My", 0xFF>>}, out)
+    assert message =~ "The app's name must be one line of text"
   end
 
   test "an app may be called what its launcher is built as", context do

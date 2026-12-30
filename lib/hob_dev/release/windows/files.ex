@@ -150,32 +150,36 @@ defmodule HobDev.Release.Windows.Files do
   which may not have its letters.
 
   And it can be in a folder with a `)` in its name, such as the `Notes (1)` a second download is
-  extracted to. elixir.bat puts each path into a block in parentheses, where a `)` in the path
-  would end the block. Taken from a variable while the block runs, it no longer does.
+  extracted to. elixir.bat compares each option with all it knows, one line each, and cmd.exe
+  writes the option's value, often a path, into every such line before reading it. Most have a
+  block in parentheses, which a `)` in the path would end. A variable is read only when the block
+  runs, so the lines get the value from one.
   """
   @spec elixir_bat(App.t(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
   def elixir_bat(%App{otp_app: otp_app}, elixir_bat) do
     patched =
-      elixir_bat
-      |> String.replace(~s("%ERTS_BIN%erl.exe"), ~s("%ERTS_BIN%#{otp_app}.exe"))
-      |> String.replace(~s("%~1"), ~s("!arg1!"))
-      |> String.replace(~s("%~2"), ~s("!arg2!"))
-      # The only `shift` on a line of its own leaves an option's values as the first arguments.
-      |> String.replace(
-        ~r/^shift(\r?\n)/m,
-        ~S(shift\1set "arg1=%~1"\1set "arg2=%~2"\1),
-        global: false
-      )
+      String.replace(elixir_bat, ~s("%ERTS_BIN%erl.exe"), ~s("%ERTS_BIN%#{otp_app}.exe"))
+
+    # The one `shift` on a line of its own leaves an option's values as the first arguments, and
+    # the options are compared from there to `:run`.
+    options = ~r/\A(.*\nshift(\r?\n))(.*%~1.*)(\n:run\r?\n.*)\z/sU
 
     cond do
-      not String.contains?(patched, "%#{otp_app}.exe") or String.contains?(patched, "%erl.exe") ->
+      patched == elixir_bat or String.contains?(patched, "%erl.exe") ->
         {:error, ~s(The release's elixir.bat doesn't start "%ERTS_BIN%erl.exe" as expected.)}
 
-      not String.contains?(patched, ~s("!arg1!")) or not String.contains?(patched, "arg2=%~2") ->
-        {:error, "The release's elixir.bat doesn't read its options as expected."}
+      match = Regex.run(options, patched, capture: :all_but_first) ->
+        [before, line_end, comparisons, rest] = match
+        values = for n <- 1..2, do: [~s(set "arg#{n}=%~#{n}"), line_end]
+
+        {:ok,
+         IO.iodata_to_binary([
+           [before, values],
+           [String.replace(comparisons, ~r/%~?([12])/, "!arg\\1!"), rest]
+         ])}
 
       true ->
-        {:ok, patched}
+        {:error, "The release's elixir.bat doesn't read its options as expected."}
     end
   end
 
@@ -316,9 +320,17 @@ defmodule HobDev.Release.Windows.Files do
             Result := True;
     end;
 
+    { Whether there is any of what an update or an uninstall deletes. }
     function ReleaseLeft: Boolean;
+    var
+      Found: TFindRec;
     begin
-      Result := DirExists(ExpandConstant('{app}\\lib')) or DirExists(ExpandConstant('{app}\\bin'));
+      Result := DirExists(ExpandConstant('{app}\\bin')) or DirExists(ExpandConstant('{app}\\lib')) or
+        DirExists(ExpandConstant('{app}\\releases'));
+      if FindFirst(ExpandConstant('{app}\\erts-*'), Found) then begin
+        FindClose(Found);
+        Result := True;
+      end;
     end;
 
     { 4 once the app is seen not to run, 3 if it won't stop. Anything else means that nobody
