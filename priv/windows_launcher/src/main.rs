@@ -15,7 +15,7 @@ mod platform;
 use config::Config;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// An app that stops with an error this soon never got going, and the person who opened it is
@@ -62,9 +62,12 @@ fn run(folder: &Path, config: &Config, logs: &Path, starting: Duration) -> Resul
     let name = &config.name;
 
     let lock = format!("Local\\hob_{}", config.identifier);
+    // The app may be running from another folder, a zip and an installation of it for example, so
+    // whoever has the lock writes down where.
+    let holder = logs.join("running-from.txt");
     let turn = wait_for_turn(
         || platform::lock(&lock),
-        || platform::bring_forward(folder),
+        || platform::bring_forward(&running_from(&holder, folder)),
         PATIENCE,
     );
     let _lock = match turn {
@@ -72,11 +75,12 @@ fn run(folder: &Path, config: &Config, logs: &Path, starting: Duration) -> Resul
         Ok(Turn::Shown) => return Ok(()),
         Ok(Turn::NoWindow) => {
             return Err(format!(
-                "{name} is already running but shows no window. End it in Task Manager, then open it again."
+                "{name} is already running, but its window can't be found. If you can't find it either, end {name} in Task Manager and open it again."
             ))
         }
         Err(error) => return Err(format!("Can't tell whether {name} is running: {error}")),
     };
+    let _ = std::fs::write(&holder, folder.to_string_lossy().as_bytes());
 
     let script = folder.join("bin").join(platform::script(&config.otp_app));
     if !script.is_file() {
@@ -101,6 +105,10 @@ fn run(folder: &Path, config: &Config, logs: &Path, starting: Duration) -> Resul
         ));
     }
     Ok(())
+}
+
+fn running_from(holder: &Path, own_folder: &Path) -> PathBuf {
+    std::fs::read_to_string(holder).map_or_else(|_| own_folder.into(), PathBuf::from)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -199,11 +207,21 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
+    #[test]
+    fn the_app_is_looked_for_where_the_lock_was_taken() {
+        let holder = std::env::temp_dir().join(format!("hob_holder_{}", std::process::id()));
+        assert_eq!(running_from(&holder, Path::new("/own")), Path::new("/own"));
+        std::fs::write(&holder, "/portable/Café").unwrap();
+        assert_eq!(
+            running_from(&holder, Path::new("/own")),
+            Path::new("/portable/Café")
+        );
+        std::fs::remove_file(&holder).unwrap();
+    }
+
     #[cfg(unix)]
     mod starting {
         use super::*;
-        use std::path::PathBuf;
-
         /// A folder with a release script of its own, removed afterwards.
         struct Installed(PathBuf);
 
@@ -252,6 +270,8 @@ mod tests {
                 std::fs::read_to_string(app.console()).unwrap(),
                 line.repeat(2)
             );
+            let holder = app.0.join("logs/running-from.txt");
+            assert_eq!(running_from(&holder, Path::new("")), app.0);
         }
 
         #[test]

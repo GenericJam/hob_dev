@@ -171,7 +171,7 @@ pub fn lock(name: &str) -> io::Result<Option<Owned>> {
     Ok((error.raw_os_error() != Some(ERROR_ALREADY_EXISTS)).then_some(lock))
 }
 
-/// Brings a window forward that belongs to a program under `folder`; `false` when none has one.
+/// Brings the window of the app in `folder` forward; `false` when it has none.
 pub fn bring_forward(folder: &Path) -> bool {
     // Both sides are resolved, so that a short name or a junction doesn't hide the match.
     let Ok(folder) = folder.canonicalize() else {
@@ -212,7 +212,12 @@ extern "system" fn look_at(window: Handle, search: isize) -> i32 {
         GetWindowThreadProcessId(window, &mut process_id);
         IsWindowVisible(window) != 0 && GetWindow(window, GW_OWNER).is_null()
     };
-    if candidate && program_of(process_id).is_some_and(|path| path.starts_with(&search.folder)) {
+    // The app's programs are in folders of the release. The one in `folder` itself is a launcher,
+    // whose window is an error message.
+    let of_app = |path: PathBuf| {
+        path.starts_with(&search.folder) && path.parent() != Some(search.folder.as_path())
+    };
+    if candidate && program_of(process_id).is_some_and(of_app) {
         search.window = window;
         return 0;
     }

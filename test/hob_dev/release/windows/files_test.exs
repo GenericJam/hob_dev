@@ -77,6 +77,7 @@ defmodule HobDev.Release.Windows.FilesTest do
       for {name, file_name} <- [
             {"My:App/Notes?.", "My_App_Notes_"},
             {"R&D 100%^! {x}", "R_D 100___ _x_"},
+            {"My Notes (Beta)", "My Notes _Beta_"},
             {" . .", "sample_notes"},
             {"CON", "_CON"},
             {"nul.txt", "_nul.txt"},
@@ -92,7 +93,7 @@ defmodule HobDev.Release.Windows.FilesTest do
         name = Files.file_name(app)
 
         assert name != ""
-        refute name =~ ~r/[<>:"\/\\|?*%!^&{}[:cntrl:]]/u
+        refute name =~ ~r/[<>:"\/\\|?*%!^&(){}[:cntrl:]]/u
         refute name =~ ~r/\A\s|[\s.]\z/u
         refute name =~ ~r/\A(con|prn|aux|nul|(com|lpt)[1-9¹²³])\s*(\.|\z)/iu
       end
@@ -133,6 +134,23 @@ defmodule HobDev.Release.Windows.FilesTest do
     end
   end
 
+  describe "launcher_config_of?/2" do
+    property "knows this app's file of any version, and nobody else's" do
+      check all(app <- app(), other <- app(), app.identifier != other.identifier) do
+        config = Files.launcher_config(%{app | version: "9.9.9", name: other.name})
+        assert Files.launcher_config_of?(app, config)
+        refute Files.launcher_config_of?(other, config)
+      end
+    end
+
+    test "isn't misled by a longer identifier or a name" do
+      longer = sample_app(identifier: "com.example.sample-notes.pro")
+      refute Files.launcher_config_of?(sample_app(), Files.launcher_config(longer))
+      named = sample_app(name: "identifier=com.example.sample-notes", identifier: "a.b")
+      refute Files.launcher_config_of?(sample_app(), Files.launcher_config(named))
+    end
+  end
+
   describe "env_bat/2" do
     test "turns distribution off and writes only where the user may" do
       env_bat = Files.env_bat(sample_app(), "")
@@ -162,12 +180,39 @@ defmodule HobDev.Release.Windows.FilesTest do
       elixir_bat = File.read!(Application.app_dir(:elixir, "../../bin/elixir.bat"))
       assert {:ok, patched} = Files.elixir_bat(sample_app(), elixir_bat)
 
-      refute patched =~ "erl.exe"
-      assert String.replace(patched, "sample_notes.exe", "erl.exe") == elixir_bat
+      assert String.replace(patched, "sample_notes.exe", "erl.exe")
+             |> String.replace(~S("!arg1!"), ~S("%~1"))
+             |> String.replace(~S("!arg2!"), ~S("%~2"))
+             |> String.replace(~s(set "arg1=%~1"\nset "arg2=%~2"\n), "") == elixir_bat
     end
 
-    test "one that starts Erlang in another way is refused" do
-      for odd <- ["", ~s("%ERTS_BIN%erl.exe" -x\r\n%ERTS_BIN%erl.exe -y\r\n), "erl.exe"] do
+    # Each path is read into a block in parentheses, which a `)` in it would end.
+    test "no option's value is written into a block as it is" do
+      elixir_bat = File.read!(Application.app_dir(:elixir, "../../bin/elixir.bat"))
+      assert {:ok, patched} = Files.elixir_bat(sample_app(), elixir_bat)
+
+      for option <- ~w(boot boot-var erl-config vm-args) do
+        assert [line] =
+                 patched |> String.split("\n") |> Enum.filter(&(&1 =~ ~s(=!par:--#{option}=!)))
+
+        assert line =~ ~S("!arg1!")
+        refute line =~ "%~"
+      end
+
+      # Read after the option itself is shifted away, when its value comes first.
+      assert patched =~ ~s(\nshift\nset "arg1=%~1"\nset "arg2=%~2"\nset par=)
+    end
+
+    test "one written in another way is refused" do
+      elixir_bat = File.read!(Application.app_dir(:elixir, "../../bin/elixir.bat"))
+
+      for odd <- [
+            "",
+            ~s("%ERTS_BIN%erl.exe" -x\r\n%ERTS_BIN%erl.exe -y\r\n),
+            "erl.exe",
+            String.replace(elixir_bat, "\nshift\n", "\n shift\n"),
+            String.replace(elixir_bat, ~S("%~1"), "%1")
+          ] do
         assert {:error, message} = Files.elixir_bat(sample_app(), odd)
         assert message =~ "elixir.bat"
       end
@@ -183,7 +228,6 @@ defmodule HobDev.Release.Windows.FilesTest do
         "erl_crash.dump",
         "bin/erl_crash.dump",
         "tmp/sample_notes-1.0.0.runtime.config",
-        "lib/gpui_native-0.1.0/priv/native/gpui_nif_vanilla-inspect.dll",
         "lib/gpui_native-0.1.0/priv/native/gpui_nif.dll"
       ]
 
@@ -192,18 +236,16 @@ defmodule HobDev.Release.Windows.FilesTest do
         "lib/phoenix-1.8.0/ebin/Elixir.Phoenix.Debug.beam",
         "lib/notes-1.0.0/priv/tmp/default.txt",
         "lib/notes-1.0.0/priv/inspector.dll",
-        "lib/gpui_native-0.1.0/priv/native/gpui_nif_vanilla.dll"
+        "lib/notes-1.0.0/priv/erl_crash.dump",
+        "lib/gpui_native-0.1.0/priv/native/gpui_nif_vanilla.dll",
+        "lib/gpui_native-0.1.0/priv/native/gpui_nif_vanilla-inspect.dll"
       ]
 
       assert Enum.sort(Files.unwanted(Enum.shuffle(unwanted ++ wanted))) == Enum.sort(unwanted)
     end
 
-    test "the only library stays, also beside an inspector's build" do
-      native = "lib/gpui_native-0.1.0/priv/native/"
-      inspector = native <> "gpui_nif_vanilla-inspect.dll"
-
-      assert Files.unwanted([native <> "gpui_nif.dll"]) == []
-      assert Files.unwanted([native <> "gpui_nif.dll", inspector]) == [inspector]
+    test "a plain library that is the only one stays" do
+      assert Files.unwanted(["lib/gpui_native-0.1.0/priv/native/gpui_nif.dll"]) == []
     end
   end
 
@@ -244,12 +286,27 @@ defmodule HobDev.Release.Windows.FilesTest do
     for line <- String.split(script, "\n"),
         [_line, value] <- [
           Regex.run(
-            ~r/\A *(?:Result := |SuppressibleMsgBox\()'((?:[^']|'')*)'[,;]/,
+            ~r/\A *(?:Result := |SuppressibleMsgBox\()+'((?:[^']|'')*)'[,;]/,
             preprocess(line)
           )
         ],
         value != "",
         do: String.replace(value, "''", "'")
+  end
+
+  # The entries of a section, without comments.
+  defp section(script, name) do
+    [_before, rest] = String.split(script, "\n[#{name}]\n")
+    [entries | _others] = String.split(rest, ~r/\n\[\w+\]\n/, parts: 2)
+    entries |> String.split("\n", trim: true) |> Enum.reject(&String.starts_with?(&1, ";"))
+  end
+
+  # A function's body, without indentation.
+  defp code(script, head) do
+    [_before, rest] = String.split(script, "\n" <> head)
+    [body | _others] = String.split(rest, "\nend;\n", parts: 2)
+    body = String.slice(body, elem(:binary.match(body, "\nbegin\n"), 0)..-1//1) <> "\nend;\n"
+    body |> String.split("\n", trim: true) |> Enum.map_join(&(String.trim_leading(&1) <> "\n"))
   end
 
   describe "inno_script/3" do
@@ -270,7 +327,6 @@ defmodule HobDev.Release.Windows.FilesTest do
       assert script =~ "\nPrivilegesRequired=lowest\n"
       assert script =~ ~S(DefaultDirName="{localappdata}\Programs\Sample Notes")
       assert script =~ "\nVersionInfoVersion=1.2.3.0\n"
-      assert script =~ ~S(Source: "\out\Sample Notes\*"; DestDir: "{app}")
       assert script =~ ~S(Name: "{userprograms}\Sample Notes"; Filename: "{app}\Sample Notes.exe")
       assert directive(script, "AppPublisherURL") == "https://example.com/a"
 
@@ -288,16 +344,134 @@ defmodule HobDev.Release.Windows.FilesTest do
       refute script =~ "AppPublisherURL"
     end
 
-    test "deletes only parts of a release, and only where this app is installed" do
+    test "deletes only parts of a release, and before an update only where this app is" do
       script = Files.inno_script(sample_app(), "/out/Sample Notes", :user)
-      [_before, rest] = String.split(script, "\n[InstallDelete]\n")
-      [deleted, _after] = String.split(rest, "\n\n", parts: 2)
+      delete = &~s(Type: filesandordirs; Name: "{app}\\#{&1}")
+      parts = ~w(bin lib releases erts-*)
 
-      assert String.split(deleted, "\n") ==
-               for(
-                 part <- ~w(bin lib releases erts-*),
-                 do: ~s(Type: filesandordirs; Name: "{app}\\#{part}"; Check: InstalledHere)
-               )
+      assert section(script, "InstallDelete") ==
+               Enum.map(parts, &(delete.(&1) <> "; Check: InstalledHere"))
+
+      assert section(script, "UninstallDelete") == Enum.map(parts, delete)
+    end
+
+    # By launcher.cfg the next Setup knows a folder whose installation was cut short.
+    test "installs launcher.cfg before anything else" do
+      script = Files.inno_script(sample_app(), "/out/Sample Notes", :user)
+
+      assert section(script, "Files") == [
+               ~S(Source: "\out\Sample Notes\launcher.cfg"; DestDir: "{app}"; Flags: ignoreversion),
+               ~S(Source: "\out\Sample Notes\*"; Excludes: "\launcher.cfg"; DestDir: "{app}"; ) <>
+                 "Flags: ignoreversion recursesubdirs createallsubdirs"
+             ]
+    end
+
+    # With AppMutex, Setup would give up on a running app before its own code can close it.
+    test "leaves closing the app to its own code, with Restart Manager behind it" do
+      script = Files.inno_script(sample_app(), "/out/Sample Notes", :user)
+      assert script =~ "\nCloseApplications=yes\n"
+      refute script =~ "AppMutex="
+    end
+
+    # Nothing here can run the installer's code, so it is written down a second time: whoever
+    # changes it has to look at what it does on Windows, or in Wine.
+    test "the installer's code is what was tried" do
+      script = Files.inno_script(sample_app(), "/out/Sample Notes", :user)
+
+      assert code(script, "function InstalledHere") == ~S"""
+             begin
+             Result := RegQueryStringValue(HKEY_AUTO, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{32373AC1-AAE8-5FE2-B006-FEBC18CE498F}_is1',
+             'Inno Setup: App Path', Folder) and
+             (CompareText(RemoveBackslashUnlessRoot(Folder), ExpandConstant('{app}')) = 0);
+             if LoadStringsFromFile(ExpandConstant('{app}\launcher.cfg'), Lines) then
+             for I := 0 to GetArrayLength(Lines) - 1 do
+             if Lines[I] = 'identifier=com.example.sample-notes' then
+             Result := True;
+             end;
+             """
+
+      assert code(script, "function ReleaseLeft") == ~S"""
+             begin
+             Result := DirExists(ExpandConstant('{app}\lib')) or DirExists(ExpandConstant('{app}\bin'));
+             end;
+             """
+
+      assert code(script, "function AppClosed") == ~S"""
+             begin
+             case StopApp of
+             3: Result := False;
+             4: Result := True;
+             else
+             Result := SuppressibleMsgBox('Can''t tell whether Sample Notes is running. Close it, then choose OK.',
+             mbConfirmation, MB_OKCANCEL, Unattended) = IDOK;
+             end;
+             end;
+             """
+
+      assert code(script, "function PrepareToInstall") == ~S"""
+             begin
+             Result := '';
+             if InstalledHere then begin
+             { Unattended, CloseApplications above still closes what uses the files. }
+             if not AppClosed(IDOK) then
+             Result := 'Sample Notes is still running. Close it, then run Setup again.';
+             end else if ReleaseLeft then
+             Result := ExpandConstant('{app}') + ' holds another program. Remove it, then run Setup again.';
+             end;
+             """
+
+      assert code(script, "procedure CurUninstallStepChanged") == ~S"""
+             begin
+             if (CurUninstallStep = usUninstall) and not AppClosed(IDCANCEL) then begin
+             SuppressibleMsgBox('Sample Notes is still running. Close it, then uninstall it again.', mbError, MB_OK, IDOK);
+             Abort;
+             end;
+             { So that installing again isn't refused because of what couldn't be deleted. }
+             if (CurUninstallStep = usPostUninstall) and ReleaseLeft then
+             SaveStringToFile(ExpandConstant('{app}\launcher.cfg'), 'identifier=com.example.sample-notes' + #13#10, False);
+             end;
+             """
+    end
+
+    test "the script for PowerShell is what was tried" do
+      script = Files.inno_script(sample_app(), "/out/Sample Notes", :user)
+      stop = code(script, "function StopApp")
+
+      assert stop =~
+               "SetEnvironmentVariable('HOB_APP_FOLDER', AddBackslash(ExpandConstant('{app}')));"
+
+      assert stop =~ "SetEnvironmentVariable('HOB_APP_LAUNCHER', 'Sample Notes.exe');"
+
+      assert stop =~ ~S"""
+             if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+             '-NoProfile -NonInteractive -Command "' +
+             """
+
+      assert stop =~ "'\"', '', SW_HIDE, ewWaitUntilTerminated, Result) then\nResult := -1;\nend;"
+
+      [_before, command] = String.split(stop, "-Command \"' +\n")
+      [command, _after] = String.split(command, "'\"', ''")
+
+      assert for(
+               line <- String.split(command, " ' +\n", trim: true),
+               do: line |> String.trim_leading("'") |> String.replace("''", "'")
+             ) == [
+               "$ErrorActionPreference = 'Stop';",
+               "$folder = $env:HOB_APP_FOLDER; $launcher = $folder + $env:HOB_APP_LAUNCHER;",
+               "function Programs { Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath } };",
+               "function App { Programs | Where-Object { $_.ExecutablePath.StartsWith($folder + 'erts-', 'OrdinalIgnoreCase')",
+               "-or $_.ExecutablePath.StartsWith($folder + 'lib\\', 'OrdinalIgnoreCase') } };",
+               "function Stop { $input | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } };",
+               "Programs | Where-Object { $_.ExecutablePath -eq $launcher } | Stop;",
+               "$asked = @();",
+               "for ($i = 0; $i -lt 20 -and (App); $i++) {",
+               "App | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }",
+               "| Where-Object { $_.MainWindowHandle -ne 0 -and $asked -notcontains $_.MainWindowHandle }",
+               "| ForEach-Object { $asked += $_.MainWindowHandle; try { [void]$_.CloseMainWindow() } catch [InvalidOperationException] { } };",
+               "Start-Sleep -Milliseconds 500 };",
+               "App | Stop; Start-Sleep -Milliseconds 500;",
+               "if (App) { exit 3 }; exit 4"
+             ]
     end
 
     test "the script given to PowerShell is one argument that names no path" do
@@ -330,6 +504,7 @@ defmodule HobDev.Release.Windows.FilesTest do
         assert descriptions(script) == ["Put #{name} on the desktop", "Open #{name} now"]
 
         assert messages(script) == [
+                 "Can't tell whether #{name} is running. Close it, then choose OK.",
                  "#{name} is still running. Close it, then run Setup again.",
                  "#{name} is still running. Close it, then uninstall it again."
                ]

@@ -17,22 +17,22 @@ defmodule HobDev.Release.Windows.Files do
   def check(%App{} = app) do
     cond do
       not text?(app.name) ->
-        {:error, "the app's name must be one line of text, not #{inspect(app.name)}"}
+        {:error, "The app's name must be one line of text, not #{inspect(app.name)}."}
 
       not text?(app.publisher) ->
-        {:error, "the app's publisher must be one line of text, not #{inspect(app.publisher)}"}
+        {:error, "The app's publisher must be one line of text, not #{inspect(app.publisher)}."}
 
       not String.match?(app.otp_app, ~r/\A[a-z][a-z0-9_]*\z/) or device?(app.otp_app) ->
-        {:error, "#{inspect(app.otp_app)} can't name the program files on Windows"}
+        {:error, "#{inspect(app.otp_app)} can't name the program files on Windows."}
 
       # 128 is the limit of an AppUserModelID.
       not String.match?(app.identifier, ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z/) ->
         {:error,
-         "the app's identifier must be letters, digits, dots, dashes and underscores, " <>
-           "128 at most, not #{inspect(app.identifier)}"}
+         "The app's identifier must be letters, digits, dots, dashes and underscores, " <>
+           "128 at most, not #{inspect(app.identifier)}."}
 
       not (is_nil(app.homepage) or String.match?(app.homepage, ~r/\Ahttps?:\/\/[!-~]+\z/)) ->
-        {:error, "the app's homepage must be an http or https URL, not #{inspect(app.homepage)}"}
+        {:error, "The app's homepage must be an http or https URL, not #{inspect(app.homepage)}."}
 
       true ->
         with {:ok, _version} <- version(app.version), do: :ok
@@ -56,7 +56,8 @@ defmodule HobDev.Release.Windows.Files do
       {:ok, "#{major}.#{minor}.#{patch}.0"}
     else
       _invalid ->
-        {:error, "the app's version must be like 1.2.3, no number over 65535, not #{version}"}
+        {:error,
+         "The app's version must be like 1.2.3, no number over 65535, not #{inspect(version)}."}
     end
   end
 
@@ -64,14 +65,14 @@ defmodule HobDev.Release.Windows.Files do
   The app's name as a file name: the launcher, its icon, the install folder and the shortcuts
   are called this.
 
-  Besides what Windows forbids, `% ! ^ &` go, because the batch files `mix release` writes read
-  the install folder's name back unquoted, and `{ }`, which mean something to Inno Setup.
+  Besides what Windows forbids, `% ! ^ & ( )` go, because the batch files of a release read the
+  install folder's name back unquoted, and `{ }`, which mean something to Inno Setup.
   """
   @spec file_name(App.t()) :: String.t()
   def file_name(%App{name: name, otp_app: otp_app}) do
     cleaned =
       name
-      |> String.replace(~r/[<>:"\/\\|?*%!^&{}]/, "_")
+      |> String.replace(~r/[<>:"\/\\|?*%!^&(){}]/, "_")
       |> String.replace(~r/\A\s+|[\s.]+\z/u, "")
 
     cond do
@@ -106,8 +107,16 @@ defmodule HobDev.Release.Windows.Files do
   @doc "`launcher.cfg`, which the launcher reads beside itself."
   @spec launcher_config(App.t()) :: String.t()
   def launcher_config(%App{} = app) do
-    "name=#{app.name}\r\notp_app=#{app.otp_app}\r\nidentifier=#{app.identifier}\r\n"
+    "name=#{app.name}\r\notp_app=#{app.otp_app}\r\n#{owner(app)}\r\n"
   end
+
+  @doc "Whether `launcher_config` is this app's, of whatever version."
+  @spec launcher_config_of?(App.t(), String.t()) :: boolean()
+  def launcher_config_of?(%App{} = app, launcher_config),
+    do: owner(app) in String.split(launcher_config, "\r\n")
+
+  # The line by which a folder is known to be this app's, here and by its installer.
+  defp owner(app), do: "identifier=#{app.identifier}"
 
   @doc """
   The release's `env.bat` with what a windowed app needs in front, so that the app's own
@@ -134,53 +143,66 @@ defmodule HobDev.Release.Windows.Files do
   end
 
   @doc """
-  The release's `elixir.bat`, starting `<otp_app>.exe` instead of `erl.exe`, so that Task
-  Manager and the firewall don't call the app "Erlang".
+  The release's `elixir.bat`, changed in two ways.
 
-  Not the app's name: cmd.exe reads a batch file in the system's code page, which may not have
-  its letters.
+  It starts `<otp_app>.exe` instead of `erl.exe`, so that Task Manager and the firewall don't call
+  the app "Erlang". Not the app's name: cmd.exe reads a batch file in the system's code page,
+  which may not have its letters.
+
+  And it can be in a folder with a `)` in its name, such as the `Notes (1)` a second download is
+  extracted to. elixir.bat puts each path into a block in parentheses, where a `)` in the path
+  would end the block. Taken from a variable while the block runs, it no longer does.
   """
   @spec elixir_bat(App.t(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
   def elixir_bat(%App{otp_app: otp_app}, elixir_bat) do
-    patched = String.replace(elixir_bat, ~s("%ERTS_BIN%erl.exe"), ~s("%ERTS_BIN%#{otp_app}.exe"))
+    patched =
+      elixir_bat
+      |> String.replace(~s("%ERTS_BIN%erl.exe"), ~s("%ERTS_BIN%#{otp_app}.exe"))
+      |> String.replace(~s("%~1"), ~s("!arg1!"))
+      |> String.replace(~s("%~2"), ~s("!arg2!"))
+      # The only `shift` on a line of its own leaves an option's values as the first arguments.
+      |> String.replace(
+        ~r/^shift(\r?\n)/m,
+        ~S(shift\1set "arg1=%~1"\1set "arg2=%~2"\1),
+        global: false
+      )
 
-    if patched == elixir_bat or String.contains?(patched, "%erl.exe") do
-      {:error, ~s(the release's elixir.bat doesn't start "%ERTS_BIN%erl.exe" as expected)}
-    else
-      {:ok, patched}
+    cond do
+      not String.contains?(patched, "%#{otp_app}.exe") or String.contains?(patched, "%erl.exe") ->
+        {:error, ~s(The release's elixir.bat doesn't start "%ERTS_BIN%erl.exe" as expected.)}
+
+      not String.contains?(patched, ~s("!arg1!")) or not String.contains?(patched, "arg2=%~2") ->
+        {:error, "The release's elixir.bat doesn't read its options as expected."}
+
+      true ->
+        {:ok, patched}
     end
   end
 
   @doc """
   The files of a release that a package leaves out, of `paths` relative to it: debug symbols and
-  emulators, what running it here left behind, and native libraries hob doesn't load.
+  emulators, what running it here left behind, and the plain `gpui_nif.dll` that Rustler leaves
+  beside the `gpui_nif_<variant>.dll` that is loaded.
+
+  Of several variants all stay, the inspector's too: which one a release loads was decided when it
+  was compiled, and the names don't show it.
   """
   @spec unwanted([Path.t()]) :: [Path.t()]
   def unwanted(paths) do
-    {unwanted, kept} = Enum.split_with(paths, &unwanted?/1)
-    unwanted ++ Enum.filter(kept, &unused_library?(&1, kept))
-  end
+    spare =
+      for path <- paths,
+          path =~ ~r"\Alib/gpui_native-[^/]+/priv/native/gpui_nif_[^/]+\.dll\z",
+          uniq: true,
+          do: Path.join(Path.dirname(path), "gpui_nif.dll")
 
-  defp unwanted?(path) do
-    # Only beside the emulator: elsewhere this would match modules such as
-    # Elixir.Phoenix.Debug.beam.
-    # The inspector's builds, for development.
-    Path.extname(String.downcase(path)) in ~w(.pdb .ilk .exp .lib) or
-      Path.basename(path) == "erl_crash.dump" or
-      String.starts_with?(path, "tmp/") or
-      path =~ ~r"\Aerts-[^/]+/bin/[^/]+\.(debug|valgrind|asan|emu|lcnt)\.[^/]+\z" or
-      path =~ ~r"\Alib/(gpui|hob)_native-[^/]+/priv/native/[^/]*inspect[^/]*\z"
-  end
-
-  # Rustler leaves a plain copy beside the variant that is loaded.
-  defp unused_library?(path, kept) do
-    case Regex.run(
-           ~r"\A(lib/(?:gpui|hob)_native-[^/]+/priv/native/(?:gpui|hob)_nif)\.dll\z",
-           path
-         ) do
-      [_path, library] -> Enum.any?(kept, &String.starts_with?(&1, library <> "_"))
-      nil -> false
-    end
+    Enum.filter(paths, fn path ->
+      # Only beside the emulator: elsewhere this would match modules such as
+      # Elixir.Phoenix.Debug.beam.
+      Path.extname(String.downcase(path)) in ~w(.pdb .ilk .exp .lib) or
+        path in ["erl_crash.dump", "bin/erl_crash.dump" | spare] or
+        String.starts_with?(path, "tmp/") or
+        path =~ ~r"\Aerts-[^/]+/bin/[^/]+\.(asan|debug|lcnt|valgrind)\.[^/]+\z"
+    end)
   end
 
   # --- Inno Setup ---
@@ -248,8 +270,17 @@ defmodule HobDev.Release.Windows.Files do
     Type: filesandordirs; Name: "{app}\\releases"; Check: InstalledHere
     Type: filesandordirs; Name: "{app}\\erts-*"; Check: InstalledHere
 
+    ; launcher.cfg first: by it the next Setup knows an install that was cut short.
     [Files]
-    Source: "#{inno_path(staged)}\\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+    Source: "#{inno_path(staged)}\\launcher.cfg"; DestDir: "{app}"; Flags: ignoreversion
+    Source: "#{inno_path(staged)}\\*"; Excludes: "\\launcher.cfg"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+    ; What the uninstaller's own list misses, such as files of an update that was cut short.
+    [UninstallDelete]
+    Type: filesandordirs; Name: "{app}\\bin"
+    Type: filesandordirs; Name: "{app}\\lib"
+    Type: filesandordirs; Name: "{app}\\releases"
+    Type: filesandordirs; Name: "{app}\\erts-*"
 
     [Icons]
     Name: "#{menu}\\#{name}"; #{shortcut}
@@ -267,48 +298,77 @@ defmodule HobDev.Release.Windows.Files do
     function SetEnvironmentVariable(Name, Value: String): BOOL;
     external 'SetEnvironmentVariableW@kernel32.dll stdcall';
 
-    { Whether the folder being installed to is where this app's earlier version is, by what its
-      installer wrote down. Another app with the same name has another AppId. }
+    { Whether the folder being installed to is this app's. Its installer wrote the folder down, but
+      only once it had finished; until then, and after an uninstall that had to leave something,
+      launcher.cfg tells. Another app with the same name has another identifier. }
     function InstalledHere: Boolean;
     var
       Folder: String;
+      Lines: TArrayOfString;
+      I: Integer;
     begin
       Result := RegQueryStringValue(HKEY_AUTO, '#{@uninstall_keys}{#{app_id(app.identifier)}}_is1',
         'Inno Setup: App Path', Folder) and
         (CompareText(RemoveBackslashUnlessRoot(Folder), ExpandConstant('{app}')) = 0);
+      if LoadStringsFromFile(ExpandConstant('{app}\\launcher.cfg'), Lines) then
+        for I := 0 to GetArrayLength(Lines) - 1 do
+          if Lines[I] = '#{owner(app)}' then
+            Result := True;
     end;
 
-    { False if the app still runs afterwards. The folder goes to PowerShell as an environment
-      variable, so that nothing in a user's name can be read as part of the script. }
-    function StopApp: Boolean;
-    var
-      Code: Integer;
+    function ReleaseLeft: Boolean;
+    begin
+      Result := DirExists(ExpandConstant('{app}\\lib')) or DirExists(ExpandConstant('{app}\\bin'));
+    end;
+
+    { 4 once the app is seen not to run, 3 if it won't stop. Anything else means that nobody
+      looked: PowerShell is missing or not allowed, or Windows didn't answer it. The folder goes to
+      PowerShell as an environment variable, so that nothing in a user's name can be read as part
+      of the script. }
+    function StopApp: Integer;
     begin
       SetEnvironmentVariable('HOB_APP_FOLDER', AddBackslash(ExpandConstant('{app}')));
       SetEnvironmentVariable('HOB_APP_LAUNCHER', #{pascal(name <> ".exe")});
-      Result := not (Exec(ExpandConstant('{sys}\\WindowsPowerShell\\v1.0\\powershell.exe'),
+      if not Exec(ExpandConstant('{sys}\\WindowsPowerShell\\v1.0\\powershell.exe'),
         '-NoProfile -NonInteractive -Command "' +
     #{stop_app()}
-        '"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 3));
+        '"', '', SW_HIDE, ewWaitUntilTerminated, Result) then
+        Result := -1;
+    end;
+
+    { Unattended is the answer when there is nobody to ask. }
+    function AppClosed(Unattended: Integer): Boolean;
+    begin
+      case StopApp of
+        3: Result := False;
+        4: Result := True;
+      else
+        Result := SuppressibleMsgBox(#{pascal("Can't tell whether #{app.name} is running. Close it, then choose OK.")},
+          mbConfirmation, MB_OKCANCEL, Unattended) = IDOK;
+      end;
     end;
 
     function PrepareToInstall(var NeedsRestart: Boolean): String;
     begin
       Result := '';
       if InstalledHere then begin
-        if not StopApp then
+        { Unattended, CloseApplications above still closes what uses the files. }
+        if not AppClosed(IDOK) then
           Result := #{pascal("#{app.name} is still running. Close it, then run Setup again.")};
-      end else if DirExists(ExpandConstant('{app}\\lib')) or DirExists(ExpandConstant('{app}\\bin')) then
+      end else if ReleaseLeft then
         Result := ExpandConstant('{app}') + ' holds another program. Remove it, then run Setup again.';
     end;
 
     { Not InitializeUninstall, which runs before the user has said yes. }
     procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
     begin
-      if (CurUninstallStep = usUninstall) and not StopApp then begin
+      if (CurUninstallStep = usUninstall) and not AppClosed(IDCANCEL) then begin
         SuppressibleMsgBox(#{pascal("#{app.name} is still running. Close it, then uninstall it again.")}, mbError, MB_OK, IDOK);
         Abort;
       end;
+      { So that installing again isn't refused because of what couldn't be deleted. }
+      if (CurUninstallStep = usPostUninstall) and ReleaseLeft then
+        SaveStringToFile(ExpandConstant('{app}\\launcher.cfg'), '#{owner(app)}' + #13#10, False);
     end;
     """
   end
@@ -316,8 +376,9 @@ defmodule HobDev.Release.Windows.Files do
   # Only programs from the app's own folder, and there only the launcher and what the release
   # runs: `{app}\\unins000.exe` waits for the uninstaller this runs in. The launcher goes first,
   # or it would report that the app it waits for had failed. The app is asked to close, once per
-  # window, and has ten seconds before it is stopped.
+  # window, and has ten seconds before it is stopped. A window may go before it is asked.
   @stop_app ~S"""
+  $ErrorActionPreference = 'Stop';
   $folder = $env:HOB_APP_FOLDER; $launcher = $folder + $env:HOB_APP_LAUNCHER;
   function Programs { Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath } };
   function App { Programs | Where-Object { $_.ExecutablePath.StartsWith($folder + 'erts-', 'OrdinalIgnoreCase')
@@ -328,10 +389,10 @@ defmodule HobDev.Release.Windows.Files do
   for ($i = 0; $i -lt 20 -and (App); $i++) {
   App | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
   | Where-Object { $_.MainWindowHandle -ne 0 -and $asked -notcontains $_.MainWindowHandle }
-  | ForEach-Object { $asked += $_.MainWindowHandle; [void]$_.CloseMainWindow() };
+  | ForEach-Object { $asked += $_.MainWindowHandle; try { [void]$_.CloseMainWindow() } catch [InvalidOperationException] { } };
   Start-Sleep -Milliseconds 500 };
   App | Stop; Start-Sleep -Milliseconds 500;
-  if (App) { exit 3 }
+  if (App) { exit 3 }; exit 4
   """
 
   defp stop_app do
@@ -388,7 +449,8 @@ defmodule HobDev.Release.Windows.Files do
         {:ok, manifest(app, version, publisher, opts)}
       else
         {:error,
-         "an MSIX publisher is a certificate's subject like CN=Example Co, not #{publisher}"}
+         "An MSIX publisher is a certificate's subject like CN=Example Co, not " <>
+           "#{inspect(publisher)}."}
       end
     end
   end
@@ -399,8 +461,8 @@ defmodule HobDev.Release.Windows.Files do
       :ok
     else
       {:error,
-       "an MSIX identity name is 3 to 50 letters, digits, dots and dashes, not #{name}: " <>
-         "pass :identity_name"}
+       "An MSIX identity name is 3 to 50 letters, digits, dots and dashes, not " <>
+         "#{inspect(name)}. Pass :identity_name."}
     end
   end
 

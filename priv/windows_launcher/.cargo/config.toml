@@ -1,4 +1,0 @@
-# Link the C runtime statically: the launcher runs before anything has made sure that the VC++
-# runtime DLLs can be found.
-[target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]

@@ -13,8 +13,8 @@ defmodule HobDev.Release.Windows do
 
   @crt ~w(msvcp140.dll vcruntime140.dll vcruntime140_1.dll)
 
-  # None of these but cargo puts itself on the PATH, so each is also looked for where its own
-  # installer puts it.
+  # Only cargo puts itself on the PATH. The others are looked for where their installers put them,
+  # and first there: something else on the PATH may be called signtool too.
   @tools %{
     cargo: {"cargo", [], "Install Rust with its MSVC toolchain from https://rustup.rs"},
     rcedit:
@@ -54,20 +54,26 @@ defmodule HobDev.Release.Windows do
   def package(%App{} = app, output_dir, opts \\ []) do
     opts = Keyword.validate!(opts, scope: :user, sign: nil, tools: %{})
     tools = opts[:tools]
-    output_dir = Path.expand(output_dir)
-    folder = Path.join(output_dir, Files.file_name(app))
+    folder = output_dir |> Path.expand() |> Path.join(Files.file_name(app))
+    # Not in output_dir, where it could meet an app of the same name, or the release.
+    build = Path.join(System.tmp_dir!(), "hob-launcher-#{System.pid()}")
 
-    with {:ok, _rcedit} <- find_tool(:rcedit, tools),
-         {:ok, _iscc} <- find_tool(:iscc, tools),
-         {:ok, crt} <- vc_runtime(tools),
-         {:ok, launcher} <- build_launcher(app, Path.join(output_dir, "launcher"), tools),
-         :ok <- stage(app, folder, launcher, crt),
-         :ok <- brand(app, folder, tools),
-         :ok <- sign_all(programs(app, folder), opts[:sign]),
-         {:ok, zip} <- zip(folder, folder <> "-windows-x64.zip"),
-         {:ok, installer} <- build_installer(app, folder, opts[:scope], tools),
-         :ok <- sign_all([installer], opts[:sign]) do
-      {:ok, %{folder: folder, zip: zip, installer: installer}}
+    try do
+      with {:ok, _erts} <- check(app, folder),
+           {:ok, _rcedit} <- find_tool(:rcedit, tools),
+           {:ok, _iscc} <- find_tool(:iscc, tools),
+           {:ok, crt} <- vc_runtime(tools),
+           {:ok, launcher} <- build_launcher(app, build, tools),
+           :ok <- stage(app, folder, launcher, crt),
+           :ok <- brand(app, folder, tools),
+           :ok <- sign_all(programs(app, folder), opts[:sign]),
+           {:ok, zip} <- zip(folder, folder <> "-windows-x64.zip"),
+           {:ok, installer} <- build_installer(app, folder, opts[:scope], tools),
+           :ok <- sign_all([installer], opts[:sign]) do
+        {:ok, %{folder: folder, zip: zip, installer: installer}}
+      end
+    after
+      File.rm_rf(build)
     end
   end
 
@@ -84,25 +90,19 @@ defmodule HobDev.Release.Windows do
   an app with a window, the launcher named after the app, its icon, and the VC++ runtime.
 
   `launcher` is what `build_launcher/3` returned and `crt` what `vc_runtime/1` did. An earlier
-  stage in `folder` is replaced; a folder with anything else in it is refused.
+  stage of this app in `folder` is replaced; a folder with anything else in it is refused.
   """
   @spec stage(App.t(), Path.t(), Path.t(), Path.t()) :: :ok | {:error, String.t()}
   def stage(%App{} = app, folder, launcher, crt) do
-    icon = Path.join(app.icons_dir, "icon.ico")
     runtime = Enum.map(@crt, &Path.join(crt, &1))
 
-    with :ok <- Files.check(app),
-         {:ok, erts} <- check_release(app),
-         :ok <- check_files([launcher, icon | runtime]),
-         :ok <- check_folder(folder, app.release_dir),
+    with {:ok, erts} <- check(app, folder),
+         :ok <- check_files([launcher | runtime]),
          version_dir = Path.join("releases", app.version),
          elixir_bat = Path.join(version_dir, "elixir.bat"),
          {:ok, patched} <-
-           Files.elixir_bat(app, File.read!(Path.join(app.release_dir, elixir_bat))) do
-      File.rm_rf!(folder)
-      File.mkdir_p!(folder)
-      # Links are followed, so that nothing below reaches back into the release.
-      File.cp_r!(app.release_dir, folder, dereference_symlinks: true)
+           Files.elixir_bat(app, File.read!(Path.join(app.release_dir, elixir_bat))),
+         :ok <- copy_release(app, folder) do
       folder |> files() |> Files.unwanted() |> Enum.each(&File.rm!(Path.join(folder, &1)))
 
       erts_bin = Path.join([folder, "erts-" <> erts, "bin"])
@@ -114,10 +114,35 @@ defmodule HobDev.Release.Windows do
       env_bat = Path.join([folder, version_dir, "env.bat"])
       File.write!(env_bat, Files.env_bat(app, File.read!(env_bat)))
       File.write!(Path.join(folder, elixir_bat), patched)
-      File.write!(Path.join(folder, "launcher.cfg"), Files.launcher_config(app))
       File.cp!(launcher, Path.join(folder, Files.file_name(app) <> ".exe"))
-      File.cp!(icon, Path.join(folder, Files.file_name(app) <> ".ico"))
+      File.cp!(icon(app), Path.join(folder, Files.file_name(app) <> ".ico"))
       check_path_lengths(app, folder)
+    end
+  end
+
+  defp icon(app), do: Path.join(app.icons_dir, "icon.ico")
+
+  # Everything that can be known before anything is written.
+  defp check(app, folder) do
+    with :ok <- Files.check(app),
+         {:ok, erts} <- check_release(app),
+         :ok <- check_files([icon(app)]),
+         :ok <- check_folder(app, folder),
+         :ok <- check_links(app.release_dir, [real_path(app.release_dir)]) do
+      {:ok, erts}
+    end
+  end
+
+  defp copy_release(app, folder) do
+    File.rm_rf!(folder)
+    File.mkdir_p!(folder)
+    # First, so that a copy that is cut short is known for ours and can be replaced.
+    File.write!(Path.join(folder, "launcher.cfg"), Files.launcher_config(app))
+
+    # Links are followed, so that nothing done to the copy reaches back into the release.
+    case File.cp_r(app.release_dir, folder, dereference_symlinks: true) do
+      {:ok, _copied} -> :ok
+      {:error, reason, path} -> {:error, "Can't copy #{path}: #{:file.format_error(reason)}."}
     end
   end
 
@@ -134,7 +159,7 @@ defmodule HobDev.Release.Windows do
            ]) do
       if File.exists?(Path.join(erts_bin, otp_app <> ".exe")) do
         {:error,
-         "Erlang has a program called #{otp_app}.exe already: the release needs another name"}
+         "Erlang has a program called #{otp_app}.exe already. Give the release another name."}
       else
         {:ok, erts}
       end
@@ -148,46 +173,89 @@ defmodule HobDev.Release.Windows do
          [erts, version] <- String.split(data) do
       {:ok, erts, version}
     else
-      _missing_or_odd -> {:error, "no release in #{release}: #{path} doesn't name one"}
+      _missing_or_odd -> {:error, "There is no release in #{release}: #{path} doesn't name one."}
     end
   end
 
   defp check_version(version, version), do: :ok
 
   defp check_version(release_version, version),
-    do: {:error, "the release is version #{release_version}, not #{version}: build it again"}
+    do: {:error, "The release is version #{release_version}, not #{version}. Build it again."}
 
   defp check_windows(erl) do
     if File.regular?(erl),
       do: :ok,
-      else: {:error, "not a Windows release: it has no #{erl}. Run mix release on Windows"}
+      else:
+        {:error, "This isn't a Windows release: it has no #{erl}. Run mix release on Windows."}
   end
 
   defp check_files(paths) do
     case Enum.reject(paths, &File.regular?/1) do
       [] -> :ok
-      missing -> {:error, "missing: #{Enum.join(missing, ", ")}"}
+      missing -> {:error, "Missing: #{Enum.join(missing, ", ")}."}
     end
   end
 
-  # What is there gets deleted, so it has to be ours, and neither hold the release nor be in it.
-  defp check_folder(folder, release) do
+  # Copying follows links, and two links to a folder they are in would be copied until the disk is
+  # full. `above` is the folder and all it is in, as they are really called.
+  defp check_links(folder, above) do
+    folder
+    |> File.ls!()
+    |> Enum.find_value(:ok, fn name ->
+      path = Path.join(folder, name)
+      real = if File.dir?(path), do: real_path(path)
+
+      cond do
+        not File.exists?(path) -> {:error, "#{path} is a link that leads nowhere."}
+        is_nil(real) -> nil
+        real in above -> {:error, "#{path} is a link back to a folder it is in."}
+        true -> with :ok <- check_links(path, [real | above]), do: nil
+      end
+    end)
+  end
+
+  # What is there gets deleted, so it has to be this app's, and neither hold the release nor be in
+  # it.
+  defp check_folder(app, folder) do
     [folder_parts, release_parts] =
-      for path <- [folder, release],
-          do: path |> Path.expand() |> String.downcase() |> Path.split()
+      for path <- [folder, app.release_dir],
+          do: path |> real_path() |> String.downcase() |> Path.split()
 
     cond do
       List.starts_with?(folder_parts, release_parts) or
           List.starts_with?(release_parts, folder_parts) ->
-        {:error, "#{folder} and the release in #{release} overlap"}
+        {:error,
+         "#{folder} and the release in #{app.release_dir} overlap. Choose another folder."}
 
-      File.exists?(Path.join(folder, "launcher.cfg")) or
-          File.ls(folder) in [{:error, :enoent}, {:ok, []}] ->
+      File.ls(folder) in [{:error, :enoent}, {:ok, []}] or earlier_stage?(app, folder) ->
         :ok
 
       true ->
-        {:error, "#{folder} holds something else: remove it, or choose another place"}
+        {:error,
+         "#{folder} holds something other than this app. Remove it, or choose another folder."}
     end
+  end
+
+  defp earlier_stage?(app, folder) do
+    case File.read(Path.join(folder, "launcher.cfg")) do
+      {:ok, config} -> Files.launcher_config_of?(app, config)
+      {:error, _reason} -> false
+    end
+  end
+
+  # `path` with its links followed as far as it exists. A link that leads nowhere, or round in a
+  # circle, is left as it is.
+  defp real_path(path) do
+    [root | names] = path |> Path.expand() |> Path.split()
+
+    Enum.reduce(names, root, fn name, above ->
+      path = Path.join(above, name)
+
+      case File.exists?(path) and File.read_link(path) do
+        {:ok, target} -> target |> Path.expand(above) |> real_path()
+        _not_a_link -> path
+      end
+    end)
   end
 
   # Neither Explorer nor Inno Setup can be relied on past 259 characters. Measured where the
@@ -200,7 +268,7 @@ defmodule HobDev.Release.Windows do
 
     case Enum.filter(files(folder), &(utf16_length(base <> &1) > 259)) do
       [] -> :ok
-      long -> {:error, "too long a path for Windows once installed: #{Enum.join(long, ", ")}"}
+      long -> {:error, "Too long a path for Windows once installed: #{Enum.join(long, ", ")}."}
     end
   end
 
@@ -226,7 +294,7 @@ defmodule HobDev.Release.Windows do
 
     case :zip.create(String.to_charlist(zip), names, cwd: String.to_charlist(folder)) do
       {:ok, _zip} -> {:ok, zip}
-      {:error, reason} -> {:error, "can't write #{zip}: #{inspect(reason)}"}
+      {:error, reason} -> {:error, "Can't write #{zip}: #{inspect(reason)}."}
     end
   end
 
@@ -244,13 +312,16 @@ defmodule HobDev.Release.Windows do
     with {:ok, version} <- Files.version(app.version),
          {:ok, cargo} <- find_tool(:cargo, tools),
          env = [
-           {"HOB_LAUNCHER_ICON", Path.expand(Path.join(app.icons_dir, "icon.ico"))},
+           {"HOB_LAUNCHER_ICON", Path.expand(icon(app))},
            {"HOB_LAUNCHER_NAME", app.name},
            {"HOB_LAUNCHER_PUBLISHER", app.publisher},
-           {"HOB_LAUNCHER_VERSION", version}
+           {"HOB_LAUNCHER_VERSION", version},
+           # The C runtime is linked in: the package has its DLLs beside the emulator, where the
+           # launcher doesn't look. Here and not in a .cargo/config.toml, which cargo ignores as
+           # soon as the environment has either of these.
+           {"RUSTFLAGS", "-C target-feature=+crt-static"},
+           {"CARGO_ENCODED_RUSTFLAGS", nil}
          ],
-         # Its .cargo/config.toml counts only when cargo runs there. The build goes elsewhere:
-         # this folder belongs to the hob_dev dependency.
          source = Application.app_dir(:hob_dev, "priv/windows_launcher"),
          args = ["build", "--release", "--locked", "--target-dir", target_dir],
          :ok <- produce(launcher, cargo, args, cd: source, env: env) do
@@ -266,7 +337,7 @@ defmodule HobDev.Release.Windows do
     with {:ok, vswhere} <- find_tool(:vswhere, tools),
          {:ok, output} <- run(vswhere, ["-latest", "-products", "*", "-find", pattern]) do
       case String.split(output, ~r/\R/, trim: true) do
-        [] -> {:error, "Visual Studio has no VC++ runtime. #{hint(:vswhere)}"}
+        [] -> {:error, "Visual Studio has no VC++ runtime. #{hint(:vswhere)}."}
         folders -> {:ok, List.last(folders)}
       end
     end
@@ -298,7 +369,7 @@ defmodule HobDev.Release.Windows do
          {:ok, _output} <- run(rcedit, args) do
       if String.contains?(File.read!(program), utf16(app.name)),
         do: :ok,
-        else: {:error, "rcedit reported success, but #{program} doesn't carry the app's name"}
+        else: {:error, "rcedit reported success, but #{program} doesn't carry the app's name."}
     end
   end
 
@@ -310,7 +381,7 @@ defmodule HobDev.Release.Windows do
       with {:ok, signtool} <- find_tool(:signtool, tools),
            {:ok, _output} <- run(signtool, ["remove", "/s", program]) do
         if signed?(program),
-          do: {:error, "signtool reported success, but #{program} is still signed"},
+          do: {:error, "signtool reported success, but #{program} is still signed."},
           else: :ok
       end
     else
@@ -343,16 +414,16 @@ defmodule HobDev.Release.Windows do
   def sign(file, [program | args] = command) do
     cond do
       not Enum.any?(args, &String.contains?(&1, "{file}")) ->
-        {:error, "the signing command has no {file}: #{Enum.join(command, " ")}"}
+        {:error, "The signing command has no {file}: #{Enum.join(command, " ")}"}
 
       is_nil(System.find_executable(program)) ->
-        {:error, "the signing command #{program} was not found"}
+        {:error, "The signing command #{program} was not found."}
 
       true ->
         with {:ok, _output} <- run(program, Enum.map(args, &String.replace(&1, "{file}", file))) do
           if Path.extname(file) != ".exe" or signed?(file),
             do: :ok,
-            else: {:error, "#{program} reported success, but #{file} is not signed"}
+            else: {:error, "#{program} reported success, but #{file} is not signed."}
         end
     end
   end
@@ -406,11 +477,14 @@ defmodule HobDev.Release.Windows do
       %{^tool => path} ->
         # Some run in another folder.
         path = Path.expand(path)
-        if File.regular?(path), do: {:ok, path}, else: {:error, "no #{program} at #{path}"}
+
+        if File.regular?(path),
+          do: {:ok, path},
+          else: {:error, "There is no #{program} at #{path}."}
 
       %{} ->
-        case System.find_executable(program) || newest(places) do
-          nil -> {:error, "#{program} not found. #{hint}"}
+        case newest(places) || System.find_executable(program) do
+          nil -> {:error, "#{program} not found. #{hint}."}
           path -> {:ok, path}
         end
     end
