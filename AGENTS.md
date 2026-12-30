@@ -70,13 +70,14 @@ HOB_CHECKOUT=../hob mix test --only e2e
 On Linux give them a display of their own and the software renderer, or they open windows on yours:
 
 ```bash
-HOB_CHECKOUT=../hob LIBGL_ALWAYS_SOFTWARE=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
+HOB_CHECKOUT=../hob XDG_RUNTIME_DIR=$(mktemp -d) LIBGL_ALWAYS_SOFTWARE=1 \
+  VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
   env -u WAYLAND_DISPLAY xvfb-run -a dbus-run-session -- mix test --only e2e
 ```
 
 The name of the `lvp_icd` file differs between distributions. The accessibility tests are for one system
 each: `os_a11y_atspi_e2e_test.exs` runs on Linux with `at-spi2-core`, `os_a11y_e2e_test.exs` on Windows.
-The rest runs on all three. Without `HOB_CHECKOUT` the tests fail; they don't skip.
+The rest is written for all three; hob ran it on Linux and macOS, never on Windows. Without `HOB_CHECKOUT` the tests fail; they don't skip.
 
 ### The hob dependency
 

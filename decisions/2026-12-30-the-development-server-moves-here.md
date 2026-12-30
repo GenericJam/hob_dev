@@ -28,8 +28,11 @@ flows, so this repository now depends on hob, and hob isn't on Hex.
 
 ## Consequences
 
-- hob's CI no longer sees a change to the inspector that breaks these tools. It shows here, when the
-  pinned commit moves.
+- Until hob deletes its `apps/hob_dev`, there are two copies. Changes go into this one.
+- After that, hob's CI no longer sees a change to the inspector that breaks these tools. It shows here,
+  when the pinned commit moves.
+- hob's Credo limits complexity and nesting; this repository's `.credo.exs` lists its checks and has
+  neither. Three functions here and one in a test script are over hob's limits, as they were there.
 - An app chooses the hob it runs with (`override: true`), so hob_dev can meet a hob it wasn't tested with.
   The inspector describes its own commands to the server, which softens this but doesn't remove it.
 - hob_dev can't be published on Hex before hob is: `mix hex.build` refuses a git dependency.

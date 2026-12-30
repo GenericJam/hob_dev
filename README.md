@@ -11,9 +11,8 @@ hob_dev is to hob what mob_dev is to mob.
 - `mix hob.server`, `hob.smoke`, `hob.monkey`, `hob.record` and `hob.gen.flow_test` start, drive and
   test hob apps on this machine; see
   [docs/dev-server.md](https://github.com/GenericJam/hob_dev/blob/main/docs/dev-server.md). They came
-  from hob's repository, where they ran on Linux, Windows and macOS. **Since the move they
-  have run on Linux only.**
-
+  from hob's repository. They are written for Linux, Windows and macOS, but **since the move they have
+  run on Linux only.**
 - `HobDev.Release.MacOS` makes a macOS app bundle from a finished `mix release`, with the steps to
   sign, notarize and wrap it. It works on a Mac with a signature for that Mac only. **Signing for
   other Macs and notarizing haven't been tried yet**; see
@@ -39,7 +38,7 @@ You would want hob_dev if you write a hob app and want to:
 
 - let a coding agent start the app, click and type in it, and see the result;
 - keep a set of recorded flows that must still work before you release;
-- work at one computer and see your change on Linux, Windows and macOS.
+- work at one computer and see your change on Linux, Windows and macOS (planned).
 
 ### Only for development
 

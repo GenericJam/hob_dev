@@ -46,7 +46,7 @@ apps, drive them, and later push code to other machines.
 - **The development server and dashboard:** access without the token, listeners
   bound more widely than intended, and requests that a web page in the
   developer's browser can make to them.
-- **Pushing code to a target,** once it exists: a host program that accepts code
+- **Pushing code to a target:** a host program that accepts code
   or commands from someone it shouldn't, and leaked or predictable credentials.
 - **Data that comes from an app, a target or a recorded file:** unsafe handling
   in the dashboard, trace viewer or flow runner.
