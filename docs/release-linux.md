@@ -24,9 +24,19 @@ Every library that a file in the release needs has to be in the release, where t
 it, or in a Debian package. One that is only on the build machine is an error, with its name. A
 library that you ship goes beside its user, which is linked with `-Wl,-rpath,'$ORIGIN'`.
 
-Erlang distribution is off in the packaged app: no epmd, no node name. A release whose
-`rel/env.sh.eex` or `rel/vm.args.eex` turns it on is refused, and what the person's own environment
-sets for Erlang (`ERL_FLAGS` and the like) is ignored.
+### Erlang distribution
+
+The packaged app never starts with a node name, so other programs can't connect to it:
+
+- **Overridden:** `launch` sets `RELEASE_DISTRIBUTION=none`, and clears every `RELEASE_*`, `ERL_*` and
+  `ELIXIR_*` variable that it inherits, harmless ones such as `ERL_MAX_PORTS` too. What the app needs
+  goes in `rel/env.sh.eex` or `rel/vm.args.eex`, which are read after that.
+- **Refused at each start:** `erts-*/bin/erl` asks `erlexec` for the final arguments, after `env.sh`,
+  `vm.args`, the files it includes and `ERL_FLAGS`. With `-name` or `-sname` among them it stops.
+- **Refused when packaging:** the same check, by running the packaged copy's `launch` up to where
+  Erlang would start. This runs your `env.sh`, in an empty home folder.
+
+The app's own code can still call `Node.start/2`. That isn't checked.
 
 ## What is in them
 
@@ -67,7 +77,7 @@ tar -xzf my_notes-1.2.0-linux-x64.tar.gz
 `install.sh` over an earlier version replaces it; close the app first. It changes nothing and says
 why when it finds:
 
-- a file it didn't put there, where it has to put one;
+- anything it didn't put there, at a path it has to use. A link there is never followed;
 - a folder with `%`, `=`, `\` or a control character in its name, where the app wouldn't start.
 
 `uninstall.sh` takes no folder, as it knows its own. It removes the files that were installed, and the
@@ -78,6 +88,10 @@ Everything is really in the hidden `lib/.<id>/`, and `lib/my_notes` is a link in
 `install.sh` fails or is killed, the old version or the new one is there, whole. Running either script
 again clears up what the last run left. If `uninstall.sh` is killed in its last moment, it is gone
 itself: then a small hidden folder can stay until `install.sh` runs again, or an empty `lib/`.
+That folder is the app's. What you add in its `a` or `b` goes with the next update.
+
+Two runs at once take turns, by a lock on `lib/`. It ends with the script, also when that is killed.
+A few network drives have no such locks; the scripts say so and go on.
 
 ## AppImage and Flatpak
 
@@ -97,7 +111,8 @@ Neither is made. What each would take:
 Checked on Pop!_OS 22.04, x86-64, with a small release that has no window: the `.deb` unpacked with
 `dpkg-deb` and started from a read-only folder; the tarball installed, started from its menu entry
 with `gio launch`, updated and removed, also in a folder with spaces, quotes and `$` in its name. The
-tests stop both scripts before, in and at every command that changes something.
+tests kill both scripts before every command that changes something and halfway through copies and
+deletions, and make each of those commands fail.
 
 Not checked: installing the `.deb` with `apt`, a window and its dock icon, arm64, `lintian`, and
 other distributions. `lintian` is expected to object to `/opt`, which Debian keeps for others.

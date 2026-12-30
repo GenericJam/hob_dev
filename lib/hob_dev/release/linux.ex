@@ -9,21 +9,25 @@ defmodule HobDev.Release.Linux do
 
   @required_tools %{
     "dpkg-deb" => "dpkg",
+    "dpkg-query" => "dpkg",
     "dpkg-shlibdeps" => "dpkg-dev",
     "readelf" => "binutils",
     "strip" => "binutils",
     "tar" => "tar"
   }
 
-  # The machine number in a program's ELF header, with Debian's name for it and the one in the
-  # tarball's name. GPUI has no builds for others.
-  @machines %{0x3E => {"amd64", "x64"}, 0xB7 => {"arm64", "arm64"}}
+  # The machine number in a program's ELF header, with Debian's name for it, the one in the
+  # tarball's name and the one of the folder with its libraries. GPUI has no builds for others.
+  @machines %{
+    0x3E => {"amd64", "x64", "x86_64-linux-gnu"},
+    0xB7 => {"arm64", "arm64", "aarch64-linux-gnu"}
+  }
 
   @type result :: %{
           deb: Path.t(),
           tarball: Path.t(),
           depends: String.t(),
-          glibc: String.t() | nil,
+          glibc: String.t(),
           warnings: [String.t()]
         }
 
@@ -56,6 +60,10 @@ defmodule HobDev.Release.Linux do
          {:ok, result} <- build(app, %{erts: erts, arch: arch, icons: icons}, output_dir, opts) do
       {:ok, update_in(result.warnings, &(maintainer_warnings ++ &1))}
     end
+  rescue
+    # A full disk, a folder that may not be read, a release with files missing.
+    error in [File.Error, File.CopyError, File.RenameError, File.LinkError] ->
+      {:error, Exception.message(error)}
   end
 
   # -- What is checked first ------------------------------------------------------------------
@@ -128,12 +136,6 @@ defmodule HobDev.Release.Linux do
           {:error,
            "#{dir} has no Erlang of its own. Leave include_erts on: people don't have Erlang."}
 
-        file = distribution_on(Path.join([dir, "releases", version])) ->
-          {:error,
-           "The release's #{file} turns Erlang distribution on, which opens the app to other " <>
-             "programs. In rel/env.sh.eex, set RELEASE_DISTRIBUTION=none or leave it out; in " <>
-             "rel/vm.args.eex, leave out -name and -sname."}
-
         true ->
           {:ok, erts}
       end
@@ -162,18 +164,6 @@ defmodule HobDev.Release.Linux do
           do: "releases/" <> name
 
     Enum.sort(erts_folders ++ libraries ++ releases)
-  end
-
-  # Both are read after `launch` has set RELEASE_DISTRIBUTION=none, so they could turn it on again.
-  defp distribution_on(dir) do
-    setting = ~r/^[^#\n]*RELEASE_DISTRIBUTION=["']?(?:\$\{RELEASE_DISTRIBUTION:?-)?(\w*)/m
-    env_sh = File.read!(Path.join(dir, "env.sh"))
-
-    cond do
-      Enum.any?(Regex.scan(setting, env_sh), fn [_line, value] -> value != "none" end) -> "env.sh"
-      File.read!(Path.join(dir, "vm.args")) =~ ~r/^([^#\n]*\s)?-s?name\s/m -> "vm.args"
-      true -> nil
-    end
   end
 
   # Read from the file rather than asked of this machine, which may only be packaging it.
@@ -217,45 +207,86 @@ defmodule HobDev.Release.Linux do
     # Beside the results, so that putting them in place is a rename.
     unique = "#{System.pid()}-#{System.unique_integer([:positive])}"
     staging = Path.join(output_dir, ".#{app.otp_app}-#{unique}")
-    {debian_arch, tarball_arch} = found.arch
-    deb_root = Path.join(staging, "deb")
-    release = Path.join([deb_root, "opt", app.otp_app])
+    {debian_arch, tarball_arch, _triplet} = found.arch
     stem = "#{app.otp_app}-#{app.version}-linux-#{tarball_arch}"
 
     deb =
       "#{Files.package_name(app)}_#{Files.debian_version(app.version)}_#{debian_arch}.deb"
 
-    File.mkdir!(staging)
+    packages = [deb, stem <> ".tar.gz"]
 
-    try do
-      with :ok <- copy_release(app, found.erts, release),
-           {:ok, share_warnings} <- write_share(app, found.icons, Path.join(deb_root, "usr")),
-           plain_modes!(deb_root),
-           programs = elf_files(release),
-           strip_warnings = strip(programs, release),
-           {:ok, glibc} <- check_glibc(programs, release, opts[:max_glibc]),
-           {:ok, depends} <- shared_library_packages(app, debian_arch, programs, deb_root),
-           control = %{arch: debian_arch, depends: depends, maintainer: opts[:maintainer]},
-           {:ok, _output} <- build_deb(app, control, deb_root, Path.join(staging, deb)),
-           {:ok, _output} <- build_tarball(app, deb_root, Path.join(staging, stem)) do
-        {:ok,
-         %{
-           deb: put_in_place!(staging, deb),
-           tarball: put_in_place!(staging, stem <> ".tar.gz"),
-           depends: depends,
-           glibc: glibc,
-           warnings: share_warnings ++ strip_warnings
-         }}
-      end
-    after
-      File.rm_rf!(staging)
+    # A folder by one of these names would only be noticed at the end, with the other one made.
+    case Enum.find(packages, &File.dir?(Path.join(output_dir, &1))) do
+      nil ->
+        try do
+          File.mkdir!(staging)
+
+          with {:ok, result} <- fill(app, found, staging, packages, opts) do
+            [deb, tarball] =
+              for name <- packages do
+                File.rename!(Path.join(staging, name), Path.join(output_dir, name))
+                Path.join(output_dir, name)
+              end
+
+            {:ok, Map.merge(result, %{deb: deb, tarball: tarball})}
+          end
+        after
+          File.rm_rf!(staging)
+        end
+
+      folder ->
+        {:error, "#{Path.join(output_dir, folder)} is a folder. Remove it first."}
     end
   end
 
-  defp put_in_place!(staging, name) do
-    target = Path.join(Path.dirname(staging), name)
-    File.rename!(Path.join(staging, name), target)
-    target
+  # Makes both packages in `staging`.
+  defp fill(app, found, staging, [deb, tarball], opts) do
+    {arch, _tarball_arch, triplet} = found.arch
+    deb_root = Path.join(staging, "deb")
+    release = Path.join([deb_root, "opt", app.otp_app])
+    beam = Path.join([release, found.erts, "bin/beam.smp"])
+
+    with :ok <- copy_release(app, found.erts, release),
+         {:ok, share_warnings} <- write_share(app, found.icons, Path.join(deb_root, "usr")),
+         plain_modes!(deb_root),
+         :ok <- check_start(Path.join([release, found.erts, "bin"]), release, staging),
+         programs = elf_files(release),
+         strip_warnings = strip(programs, release),
+         {:ok, headers} <- headers(programs, beam),
+         {:ok, glibc} <- check_glibc(headers, release, opts[:max_glibc]),
+         :ok <- check_libraries(headers, deb_root, triplet),
+         {:ok, depends} <- shared_library_packages(app, arch, programs, deb_root),
+         control = %{arch: arch, depends: depends, maintainer: opts[:maintainer]},
+         {:ok, _output} <- build_deb(app, control, deb_root, Path.join(staging, deb)),
+         root = Path.join(staging, Path.basename(tarball, ".tar.gz")),
+         {:ok, _output} <- build_tarball(app, deb_root, root) do
+      {:ok, %{depends: depends, glibc: glibc, warnings: share_warnings ++ strip_warnings}}
+    end
+  end
+
+  # Starts the packaged copy as a person would, up to where Erlang would start. Reading env.sh and
+  # vm.args instead can't tell what they come to.
+  defp check_start(bin, release, staging) do
+    reached = "Erlang would start here, without distribution."
+    home = Path.join(staging, "home")
+    File.mkdir!(home)
+    File.rename!(Path.join(bin, "erl"), Path.join(bin, "erl-start"))
+    write!(Path.join(bin, "erl"), Files.erl_script("echo '#{reached}'"), 0o755)
+
+    # Nothing goes to the folders of whoever is packaging.
+    env = [{"HOME", home}, {"XDG_CACHE_HOME", nil}, {"XDG_RUNTIME_DIR", nil}]
+    result = run("timeout", ["60", Path.join(release, "launch")], env: env)
+    write!(Path.join(bin, "erl"), Files.erl_script(), 0o755)
+
+    case result do
+      {:ok, output} ->
+        if output =~ reached,
+          do: :ok,
+          else: {:error, "The release's start command doesn't start its Erlang:\n" <> output}
+
+      {:error, message} ->
+        {:error, "The packaged release doesn't start. " <> message}
+    end
   end
 
   defp copy_release(app, erts, target) do
@@ -364,38 +395,46 @@ defmodule HobDev.Release.Linux do
         do: message
   end
 
-  defp check_glibc(programs, release, limit) do
-    with {:ok, needs} <- glibc_needs(programs, release) do
-      too_new =
-        for {version, file} <- needs,
-            limit != nil and version_key(version) > version_key(limit),
-            do: "#{file} needs #{version}"
+  # What readelf says of each file: the libraries it needs, where it looks for them, and which
+  # glibc. Erlang's own program needs both, so silence about it means that the answer has changed
+  # and can't be trusted for the others.
+  defp headers(programs, beam) do
+    read =
+      Enum.reduce_while(programs, {:ok, %{}}, fn path, {:ok, headers} ->
+        case run("readelf", ["--dynamic", "--version-info", "--wide", path]) do
+          {:ok, output} -> {:cont, {:ok, Map.put(headers, path, output)}}
+          error -> {:halt, error}
+        end
+      end)
 
-      if too_new == [] do
-        {:ok, needs |> Enum.map(&elem(&1, 0)) |> newest()}
-      else
-        {:error,
-         "These need a newer glibc than #{limit}: #{Enum.join(too_new, ", ")}. " <>
-           "Build on a system with glibc #{limit} or older."}
-      end
+    with {:ok, headers} <- read do
+      if needed(headers[beam]) == [] or glibc_needed(headers[beam]) == nil,
+        do: {:error, "Can't read what beam.smp needs from readelf's answer:\n" <> headers[beam]},
+        else: {:ok, headers}
     end
   end
 
-  defp glibc_needs(programs, release) do
-    Enum.reduce_while(programs, {:ok, []}, fn path, {:ok, needs} ->
-      case run("readelf", ["--version-info", "--wide", path]) do
-        {:ok, output} ->
-          version = glibc_needed(output)
+  defp needed(header),
+    do: ~r/\(NEEDED\).*\[(.+)\]/ |> Regex.scan(header) |> Enum.map(&List.last/1)
 
-          needs =
-            if version, do: [{version, Path.relative_to(path, release)} | needs], else: needs
+  defp check_glibc(headers, release, limit) do
+    needs =
+      for {path, header} <- headers,
+          version = glibc_needed(header),
+          do: {version, Path.relative_to(path, release)}
 
-          {:cont, {:ok, needs}}
+    too_new =
+      for {version, file} <- needs,
+          limit != nil and version_key(version) > version_key(limit),
+          do: "#{file} needs #{version}"
 
-        error ->
-          {:halt, error}
-      end
-    end)
+    if too_new == [] do
+      {:ok, needs |> Enum.map(&elem(&1, 0)) |> newest()}
+    else
+      {:error,
+       "These need a newer glibc than #{limit}: #{Enum.join(too_new, ", ")}. " <>
+         "Build on a system with glibc #{limit} or older."}
+    end
   end
 
   @doc """
@@ -417,6 +456,82 @@ defmodule HobDev.Release.Linux do
 
   defp version_key(version), do: version |> String.split(".") |> Enum.map(&String.to_integer/1)
 
+  # Each library that a file needs, looked for where the loader would: along the file's own path
+  # and then in the system's folders. What is found has to be in the release or in a Debian
+  # package. dpkg-shlibdeps fails for some of the others, and only mentions the rest.
+  defp check_libraries(headers, deb_root, triplet) do
+    found =
+      for {path, header} <- headers,
+          library <- needed(header),
+          folders = search_path(header, path) ++ system_folders(triplet),
+          folder = Enum.find(folders, "", &File.exists?(Path.join(&1, library))),
+          do: {Path.join(folder, library), Path.relative_to(path, deb_root)}
+
+    libraries = found |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
+
+    with {:ok, provided} <- provided(libraries, deb_root) do
+      foreign =
+        for {library, file} <- found,
+            library not in provided,
+            do: "#{library}, which #{file} needs\n"
+
+      if foreign == [] do
+        :ok
+      else
+        {:error,
+         "Other computers don't have these libraries, which are neither where the release looks " <>
+           "for them nor in a Debian package:\n#{Enum.sort(foreign)}Ship each beside the file " <>
+           "that needs it, and link that file with -Wl,-rpath,'$ORIGIN'."}
+      end
+    end
+  end
+
+  defp search_path(header, path) do
+    for [_line, folders] <- Regex.scan(~r/\((?:RPATH|RUNPATH)\).*\[(.+)\]/, header),
+        folder <- String.split(folders, ":"),
+        folder = String.replace(folder, ["$ORIGIN", "${ORIGIN}"], Path.dirname(path)),
+        String.starts_with?(folder, "/"),
+        do: folder
+  end
+
+  defp system_folders(triplet) do
+    for folder <- ["/usr/local/lib", "/lib", "/usr/lib"], sub <- [triplet, ""], uniq: true do
+      Path.join(folder, sub)
+    end ++ ["/lib64", "/usr/lib64"]
+  end
+
+  # Those of `libraries` that are in the release or in a Debian package, links followed.
+  defp provided(libraries, deb_root) do
+    libraries = Enum.filter(libraries, &String.starts_with?(&1, "/"))
+
+    with {:ok, output} <- run("realpath", [deb_root | libraries]) do
+      [root | files] = String.split(output, "\n", trim: true)
+      # /lib is a link to /usr/lib on newer systems, and packages list either.
+      names = &[&1, String.replace_prefix(&1, "/usr/", "/"), "/usr" <> &1]
+      own? = &String.starts_with?(&1, root <> "/")
+      asked = files |> Enum.reject(own?) |> Enum.flat_map(names) |> Enum.uniq()
+      packaged = if asked == [], do: MapSet.new(), else: packaged(asked)
+
+      {:ok,
+       for {library, file} <- Enum.zip(libraries, files),
+           own?.(file) or Enum.any?(names.(file), &(&1 in packaged)) do
+         library
+       end}
+    end
+  end
+
+  # It fails when it doesn't know one of the files, and lists the others all the same, as
+  # `libc6:amd64: /lib/x86_64-linux-gnu/libc.so.6`.
+  defp packaged(files) do
+    {_result, output} = run("dpkg-query", ["--search" | files])
+
+    for line <- String.split(output, "\n"),
+        not String.starts_with?(line, "diversion "),
+        [_package, file] <- [String.split(line, ": ", parts: 2)],
+        into: MapSet.new(),
+        do: file
+  end
+
   # What goes in Depends. dpkg-shlibdeps wants to run beside a source package's debian/control,
   # and takes the folder with DEBIAN in it for the package: only then does it follow $ORIGIN, and
   # know which libraries the package brings itself.
@@ -431,42 +546,12 @@ defmodule HobDev.Release.Linux do
       0o644
     )
 
-    {result, output} = run("dpkg-shlibdeps", ["-v", "-O" | programs], cd: work)
-
-    case {foreign_libraries(output, deb_root), result} do
-      {[], :ok} ->
-        case Regex.run(~r/^shlibs:Depends=(.+)$/m, output) do
-          [_line, depends] -> {:ok, depends}
-          nil -> {:error, "dpkg-shlibdeps found no dependencies."}
-        end
-
-      {[], :error} ->
-        {:error, output}
-
-      {foreign, _result} ->
-        {:error,
-         "Other computers don't have these libraries, which are neither where the release looks " <>
-           "for them nor in a Debian package:\n#{Enum.join(foreign, "\n")}\nShip each beside the " <>
-           "file that needs it, and link that file with -Wl,-rpath,'$ORIGIN'."}
+    with {:ok, output} <- run("dpkg-shlibdeps", ["-O" | programs], cd: work) do
+      case Regex.run(~r/^shlibs:Depends=(.+)$/m, output) do
+        [_line, depends] -> {:ok, depends}
+        nil -> {:error, "dpkg-shlibdeps found no dependencies:\n" <> output}
+      end
     end
-  end
-
-  # dpkg-shlibdeps fails for some of these and only mentions others: a library without a version
-  # in its name, as libfoo.so. With -v it says of each file which library is in no package.
-  defp foreign_libraries(output, deb_root) do
-    not_found =
-      for [_text, library, file] <-
-            Regex.scan(~r/cannot find library (\S+) needed by (.+) \(ELF/, output),
-          do: "#{library}, which #{Path.relative_to(file, deb_root)} needs"
-
-    no_package =
-      for scanned <- output |> String.split(">> Scanning ") |> tl(),
-          [file | _rest] = String.split(scanned, " (for "),
-          [_text, library] <- Regex.scan(~r/No associated package found for (.+)$/m, scanned),
-          not String.starts_with?(library, deb_root <> "/"),
-          do: "#{library}, which #{Path.relative_to(file, deb_root)} needs"
-
-    Enum.uniq(not_found ++ no_package)
   end
 
   defp build_deb(app, control, root, deb) do
@@ -517,7 +602,10 @@ defmodule HobDev.Release.Linux do
 
   # In English, as their output is read here and in the messages.
   defp run(tool, args, opts \\ []) do
-    case System.cmd(tool, args, [stderr_to_stdout: true, env: [{"LC_ALL", "C"}]] ++ opts) do
+    {env, opts} = Keyword.pop(opts, :env, [])
+    opts = [stderr_to_stdout: true, env: [{"LC_ALL", "C"} | env]] ++ opts
+
+    case System.cmd(tool, args, opts) do
       {output, 0} -> {:ok, output}
       {output, status} -> {:error, "#{tool} failed (exit #{status}):\n#{String.trim(output)}"}
     end

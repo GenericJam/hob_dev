@@ -43,55 +43,146 @@ defmodule HobDev.Release.Linux.Files do
   ERL_CRASH_DUMP=$cache/erl_crash.dump
 
   # A desktop app has no use for Erlang distribution: no epmd, no node name, no cookie that
-  # would let another program control it.
+  # would let another program control it. bin/erl makes sure of it.
   RELEASE_DISTRIBUTION=none
   export RELEASE_TMP ERL_CRASH_DUMP RELEASE_DISTRIBUTION
 
   exec "$here/bin/$app" start
   """
 
+  # In place of the release's own erts-*/bin/erl, which becomes erl-start. env.sh, vm.args, the
+  # files that vm.args includes and half a dozen variables can all name a node, so none of them is
+  # read here: erlexec itself says what the emulator would get.
+  @erl ~S"""
+  #!/bin/sh
+  # Starts Erlang, unless that would start a node that other programs can connect to.
+  set -eu
+  here=$(dirname "$0")
+  arguments=$("$here/erl-start" -emu_args_exit "$@")
+  # What follows -extra is for the app.
+  if printf '%s\n' "$arguments" | sed '/^-extra$/q' | grep -qxE -e '-s?name'; then
+    echo "Not started: env.sh, vm.args or a variable turns Erlang distribution on (-name or -sname)." >&2
+    exit 1
+  fi
+  """
+
   # What install.sh and uninstall.sh share. Everything of theirs is in lib/.<identifier>:
   #
   #   a, b     the release, in one of the two; lib/<app> is a link to that one. install/ in it
   #            has a copy of each file that went to share/.
-  #   record   the prefix, then the folders that weren't there before
+  #   record   whose folder this is, the prefix, and the folders that weren't there before
+  #   temp     the path of the file that is being put somewhere else
   #
   # A link changes in one step, so an update that is stopped anywhere leaves the old version or
   # the new one, and whatever else is in there can go.
+  #
+  # The folder can't be made with its record in it, nor removed in one step. Around both there is
+  # lib/.<identifier>.claim, a link to nothing whose text says whose it is.
   @installer_common ~S"""
+  mark="install.sh of $id"
+  was= made= temp= current=
+
   fail() {
     printf '%s\n' "$1" >&2
     exit 1
   }
 
-  exists() { [ -e "$1" ] || [ -L "$1" ]; }
+  # The paths that are used in the folder $1.
+  below() {
+    prefix=$1
+    own=$prefix/lib/.$id
+    claim=$own.claim
+    home=$prefix/lib/$app
+    link=$prefix/bin/$app
+  }
+
+  free() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+
+  recorded() {
+    [ -f "$own/record" ] && [ ! -L "$own/record" ] && [ "$(head -n 1 "$own/record")" = "$mark" ]
+  }
+
+  # Whether these scripts put $1 there. The only place that decides it: what is neither ours nor
+  # free is never written to, replaced or removed. A link is looked at and never followed.
+  ours() {
+    case $1 in
+      "$claim") [ "$(readlink "$1")" = "$mark" ] ;;
+      "$own") [ -d "$1" ] && [ ! -L "$1" ] && { recorded || ours "$claim"; } ;;
+      "$own"/*) ours "$own" ;;
+      "$home") case $(readlink "$1") in ".$id/a" | ".$id/b") ;; *) return 1 ;; esac ;;
+      "$link")
+        case $(readlink "$1") in
+          "$home/launch" | "$was/lib/$app/launch") ;;
+          *) return 1 ;;
+        esac
+        ;;
+      # Written down before it was made. The name is looked at too, as a full disk can cut the
+      # path short, to that of a folder.
+      "$temp") case ${1##*/} in ".$id."??????????) ;; *) return 1 ;; esac ;;
+      # In share/: as it was put there. Otherwise it is the person's, also if it began as ours.
+      *)
+        [ -f "$1" ] && [ ! -L "$1" ] &&
+          { cmp -s "$1" "$own/a/install/${1#"$prefix"/}" ||
+            cmp -s "$1" "$own/b/install/${1#"$prefix"/}"; }
+        ;;
+    esac
+  }
+
+  remove() { if ours "$1"; then rm -rf "$1"; fi; }
+
+  # `put file SOURCE PATH` or `put link TEXT PATH`, in one step. What isn't ours stays.
+  put() {
+    free "$3" || ours "$3" || return 0
+    case $1 in
+      file) if [ ! -L "$3" ] && cmp -s "$2" "$3"; then return; fi ;;
+      link) if [ "$(readlink "$3")" = "$2" ]; then return; fi ;;
+    esac
+    mkdir -p "${3%/*}"
+    temp=$(mktemp -u "${3%/*}/.$id.XXXXXXXXXX")
+    printf '%s\n' "$temp" > "$own/temp"
+    if [ "$1" = link ]; then ln -sT "$2" "$temp"; else cp -T "$2" "$temp"; fi
+    mv -fT "$temp" "$3"
+    remove "$own/temp"
+  }
 
   # The files for share/ that the release in $1 brings.
   shared() {
     if [ -d "$1/install" ]; then (cd "$1/install" && find share -type f | LC_ALL=C sort); fi
   }
 
-  # Whether $1 below the prefix is as install.sh wrote it. Otherwise it is the person's, also if
-  # it began as ours.
-  ours() {
-    [ -f "$prefix/$1" ] && [ ! -L "$prefix/$1" ] &&
-      { cmp -s "$prefix/$1" "$own/a/install/$1" || cmp -s "$prefix/$1" "$own/b/install/$1"; }
+  # The folder may have been moved since a path was written down; then the path has too.
+  moved() {
+    while IFS= read -r path; do
+      case $path in "$was" | "$was"/*) path=$prefix${path#"$was"} ;; esac
+      printf '%s\n' "$path"
+    done
   }
 
-  our_link() {
-    case $(readlink "$link") in
-      "$prefix/lib/$app/launch" | "$was/lib/$app/launch") return 0 ;;
+  read_state() {
+    was=$prefix made= temp= current=
+    if recorded; then
+      was=$(sed -n 2p "$own/record")
+      made=$(sed 1,2d "$own/record" | moved)
+    fi
+    if ours "$own" && [ -f "$own/temp" ]; then temp=$(moved < "$own/temp"); fi
+    case $(readlink "$home") in
+      ".$id/a") current=a ;;
+      ".$id/b") current=b ;;
     esac
-    return 1
   }
 
-  # The folder may have been moved since; then the recorded paths have too.
-  read_record() {
-    was=$(head -n 1 "$own/record")
-    made=$(sed 1d "$own/record" | while IFS= read -r folder; do
-      case $folder in "$was"/*) folder=$prefix${folder#"$was"} ;; esac
-      printf '%s\n' "$folder"
-    done)
+  # One run at a time. The lock is on the folder lib/ itself: it leaves no file behind, and ends
+  # with the script however that ends. False if lib/ was removed in the meantime.
+  lock() {
+    exec 9< "$prefix/lib"
+    code=0
+    flock -w 60 9 2> /dev/null || code=$?
+    case $code in
+      0) [ "$prefix/lib" -ef "/proc/$$/fd/9" ] ;;
+      1) fail "Something else is being installed or removed in $prefix. Try again when it is done." ;;
+      # Some network drives have no locks for folders.
+      *) printf '%s\n' "$prefix/lib can't be locked. Don't run this twice at once." >&2 ;;
+    esac
   }
 
   # Deepest first. rmdir leaves a folder with something in it.
@@ -101,13 +192,28 @@ defmodule HobDev.Release.Linux.Files do
     done
   }
 
+  # Removes lib/.<identifier>, unless the person put something in it.
+  dismantle() {
+    if free "$claim"; then ln -sT "$mark" "$claim"; fi
+    for part in a b temp record.new record; do remove "$own/$part"; done
+    if ours "$own"; then
+      if [ -z "$(ls -A "$own")" ]; then
+        rmdir "$own"
+      else
+        printf '%s\n' "$own has files in it that aren't the app's. It stays."
+      fi
+    fi
+    remove "$claim"
+  }
+
   # Desktops look for new icons when the theme folder's time changes. A cache is refreshed but
   # never made: GTK trusts one that is there, and would miss the icons other apps add later.
   refresh_icons() {
     icons=$prefix/share/icons/hicolor
     if [ ! -d "$icons" ]; then return; fi
     touch "$icons"
-    if [ -f "$icons/icon-theme.cache" ] && command -v gtk-update-icon-cache > /dev/null; then
+    if [ -f "$icons/icon-theme.cache" ] && [ ! -L "$icons/icon-theme.cache" ] &&
+      command -v gtk-update-icon-cache > /dev/null; then
       gtk-update-icon-cache -q -f -t "$icons" || :
     fi
   }
@@ -117,84 +223,83 @@ defmodule HobDev.Release.Linux.Files do
   @install ~S"""
   # Installs the app for one user, without root: ./install.sh [folder], ~/.local by default.
   # Over an earlier version, it replaces it.
+  usage="Usage: ./install.sh [folder]"
+  if [ $# -gt 1 ]; then fail "$usage"; fi
   case ${1-$HOME/.local} in
-    "" | -*) fail "Usage: ./install.sh [folder]" ;;
+    "" | -*) fail "$usage" ;;
   esac
-  prefix=$(readlink -m -- "${1-$HOME/.local}")
-  prefix=${prefix%/}
+  target=$(readlink -m -- "${1-$HOME/.local}")
   # Folders the app wouldn't start from. The desktop entry format has no = in a program's path,
   # GNOME doesn't find a program with a % in it, however it is written, and the release's own
   # script reads \b and the like as escapes. A line break would end the Exec= line.
-  case ${1-}$prefix in
+  case ${1-}$target in
     *[%=\\[:cntrl:]]*) fail "Can't install into a folder with %, =, \\ or a line break in its name." ;;
   esac
-
+  if [ "$target" = / ]; then fail "Can't install into / itself. Choose a folder in it."; fi
+  below "$target"
   source=$(dirname "$(readlink -f "$0")")/$app
-  own=$prefix/lib/.$id
-  home=$prefix/lib/$app
-  link=$prefix/bin/$app
-  was=$prefix
-  made=
-  if [ -f "$own/record" ]; then read_record; fi
-  current=
-  case $(readlink "$home") in
-    ".$id/a") current=a ;;
-    ".$id/b") current=b ;;
-  esac
-  next=a
-  if [ "$current" = a ]; then next=b; fi
 
-  # Nothing is written before these checks.
-  free() { fail "$1 is there already, and this script didn't put it there. Nothing was changed."; }
-  if exists "$home" && [ -z "$current" ]; then free "$home"; fi
-  if exists "$link" && ! our_link; then free "$link"; fi
-  for file in $(shared "$source"); do
-    if exists "$prefix/$file" && ! ours "$file"; then
+  refuse() { fail "$1 is there already, and this script didn't put it there. Nothing was changed."; }
+
+  # Every path that this script will touch is free or ours, and every folder on the way to one is
+  # a folder or free. The way may lead through links, as from ~/.local/bin to ~/bin.
+  check() {
+    read_state
+    for path in "$claim" "$own" "$home" "$link"; do
+      free "$path" || ours "$path" || refuse "$path"
+    done
+    for file in $(shared "$source"); do
       # One that the installed version brought and the person changed stays as it is.
-      [ -n "$current" ] && [ -f "$own/$current/install/$file" ] || free "$prefix/$file"
-    fi
-  done
-
-  # Written down before any is made, for uninstall.sh to remove once they are empty.
-  made=$({
-    printf '%s\n' "$made"
-    for file in "lib/$app" "bin/$app" $(shared "$source") $(shared "$own/a") $(shared "$own/b"); do
+      free "$prefix/$file" || ours "$prefix/$file" ||
+        { [ -n "$current" ] && [ -f "$own/$current/install/$file" ]; } || refuse "$prefix/$file"
+    done
+    for file in "lib/$app" "bin/$app" $(shared "$source"); do
       folder=$prefix/${file%/*}
-      while [ -n "$folder" ] && [ ! -d "$folder" ]; do
+      while [ -n "$folder" ] && free "$folder"; do folder=${folder%/*}; done
+      [ -d "${folder:-/}" ] || refuse "$folder"
+    done
+  }
+
+  # The folders that have to be made for these files.
+  lacking() {
+    for file; do
+      folder=$prefix/${file%/*}
+      while [ -n "$folder" ] && free "$folder"; do
         printf '%s\n' "$folder"
         folder=${folder%/*}
       done
     done
+  }
+
+  check
+  while :; do
+    library=$(lacking "lib/$app")
+    mkdir -p "$prefix/lib"
+    if lock; then break; fi
+  done
+  # Again, as another run may just have ended.
+  check
+
+  next=a
+  if [ "$current" = a ]; then next=b; fi
+  # Written down before any is made, for uninstall.sh to remove once they are empty.
+  made=$({
+    printf '%s\n' "$made" "$library"
+    lacking "bin/$app" $(shared "$source") $(shared "$own/a") $(shared "$own/b")
   } | sed '/^$/d' | LC_ALL=C sort -ru)
   record() {
-    printf '%s\n' "$1" "$made" > "$own/record.new"
-    mv "$own/record.new" "$own/record"
+    printf '%s\n' "$mark" "$1" "$made" > "$own/record.new"
+    mv -fT "$own/record.new" "$own/record"
   }
 
   # Makes bin/ and share/ those of the release in $1, and removes the one in $2.
   settle() {
-    for file in $(shared "$own/$1"); do
-      folder=$prefix/${file%/*}
-      rm -f "$folder/.$id.new"
-      if ! exists "$prefix/$file" || ours "$file"; then
-        if ! cmp -s "$own/$1/install/$file" "$prefix/$file"; then
-          mkdir -p "$folder"
-          cp "$own/$1/install/$file" "$folder/.$id.new"
-          mv "$folder/.$id.new" "$prefix/$file"
-        fi
-      fi
-    done
-    if [ "$(readlink "$link")" != "$home/launch" ]; then
-      mkdir -p "$prefix/bin"
-      rm -f "$prefix/bin/.$id.new"
-      ln -s "$home/launch" "$prefix/bin/.$id.new"
-      mv -T "$prefix/bin/.$id.new" "$link"
-    fi
+    for file in $(shared "$own/$1"); do put file "$own/$1/install/$file" "$prefix/$file"; done
+    put link "$home/launch" "$link"
     for file in $(shared "$own/$2"); do
-      rm -f "$prefix/${file%/*}/.$id.new"
-      if [ ! -f "$own/$1/install/$file" ] && ours "$file"; then rm -f "$prefix/$file"; fi
+      if [ ! -f "$own/$1/install/$file" ]; then remove "$prefix/$file"; fi
     done
-    rm -rf "$own/$2"
+    remove "$own/$2"
     remove_folders
     refresh_icons
   }
@@ -202,25 +307,36 @@ defmodule HobDev.Release.Linux.Files do
   # A failure, a full disk for one, leaves what was there before.
   copying=
   undo() {
+    remove "$temp"
     if [ "$(readlink "$home")" = ".$id/$next" ]; then
       return
     elif [ -z "$current" ]; then
-      rm -rf "$own"
+      dismantle
       remove_folders
     elif [ -n "$copying" ]; then
-      rm -rf "$own/$next"
+      remove "$own/$next"
     fi
   }
   trap undo EXIT
   trap 'exit 1' HUP INT TERM
 
-  mkdir -p "$own"
+  if ! recorded; then
+    if free "$claim"; then ln -sT "$mark" "$claim"; fi
+    if free "$own"; then mkdir "$own"; fi
+  fi
   record "$was"
+  remove "$claim"
   # First what an earlier run didn't get to, if it was stopped.
-  if [ -n "$current" ]; then settle "$current" "$next"; else rm -rf "$own/a" "$own/b"; fi
+  remove "$temp"
+  if [ -n "$current" ]; then
+    settle "$current" "$next"
+  else
+    remove "$own/a"
+    remove "$own/b"
+  fi
 
   copying=yes
-  cp -R "$source" "$own/$next"
+  cp -RT "$source" "$own/$next"
   # Exec= quotes ", ` and $ with a backslash, and the file format doubles each backslash.
   entry=install/share/applications/$id.desktop
   quoted=$(printf '%s' "$link" | sed 's/["`$]/\\\\&/g') awk '
@@ -228,14 +344,13 @@ defmodule HobDev.Release.Linux.Files do
     { print }
   ' "$source/$entry" > "$own/$next/$entry"
 
-  rm -f "$own/link"
-  ln -s ".$id/$next" "$own/link"
-  mv -T "$own/link" "$home"
+  put link ".$id/$next" "$home"
   settle "$next" "${current:-b}"
   record "$prefix"
 
   for file in $(shared "$own/$next"); do
-    ours "$file" || printf '%s\n' "$prefix/$file was changed since it was installed. It stays as it is."
+    ours "$prefix/$file" ||
+      printf '%s\n' "$prefix/$file was changed since it was installed. It stays as it is."
   done
   printf '%s\n' "$name is installed. Start it from your applications, or with $link" \
     "To remove it, run $home/uninstall.sh"
@@ -244,35 +359,32 @@ defmodule HobDev.Release.Linux.Files do
   @uninstall ~S"""
   # Removes what install.sh installed. Settings, documents and logs stay.
   here=$(dirname "$(readlink -f "$0")")
+  absent="$name isn't installed in $here. Nothing was removed."
   own=${here%/*}
-  [ "${own##*/}" = ".$id" ] && [ -f "$own/record" ] ||
-    fail "$name isn't installed in $here. Nothing was removed."
-  prefix=$(head -n 1 "$own/record")
-  if [ ! "$prefix/lib/.$id" -ef "$own" ]; then prefix=${own%/lib/*}; fi
-  read_record
-  home=$prefix/lib/$app
-  link=$prefix/bin/$app
+  [ "${own##*/}" = ".$id" ] && recorded || fail "$absent"
+  prefix=$(sed -n 2p "$own/record")
+  if [ "$prefix/lib/.$id" -ef "$own" ]; then below "$prefix"; else below "${own%/lib/*}"; fi
+  [ -d "$prefix/lib" ] && lock && ours "$own" || fail "$absent"
+  free "$claim" || ours "$claim" || fail "$claim isn't this app's. Nothing was removed."
+  read_state
 
-  if our_link; then rm -f "$link"; fi
-  rm -f "$prefix/bin/.$id.new"
+  remove "$temp"
+  remove "$link"
   for file in $({ shared "$own/a"; shared "$own/b"; } | sort -u); do
-    rm -f "$prefix/${file%/*}/.$id.new"
-    if ours "$file"; then
-      rm -f "$prefix/$file"
-    elif exists "$prefix/$file"; then
+    remove "$prefix/$file"
+    free "$prefix/$file" ||
       printf '%s\n' "$prefix/$file was changed since it was installed. It stays: delete it if you don't need it."
-    fi
   done
   remove_folders
   refresh_icons
 
-  # This script and the copies in install/ go last, so that it can be run again if it is stopped.
-  find "$own" -mindepth 2 -maxdepth 2 ! -samefile "$here/uninstall.sh" ! -samefile "$here/install" \
-    -exec rm -rf {} +
-  case $(readlink "$home") in
-    ".$id/a" | ".$id/b") rm -f "$home" ;;
-  esac
-  rm -rf "$own"
+  # The person has only this script to call, so it goes last, with the copies it compares with.
+  if [ -n "$current" ]; then
+    find "$own" -mindepth 2 -maxdepth 2 ! -samefile "$own/$current/uninstall.sh" \
+      ! -samefile "$own/$current/install" -exec rm -rf {} +
+  fi
+  remove "$home"
+  dismantle
   remove_folders
 
   printf '%s\n' "$name is removed."
@@ -459,6 +571,13 @@ defmodule HobDev.Release.Linux.Files do
   @spec launch_script(App.t()) :: String.t()
   def launch_script(%App{} = app), do: "#!/bin/sh\nset -eu\napp=#{app.otp_app}\n" <> @launch
 
+  @doc """
+  `erts-*/bin/erl` of the packaged release: starts nothing that would have a node name. To try a
+  release without starting it, `command` is what runs instead of Erlang.
+  """
+  @spec erl_script(String.t()) :: String.t()
+  def erl_script(command \\ ~S(exec "$here/erl-start" "$@")), do: @erl <> command <> "\n"
+
   @doc "`install.sh`, at the root of the tarball beside the release."
   @spec install_script(App.t()) :: String.t()
   def install_script(%App{} = app), do: installer_start(app) <> @install
@@ -473,7 +592,7 @@ defmodule HobDev.Release.Linux.Files do
   defp installer_start(app) do
     """
     #!/bin/sh
-    set -eu
+    set -euf
     name=#{shell_quote(String.trim(app.name))}
     app=#{app.otp_app}
     id=#{app.identifier}

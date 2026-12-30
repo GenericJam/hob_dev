@@ -16,8 +16,11 @@ that runs as somebody else's user deletes folders, so what it may delete had to 
   `docs/release-linux.md` says what they would take.
 - **One start script, `launch`, inside the release,** with `bin/<app>` a link to it. The scripts
   before this found the release from the link's own place, and failed when `~/.local/bin` was itself a
-  link. It also turns distribution off and drops what the environment sets for Erlang. A release whose
-  `env.sh` or `vm.args` would turn distribution on again is refused.
+  link. It also turns distribution off and drops what the environment sets for Erlang.
+- **Distribution is checked by its effect.** `env.sh`, `vm.args`, the files that includes and five
+  variables can all name a node, and two reviews each found a spelling that a search had missed. So
+  `erl` in the package asks `erlexec -emu_args_exit` what it would start, and stops at a name.
+  Packaging runs the copy as far as that.
 - **`uninstall.sh` takes no folder.** An argument could name the wrong one, and an empty variable is
   one. It is installed with the app and finds the rest from its own place.
 - **All that `install.sh` owns is in `lib/.<identifier>/`:** the release in `a` or `b`, and a record of
@@ -27,7 +30,13 @@ that runs as somebody else's user deletes folders, so what it may delete had to 
 - **A file in `share/` is ours if it is what we wrote,** which a copy inside the release tells.
   Anything else there is the person's, also an entry of ours that they edited: it is never replaced or
   removed. A list of names wouldn't tell the two apart.
+- **One function, `ours`, decides what the scripts may write to or remove,** by what is at the path
+  itself: the text of a link, the first line of the record, the content of a file. A name proves
+  nothing, and links aren't followed. Everything is checked before the first change.
+- **The lock is `flock` on `lib/`** rather than a file or folder: it can't be left behind by a crash.
 - **A library that only the build machine has is an error,** not a warning: the app wouldn't start.
+  The packager looks each one up itself, from `readelf` and `dpkg-query`, because `dpkg-shlibdeps`
+  only mentions some of them, in text that isn't meant to be read by programs.
 - **`install.sh` refuses folder names with `%`, `=`, `\` or control characters** instead of quoting
   them. GLib looks for the program before it turns `%%` into `%`, so GNOME shows no entry; the entry
   format has no `=` in a program's path; and the release's script passes its path through `echo`, which
