@@ -172,6 +172,9 @@ pub fn lock(name: &str) -> io::Result<Option<Owned>> {
 }
 
 /// Brings the window of the app in `folder` forward; `false` when it has none.
+///
+/// Windows lets a program do that when the one in front started it, as Explorer does. Started from
+/// a script it may only flash the taskbar button, which is no reason to report a missing window.
 pub fn bring_forward(folder: &Path) -> bool {
     // Both sides are resolved, so that a short name or a junction doesn't hide the match.
     let Ok(folder) = folder.canonicalize() else {

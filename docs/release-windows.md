@@ -5,8 +5,9 @@ a zip, and an installer.
 
 **None of this has run on Windows yet.** It was written on Linux from the packaging of two apps that
 ship on Windows. There, under Wine, the real Inno Setup made an installer that installed, updated and
-removed a small app, and the launcher started it from a simplified batch file. Wine isn't Windows: it
-has no PowerShell, which stops a running app, and its `cmd.exe` can't run a release's own batch files.
+removed a small app, and the launcher and the batch files were tried. Wine isn't Windows: it has no
+PowerShell, which stops a running app, and its `cmd.exe` reads the options in a release's
+`elixir.bat` only after those lines are rewritten for it.
 
 ## What you need
 
