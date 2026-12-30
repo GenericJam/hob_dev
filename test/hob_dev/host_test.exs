@@ -409,33 +409,83 @@ defmodule HobDev.HostTest do
 
   describe "a caller that hasn't shown a trusted key" do
     test "is cut off when it says nothing or stops halfway", %{dir: dir} do
-      host = start(dir, time_to_authenticate: 300)
-      port = Host.port(host)
-
-      {:ok, silent} = :gen_tcp.connect(@localhost, port, [:binary, active: false])
-      assert until_closed(:gen_tcp, silent) == :closed
-
-      {:ok, half} = :gen_tcp.connect(@localhost, port, [:binary, active: false])
-      :ok = :gen_tcp.send(half, <<22, 3, 1, 2, 0, 1>>)
-      assert until_closed(:gen_tcp, half) == :closed
+      within_clock(300, fn clock ->
+        port = Host.port(start(dir, time_to_authenticate: clock))
+        silent = tcp(port)
+        half = tcp(port)
+        :gen_tcp.send(half, <<22, 3, 1, 2, 0, 1>>)
+        for socket <- [silent, half], do: assert(until_closed(:gen_tcp, socket) == :closed)
+      end)
 
       for bytes <- ["", <<"HOBP", 1>>, <<"HOBP", 1, 1, 40::32, 0>>] do
-        _code = Host.open_pairing(host)
-        {:ok, tls} = Wire.connect(port, Identity.generate())
-        :ok = :ssl.send(tls, bytes)
-        assert until_closed(:ssl, tls) == :closed
+        within_clock(300, fn clock ->
+          host = start(dir, time_to_authenticate: clock)
+          _code = Host.open_pairing(host)
+
+          with {:ok, tls} <- Wire.connect(Host.port(host), Identity.generate()),
+               :ok <- :ssl.send(tls, bytes) do
+            assert until_closed(:ssl, tls) == :closed
+          else
+            {:error, _cut_off} -> :too_slow
+          end
+        end)
       end
     end
 
-    test "can keep others out only until its time is up", %{dir: dir} do
-      host = start(dir, time_to_authenticate: 1_000)
-      {target, identity} = paired(host)
-      silent = for _nth <- 1..(@connections * 2), do: tcp(target.port)
+    # What it is sent piles up on the host's side, and closing the socket used to wait for that.
+    test "is cut off when it never reads", %{dir: dir} do
+      within_clock(1_000, fn clock ->
+        host = start(dir, time_to_authenticate: clock)
+        _code = Host.open_pairing(host)
+        port = Host.port(host)
+        {relay_port, meddle} = Wire.start_relay(port)
 
-      assert connections(host) <= @connections
-      assert {:ok, _connection} = Push.connect(target, identity)
-      assert connections(host) <= @connections
-      Enum.each(silent, &:gen_tcp.close/1)
+        with {:ok, tls} <- Wire.connect(relay_port, Identity.generate()),
+             [socket] <- accepted(port),
+             # The system would keep megabytes before anything waits in the host.
+             :ok <- :inet.setopts(socket, sndbuf: 4096),
+             :ok = meddle.(:stop_reading),
+             :ok <- pile_up(tls, socket) do
+          # Their clocks start after this one's, one after the other. The host sends for up to 30 s.
+          for _nth <- 1..2, do: assert(until_closed(:gen_tcp, tcp(port)) == :closed)
+          assert Port.info(socket) == nil
+        else
+          _cut_off -> :too_slow
+        end
+      end)
+    end
+
+    test "leaves no crash in the log when it is gone right after the handshake", %{dir: dir} do
+      host = start(dir)
+      _code = Host.open_pairing(host)
+      port = Host.port(host)
+
+      log =
+        capture_log(fn ->
+          for _nth <- 1..300 do
+            {:ok, tls} = Wire.connect(port, Identity.generate(), linger: {true, 0})
+            :ssl.close(tls)
+          end
+        end)
+
+      refute log =~ "terminating"
+    end
+
+    test "can keep others out only until its time is up", %{dir: dir} do
+      {target, identity} = paired(start(dir))
+
+      within_clock(1_000, fn clock ->
+        host = start(dir, time_to_authenticate: clock)
+        port = Host.port(host)
+        silent = for _nth <- 1..(@connections * 2), do: tcp(port)
+        assert connections(host) <= @connections
+        result = Push.connect(%{target | port: port}, identity)
+        assert connections(host) <= @connections
+        Enum.each(silent, &:gen_tcp.close/1)
+
+        # Its own time may have been too short.
+        with {:error, _cut_off} <- result, do: :too_slow
+      end)
     end
 
     test "is told at once that a message of the handshake is too large", %{dir: dir} do
@@ -448,25 +498,32 @@ defmodule HobDev.HostTest do
       :ok =
         :gen_tcp.send(socket, <<22, 3, 1, byte_size(start_of_hello)::16, start_of_hello::binary>>)
 
-      assert {:ok, <<21, _alert::binary>>} = :gen_tcp.recv(socket, 0, 5_000)
+      assert {:ok, <<21, _alert::binary>>} = :gen_tcp.recv(socket, 0, 30_000)
     end
 
     # The host is held for longer than the clock allows. It used to trust the machine and not tell it.
     test "is told that it is paired however long the host takes", %{dir: dir} do
-      host = start(dir, time_to_authenticate: 300)
-      code = Host.open_pairing(host)
-      :ok = :sys.suspend(host)
-      identity = Identity.generate()
-      pairing = Task.async(fn -> Push.pair(code, identity, "laptop") end)
-      wait_until(fn -> waiting_calls(host) == 1 end)
+      within_clock(300, fn clock ->
+        host = start(dir, time_to_authenticate: clock)
+        code = Host.open_pairing(host)
+        :ok = :sys.suspend(host)
+        identity = Identity.generate()
+        pairing = Task.async(fn -> Push.pair(code, identity, "laptop") end)
+        wait_until(fn -> waiting_calls(host) == 1 or not Process.alive?(pairing.pid) end)
+        asked? = waiting_calls(host) == 1
 
-      # Its clock starts after the other's, so when this one is cut off the other's time is up too.
-      later = tcp(port_in(code))
-      assert until_closed(:gen_tcp, later) == :closed
-      :ok = :sys.resume(host)
+        # Its clock starts after the other's, so when this one is cut off the other's time is up too.
+        if asked?, do: assert(until_closed(:gen_tcp, tcp(port_in(code))) == :closed)
+        :ok = :sys.resume(host)
+        result = Task.await(pairing, 30_000)
 
-      assert {:ok, _target} = Task.await(pairing)
-      assert Host.peers(host) == {:ok, %{identity.fingerprint => "laptop"}}
+        if asked? do
+          assert {:ok, _target} = result
+          assert Host.peers(host) == {:ok, %{identity.fingerprint => "laptop"}}
+        else
+          :too_slow
+        end
+      end)
     end
 
     property "can send any bytes without harm to the host", %{dir: dir} do
@@ -545,13 +602,22 @@ defmodule HobDev.HostTest do
   end
 
   test "a trusted machine isn't on the clock any more", %{dir: dir} do
-    host = start(dir, time_to_authenticate: 300)
-    {target, identity} = paired(host)
-    {:ok, connection} = Push.connect(target, identity)
+    {target, identity} = paired(start(dir))
 
-    # Its clock starts after the other's would have, so when it is cut off the other's time is up too.
-    assert until_closed(:gen_tcp, tcp(target.port)) == :closed
-    assert Push.manifest(connection) == {:ok, %{}}
+    within_clock(300, fn clock ->
+      port = Host.port(start(dir, time_to_authenticate: clock))
+
+      case Push.connect(%{target | port: port}, identity) do
+        {:ok, connection} ->
+          # Its clock starts after the other's would have, so when it is cut off the other's time is up
+          # too.
+          assert until_closed(:gen_tcp, tcp(port)) == :closed
+          assert Push.manifest(connection) == {:ok, %{}}
+
+        {:error, _cut_off} ->
+          :too_slow
+      end
+    end)
   end
 
   test "a message that isn't for the host doesn't end it", %{dir: dir} do
@@ -624,9 +690,33 @@ defmodule HobDev.HostTest do
     end
   end
 
+  # Runs a test in which something has to be done before the host's clock runs out. On a machine that is
+  # too busy for that, it says so and gets twice the time.
+  defp within_clock(clock, test) do
+    if test.(clock) == :too_slow, do: within_clock(clock * 2, test), else: :ok
+  end
+
+  # The host's sockets for its callers. The host runs in this VM.
+  defp accepted(port) do
+    for socket <- Port.list(),
+        Port.info(socket, :name) == {:name, ~c"tcp_inet"},
+        {:ok, {_ip, ^port}} <- [:inet.sockname(socket)],
+        {:ok, _caller} <- [:inet.peername(socket)],
+        do: socket
+  end
+
+  # Asks for new keys, which the host has to answer, until answers are waiting to be sent.
+  defp pile_up(tls, socket) do
+    case Port.info(socket, :queue_size) do
+      {:queue_size, 0} -> with :ok <- :ssl.update_keys(tls, :read_write), do: pile_up(tls, socket)
+      {:queue_size, _waiting} -> :ok
+      nil -> :closed
+    end
+  end
+
   # What the host says before it hangs up, an alert or an explanation, isn't the point.
   defp until_closed(transport, socket) do
-    case transport.recv(socket, 0, 10_000) do
+    case transport.recv(socket, 0, 25_000) do
       {:ok, _bytes} -> until_closed(transport, socket)
       {:error, reason} -> reason
     end

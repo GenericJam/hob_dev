@@ -41,7 +41,9 @@ defmodule HobDev.Host do
 
   - `:dir` (required): the directory for its key and the keys it trusts, made if it isn't there. Several
     hosts may use one: they have the same key and trust the same machines. The host doesn't start if the
-    key is damaged, if others can read it, or if others can write to the directory.
+    key is damaged, if others can read it or write to the directory, or if everyone can write to one it is
+    in that has no sticky bit. No group with other people in it may write to those either, which isn't
+    checked. On Windows none of these rights are checked.
   - `:ip`: the loopback address to listen on, `{127, 0, 0, 1}` if not given.
   - `:port`: the port; any free one if not given.
   - `:native`: the native library the app on this machine was built with.

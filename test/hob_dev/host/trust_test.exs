@@ -86,4 +86,26 @@ defmodule HobDev.Host.TrustTest do
     File.chmod!(dir, 0o755)
     assert Trust.prepare(dir) == :ok
   end
+
+  # Whoever can write there could put a directory of their own in the place of this one.
+  test "a directory inside one that others can write to is refused", %{dir: dir} do
+    parent = Path.dirname(dir)
+    deeper = Path.join([dir, "one", "two"])
+    File.mkdir_p!(deeper)
+    File.chmod!(deeper, 0o700)
+    File.chmod!(Path.dirname(deeper), 0o700)
+
+    for mode <- [0o757, 0o777] do
+      File.chmod!(parent, mode)
+      assert Trust.prepare(dir) == {:error, {:open_to_others, parent}}
+      assert Trust.prepare(deeper) == {:error, {:open_to_others, parent}}
+    end
+
+    # As /tmp is, where others can't move what isn't theirs, and as many systems make every directory.
+    # `File.chmod/2` can't set the sticky bit.
+    for mode <- ["1777", "775"] do
+      {_output, 0} = System.cmd("chmod", [mode, parent])
+      assert Trust.prepare(deeper) == :ok
+    end
+  end
 end

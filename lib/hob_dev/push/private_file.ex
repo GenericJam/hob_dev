@@ -49,18 +49,37 @@ defmodule HobDev.Push.PrivateFile do
     end
   end
 
-  @doc "Refuses a directory that others can write to: they could put files of their own in it."
+  @doc """
+  Refuses a directory that others can write to, as they could put files of their own in it.
+
+  The directories it is in, up to the root, are refused if everyone can write to them: anyone could put
+  another directory in its place. The sticky bit, as `/tmp` has it, prevents that. That a group can write
+  to them is no reason, because many systems make every directory so, for a group of one. Such a group,
+  the owners, and where links in the path lead aren't checked.
+  """
   @spec check_unwritable(Path.t()) :: :ok | {:error, {:open_to_others | File.posix(), Path.t()}}
-  def check_unwritable(path), do: check(path, 0o022)
+  def check_unwritable(path) do
+    path = Path.expand(path)
+    with :ok <- check(path, 0o022), do: check_above(path)
+  end
+
+  defp check_above(path) do
+    case Path.dirname(path) do
+      ^path -> :ok
+      parent -> with :ok <- check(parent, 0o002, 0o1000), do: check_above(parent)
+    end
+  end
 
   @doc "Refuses a file that others can read or write."
   @spec check_private(Path.t()) :: :ok | {:error, {:open_to_others | File.posix(), Path.t()}}
   def check_private(path), do: check(path, 0o077)
 
-  defp check(path, forbidden) do
+  defp check(path, forbidden, unless \\ 0) do
     case File.stat(path) do
       {:ok, %{mode: mode}} ->
-        if :os.type() != {:win32, :nt} and Bitwise.band(mode, forbidden) != 0,
+        open? = Bitwise.band(mode, forbidden) != 0 and Bitwise.band(mode, unless) == 0
+
+        if open? and :os.type() != {:win32, :nt},
           do: {:error, {:open_to_others, path}},
           else: :ok
 

@@ -7,7 +7,7 @@ defmodule HobDev.Host.Connection do
   it returns at once, and holds on to the socket until the caller hangs up or five seconds have passed.
 
   Until the caller has shown a trusted key and said what versions it runs, the socket is on a clock.
-  When the time is up it is shut down, whatever is being waited for. That covers a caller that is silent,
+  When the time is up it is closed, whatever is being waited for. That covers a caller that is silent,
   one that sends a byte at a time, and one that never reads.
   """
 
@@ -57,11 +57,7 @@ defmodule HobDev.Host.Connection do
     case :gen_tcp.accept(context.listener) do
       {:ok, socket} ->
         closed = Port.monitor(socket)
-        clock = [socket, :read_write]
-
-        {:ok, clock} =
-          :timer.apply_after(context.time_to_authenticate, :gen_tcp, :shutdown, clock)
-
+        {:ok, clock} = :timer.apply_after(context.time_to_authenticate, fn -> cut_off(socket) end)
         authenticate(socket, clock, context)
         :timer.cancel(clock)
         await_closed(socket, closed)
@@ -81,15 +77,19 @@ defmodule HobDev.Host.Connection do
     receive do
       {:DOWN, ^closed, :port, _socket, _reason} -> :ok
     after
-      @last_words ->
-        :gen_tcp.close(socket)
-        :ok
+      @last_words -> cut_off(socket)
     end
   end
 
+  # Without lingering, closing waits until the caller has read what was sent to it, which it may never do.
+  defp cut_off(socket) do
+    :inet.setopts(socket, linger: {true, 0})
+    :gen_tcp.close(socket)
+  end
+
   defp authenticate(socket, clock, context) do
-    with {:ok, tls} <- :ssl.handshake(socket, tls_options(context), :infinity) do
-      {:ok, certificate} = :ssl.peercert(tls)
+    with {:ok, tls} <- :ssl.handshake(socket, tls_options(context), :infinity),
+         {:ok, certificate} <- :ssl.peercert(tls) do
       fingerprint = Identity.fingerprint(certificate)
 
       # A key that isn't trusted got through the handshake because a pairing was open. Whether it still
@@ -142,10 +142,10 @@ defmodule HobDev.Host.Connection do
   defp check_version(tls, version, fingerprint, clock, context) do
     case Version.check(context.version, version) do
       {:ok, notes} ->
-        with :ok <- Protocol.send_message(tls, {:hello_reply, %{accepted?: true, texts: notes}}) do
-          :timer.cancel(clock)
-          serve(tls, fingerprint, context.host)
-        end
+        :timer.cancel(clock)
+
+        with :ok <- Protocol.send_message(tls, {:hello_reply, %{accepted?: true, texts: notes}}),
+             do: serve(tls, fingerprint, context.host)
 
       {:error, problems} ->
         Protocol.send_message(tls, {:hello_reply, %{accepted?: false, texts: problems}})

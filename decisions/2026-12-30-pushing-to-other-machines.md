@@ -62,16 +62,18 @@ Tested on Linux, over loopback, with two BEAMs. Not tried on Windows or macOS.
   no copy of the list: it looks at the files for every connection and every request. So a machine that is
   forgotten is refused at once, also on an open connection, and by every host that uses the directory.
 - The host doesn't start if its key is damaged, as a new one would make it a stranger to every machine. It
-  doesn't start either if others can read the key or write to the directory. On Windows none of that is
-  checked, and the files take the access list of their directory.
+  doesn't start either if others can read the key or write to the directory, or if everyone can write to one
+  it is in that has no sticky bit. A group that can write to one of those isn't noticed. On Windows who can
+  read or write them isn't checked, and the files take the access list of their directory.
 - The key and the pairing's secret are kept in a form that no log format prints, as a crash writes down the
   state it happened in.
 
 ### What someone who isn't trusted can do
 
-- Open a connection. The host has 16 sockets at most besides the one it listens on. One is shut down after
-  ten seconds if it hasn't shown a trusted key and compatible versions by then, and a caller that was
-  turned away has one second more to hang up. So a program on the same machine can keep others out by
+- Open a connection. The host has 16 sockets at most besides the one it listens on. One is closed after
+  ten seconds if it hasn't shown a trusted key and compatible versions by then, also when the caller
+  reads nothing of what it is sent. The time doesn't count while the host decides on a pairing. A caller that was
+  turned away has one second to hang up. So a program on the same machine can keep others out by
   coming back for all 16, for as long as it goes on, but it can't use up the VM's sockets.
 - Send a TLS handshake, in which no message may be larger than 16 KiB. What a whole handshake can take was
   not measured. A connection with 16 KB of an unfinished one took about 77 KiB of the host's memory.

@@ -42,7 +42,8 @@ defmodule HobDev.TestSupport.Wire do
   @doc """
   Stands between a client and `port`, passing on one connection. Returns its own port and a function
   that makes it meddle with the next bytes from the client: `:flip` changes one bit, and
-  `{:cut, size}` passes on that many bytes and hangs up.
+  `{:cut, size}` passes on that many bytes and hangs up. `:stop_reading` makes it read nothing more from
+  `port`, and pass on the client's bytes as before.
   """
   def start_relay(port) do
     {:ok, listener} = :gen_tcp.listen(0, [:binary, ip: @localhost, active: false])
@@ -53,10 +54,14 @@ defmodule HobDev.TestSupport.Wire do
         {Task,
          fn ->
            {:ok, client} = :gen_tcp.accept(listener, @timeout)
-           {:ok, target} = :gen_tcp.connect(@localhost, port, [:binary, active: true])
+
+           {:ok, target} =
+             :gen_tcp.connect(@localhost, port, [:binary, active: :once, recbuf: 4096])
+
            :ok = :inet.setopts(client, active: true)
            relay(client, target, nil)
-         end}
+         end},
+        id: make_ref()
       )
 
     :ok = :gen_tcp.controlling_process(listener, pid)
@@ -77,12 +82,18 @@ defmodule HobDev.TestSupport.Wire do
 
   defp relay(client, target, meddle) do
     receive do
+      {:meddle, :stop_reading, from, ref} ->
+        :inet.setopts(target, active: false)
+        send(from, ref)
+        relay(client, target, meddle)
+
       {:meddle, how, from, ref} ->
         send(from, ref)
         relay(client, target, how)
 
       {:tcp, ^target, bytes} ->
         :gen_tcp.send(client, bytes)
+        :inet.setopts(target, active: :once)
         relay(client, target, meddle)
 
       {:tcp, ^client, bytes} when meddle == :flip ->
