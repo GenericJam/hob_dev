@@ -1,286 +1,136 @@
 defmodule HobDev.Push.Manifest do
   @moduledoc """
-  Describes which compiled BEAM modules an application consists of, keyed by
-  module name string (never creating atoms from untrusted input).
+  The modules an app consists of, each with a hash of what it does.
 
-  ## Content hashing and debug-info noise
+  ## The content hash
 
-  Each entry keeps three hashes:
+  Two builds of a module get the same hash when the VM can't tell them apart. It covers every chunk
+  of the `.beam` file except four, which the VM's loader never reads:
 
-  - `hash`: SHA-256 over the sorted BEAM chunks excluding `CInf`, `DbgB`, `Dbgi`,
-    `Docs`, `ExCk` and `LocT`, length-prefixed with a domain tag. Those chunks
-    hold compiler options, source paths, debug ASTs, BEAM debug info, docs,
-    compiler checker caches and local function tables; ignoring them avoids
-    re-pushing when only docs, comments inside debug info, or compile metadata
-    change. **Caveat:** an app that calls `Code.fetch_docs/1`,
-    `module_info(:compile)` or `:beam_lib.chunks/2` on `:debug_info` at runtime
-    can observe changes in those dropped chunks.
-  - `raw_hash`: SHA-256 of the exact `.beam` bytes sent on the wire. The host
-    verifies `raw_hash` before parsing or loading any received bytes, so
-    truncation or tampering of any chunk is always refused.
-  - `md5`: `:beam_lib.md5/1`, matching `module_info(:md5)` on the running VM for
-    post-load attestation (the same check `MobDev.Attest` performs).
+  - `Dbgi`, the source as a syntax tree, for debuggers and `:cover`;
+  - `Docs`, the documentation;
+  - `ExCk`, notes for Elixir's compiler;
+  - `LocT`, the names of private functions, for tools that take code apart.
 
-  Two chunks are intentionally **kept** in `hash` even though some tools strip
-  them:
+  So a changed `@doc` alone isn't a reason to load a module again. A program could only notice by
+  opening the module's `.beam` file, and a pushed module has no file on the target.
 
-  - `Attr` holds persisted module attributes (`Module.register_attribute/3` with
-    `persist: true`), behaviours and `vsn`, which are visible at runtime via
-    `module_info(:attributes)`. `:beam_lib.md5/1` ignores `Attr` and misses
-    persisted-attribute changes.
-  - `Line` holds filenames and line numbers reported in runtime stacktraces.
-    Ignoring it avoids re-pushing on blank-line edits or directory moves, at the
-    cost of stale stacktrace line numbers; keeping it preserves accurate
-    stacktraces during development.
-
-  Unknown future OTP chunks are kept by default because we exclude a fixed list
-  of known non-execution chunks rather than allow-listing today's chunks.
+  Everything else counts, also what looks like noise. `CInf` has the compiler options and the path
+  of the source, which `module_info(:compile)` returns. `Line` has the line numbers in stack traces.
+  `Attr` has the attributes in `module_info(:attributes)`, which `:beam_lib.md5/1` leaves out. A
+  chunk this list doesn't know counts too.
   """
 
-  @noise_chunks [~c"CInf", ~c"DbgB", ~c"Dbgi", ~c"Docs", ~c"ExCk", ~c"LocT"]
-  @hash_domain "hob-beam-content-v1\0"
+  alias HobDev.Push.BeamFile
 
-  @type entry :: %{
-          hash: String.t(),
-          raw_hash: String.t(),
-          md5: String.t(),
-          size: non_neg_integer(),
-          app: String.t(),
-          loads_nif: boolean()
-        }
+  @unread_chunks ["Dbgi", "Docs", "ExCk", "LocT"]
+  @domain "hob-beam-v1\0"
 
-  @type t :: %__MODULE__{
-          modules: %{String.t() => entry()}
-        }
+  @typedoc "The content hash of each module, by name: `\"Elixir.MyApp.Window\"`."
+  @type t :: %{String.t() => <<_::256>>}
 
-  defstruct modules: %{}
+  @typedoc "`md5` is what `module_info(:md5)` returns once the module is loaded."
+  @type entry :: %{hash: <<_::256>>, md5: <<_::128>>, beam: binary()}
 
-  @doc "Returns an empty manifest."
-  @spec new(%{String.t() => entry()}) :: t()
-  def new(modules \\ %{}), do: %__MODULE__{modules: modules}
+  @type modules :: %{String.t() => entry()}
 
-  @doc "Chunk IDs excluded from `content_hash/1`."
-  @spec noise_chunks() :: [String.t()]
-  def noise_chunks, do: Enum.map(@noise_chunks, &List.to_string/1)
+  @doc "The chunks the content hash leaves out."
+  @spec unread_chunks() :: [String.t()]
+  def unread_chunks, do: @unread_chunks
 
-  @doc """
-  Computes the noise-ignoring content SHA-256 (lowercase hex) of a `.beam` binary.
-  """
-  @spec content_hash(binary()) :: {:ok, String.t()} | {:error, term()}
-  def content_hash(binary) when is_binary(binary) do
-    case :beam_lib.all_chunks(binary) do
-      {:ok, _module, chunks} ->
-        digest =
-          chunks
-          |> Enum.reject(fn {id, _data} -> id in @noise_chunks end)
-          |> Enum.sort_by(fn {id, _data} -> id end)
-          |> hash_chunks()
+  @doc "The content hashes alone."
+  @spec hashes(modules()) :: t()
+  def hashes(modules), do: Map.new(modules, fn {name, entry} -> {name, entry.hash} end)
 
-        {:ok, digest}
-
-      {:error, :beam_lib, reason} ->
-        {:error, {:invalid_beam, reason}}
-    end
-  end
-
-  @doc """
-  Parses a `.beam` binary and returns `{:ok, {module_name, entry}}` or `{:error, reason}`.
-  """
-  @spec inspect_beam(binary(), String.t()) :: {:ok, {String.t(), entry()}} | {:error, term()}
-  def inspect_beam(binary, app) when is_binary(binary) and is_binary(app) do
-    with {:ok, module, chunks} <- all_chunks(binary),
-         {:ok, {^module, md5}} <- beam_md5(binary) do
-      hash =
-        chunks
-        |> Enum.reject(fn {id, _data} -> id in @noise_chunks end)
-        |> Enum.sort_by(fn {id, _data} -> id end)
-        |> hash_chunks()
-
-      raw_hash = :crypto.hash(:sha256, binary) |> Base.encode16(case: :lower)
-
-      entry = %{
-        hash: hash,
-        raw_hash: raw_hash,
-        md5: Base.encode16(md5, case: :lower),
-        size: byte_size(binary),
-        app: app,
-        loads_nif: loads_nif?(binary)
-      }
-
-      {:ok, {Atom.to_string(module), entry}}
-    end
-  end
-
-  @doc """
-  Reports whether a `.beam` binary imports `:erlang.load_nif/2`.
-  """
-  @spec loads_nif?(binary()) :: boolean()
-  def loads_nif?(binary) when is_binary(binary) do
-    case :beam_lib.chunks(binary, [:imports]) do
-      {:ok, {_module, [imports: imports]}} -> {:erlang, :load_nif, 2} in imports
-      {:error, :beam_lib, _reason} -> false
-    end
-  end
-
-  @doc """
-  Builds a manifest from explicit `{app, beam_path}` pairs.
-  """
-  @spec from_beams([{String.t(), Path.t()}]) :: {:ok, t()} | {:error, term()}
-  def from_beams(items) when is_list(items) do
-    Enum.reduce_while(items, {:ok, %{}}, fn {app, path}, {:ok, acc} ->
-      with {:ok, binary} <- File.read(path),
-           {:ok, {name, entry}} <- inspect_beam(binary, app) do
-        {:cont, {:ok, Map.put(acc, name, entry)}}
-      else
-        {:error, reason} -> {:halt, {:error, {path, reason}}}
+  @doc "The content hash of a module, from the chunks `HobDev.Push.BeamFile.read/1` returns."
+  @spec content_hash(%{String.t() => binary()}) :: <<_::256>>
+  def content_hash(chunks) do
+    parts =
+      for {id, data} <- Enum.sort(chunks), id not in @unread_chunks do
+        [id, <<byte_size(data)::64>>, data]
       end
-    end)
-    |> case do
-      {:ok, modules} -> {:ok, %__MODULE__{modules: modules}}
-      error -> error
-    end
+
+    :crypto.hash(:sha256, [@domain | parts])
+  end
+
+  @doc "Reads every module in the given `ebin` directories."
+  @spec from_dirs([Path.t()]) :: {:ok, modules()} | {:error, {Path.t(), term()}}
+  def from_dirs(dirs) do
+    with {:ok, paths} <- collect(dirs, &beam_paths/1),
+         {:ok, modules} <- collect(paths, &read_module/1),
+         do: {:ok, Map.new(modules)}
+  end
+
+  defp beam_paths(dir) do
+    with {:ok, files} <- File.ls(dir),
+         do: {:ok, for(file <- files, Path.extname(file) == ".beam", do: Path.join(dir, file))}
+  end
+
+  defp read_module(path) do
+    with {:ok, beam} <- File.read(path),
+         {:ok, %{name: name, chunks: chunks}} <- BeamFile.read(beam),
+         {:ok, {_module, md5}} <- :beam_lib.md5(beam),
+         do: {:ok, [{name, %{hash: content_hash(chunks), md5: md5, beam: beam}}]}
+  end
+
+  # The lists `read` returns for each path, joined, or the first error with its path.
+  defp collect(paths, read) do
+    result =
+      Enum.reduce_while(paths, [], fn path, lists ->
+        case read.(path) do
+          {:ok, list} -> {:cont, [list | lists]}
+          {:error, reason} -> {:halt, {:error, {path, reason}}}
+        end
+      end)
+
+    if is_list(result), do: {:ok, Enum.concat(result)}, else: result
   end
 
   @doc """
-  Builds a manifest and `{module_name => path}` lookup from `{app, ebin_dir}` pairs.
+  Reads the modules of `app` and of every app it needs at run time, from a Mix build directory such
+  as `_build/dev`.
+
+  It follows the `.app` files. An app that isn't in the build is taken for one of Erlang's or
+  Elixir's, which the target has. In a development build the `.app` file also names dependencies
+  marked `only: :dev`; name those in `exclude`, and what only they need is left out too.
   """
-  @spec from_dirs([{String.t(), Path.t()}]) ::
-          {:ok, t(), %{String.t() => Path.t()}} | {:error, term()}
-  def from_dirs(app_dirs) when is_list(app_dirs) do
-    Enum.reduce_while(app_dirs, {:ok, %{}, %{}}, fn {app, dir}, {:ok, modules, paths} ->
-      case beam_files(dir) do
-        {:ok, files} ->
-          load_dir_beams(app, files, modules, paths)
+  @spec from_build(Path.t(), atom(), [atom()]) :: {:ok, modules()} | {:error, {Path.t(), term()}}
+  def from_build(build_path, app, exclude \\ []) do
+    ebin = fn name -> Path.join([build_path, "lib", Atom.to_string(name), "ebin"]) end
+
+    # Without this, a misspelled name would be an app without modules, and pushing it would delete
+    # every module on the target.
+    if File.dir?(ebin.(app)) do
+      with {:ok, apps} <- needed([app], MapSet.new(), ebin, exclude),
+           do: apps |> Enum.map(ebin) |> from_dirs()
+    else
+      {:error, {ebin.(app), :enoent}}
+    end
+  end
+
+  defp needed([], seen, _ebin, _exclude), do: {:ok, seen}
+
+  defp needed([app | rest], seen, ebin, exclude) do
+    if app in seen or app in exclude or not File.dir?(ebin.(app)) do
+      needed(rest, seen, ebin, exclude)
+    else
+      path = Path.join(ebin.(app), "#{app}.app")
+
+      case :file.consult(path) do
+        {:ok, [{:application, ^app, properties}]} ->
+          # `applications` has the optional ones as well.
+          next =
+            Keyword.get(properties, :applications, []) ++
+              Keyword.get(properties, :included_applications, [])
+
+          needed(next ++ rest, MapSet.put(seen, app), ebin, exclude)
+
+        {:ok, _other} ->
+          {:error, {path, :not_an_app_file}}
 
         {:error, reason} ->
-          {:halt, {:error, {dir, reason}}}
+          {:error, {path, reason}}
       end
-    end)
-    |> case do
-      {:ok, modules, paths} -> {:ok, %__MODULE__{modules: modules}, paths}
-      error -> error
     end
-  end
-
-  @doc """
-  Builds a manifest for `app` and its runtime dependency closure under `build_path`.
-
-  Follows `applications`, `included_applications` and compiled `optional_applications`
-  in each `<build_path>/lib/<dep>/ebin/<dep>.app`. Apps in `opts[:exclude]`
-  (such as dev-only or `runtime: false` deps) are skipped along with dependencies
-  reachable only through them.
-  """
-  @spec from_build(Path.t(), String.t() | atom(), keyword()) ::
-          {:ok, t(), %{String.t() => Path.t()}} | {:error, term()}
-  def from_build(build_path, app, opts \\ []) do
-    root_app = to_string(app)
-    exclude = opts |> Keyword.get(:exclude, []) |> MapSet.new(&to_string/1)
-    lib_dir = Path.join(build_path, "lib")
-    apps = runtime_closure(MapSet.new([root_app]), [root_app], lib_dir, exclude)
-
-    app_dirs =
-      apps
-      |> Enum.sort()
-      |> Enum.flat_map(fn name ->
-        ebin = Path.join([lib_dir, name, "ebin"])
-        if File.dir?(ebin), do: [{name, ebin}], else: []
-      end)
-
-    from_dirs(app_dirs)
-  end
-
-  defp load_dir_beams(app, files, modules, paths) do
-    Enum.reduce_while(files, {:ok, modules, paths}, fn path, {:ok, mods, path_acc} ->
-      with {:ok, binary} <- File.read(path),
-           {:ok, {name, entry}} <- inspect_beam(binary, app) do
-        {:cont, {:ok, Map.put(mods, name, entry), Map.put(path_acc, name, path)}}
-      else
-        {:error, reason} -> {:halt, {:error, {path, reason}}}
-      end
-    end)
-    |> case do
-      {:ok, mods, path_acc} -> {:cont, {:ok, mods, path_acc}}
-      {:error, _reason} = error -> {:halt, error}
-    end
-  end
-
-  defp beam_files(dir) do
-    case File.ls(dir) do
-      {:ok, entries} ->
-        files =
-          entries
-          |> Enum.filter(&String.ends_with?(&1, ".beam"))
-          |> Enum.sort()
-          |> Enum.map(&Path.join(dir, &1))
-
-        {:ok, files}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  defp runtime_closure(seen, [], _lib_dir, _exclude), do: seen
-
-  defp runtime_closure(seen, frontier, lib_dir, exclude) do
-    discovered =
-      frontier
-      |> Enum.flat_map(fn app -> app_deps(lib_dir, app) end)
-      |> Enum.reject(&MapSet.member?(exclude, &1))
-      |> Enum.reject(&MapSet.member?(seen, &1))
-      |> Enum.uniq()
-
-    runtime_closure(
-      Enum.reduce(discovered, seen, &MapSet.put(&2, &1)),
-      discovered,
-      lib_dir,
-      exclude
-    )
-  end
-
-  defp app_deps(lib_dir, app) do
-    app_file = Path.join([lib_dir, app, "ebin", "#{app}.app"])
-
-    with true <- File.regular?(app_file),
-         {:ok, [{:application, _name, props}]} <- :file.consult(String.to_charlist(app_file)) do
-      required = Keyword.get(props, :applications, []) ++ Keyword.get(props, :included_applications, [])
-      optional = Keyword.get(props, :optional_applications, [])
-
-      (required ++ optional)
-      |> Enum.map(&to_string/1)
-      |> Enum.filter(&File.dir?(Path.join([lib_dir, &1, "ebin"])))
-    else
-      _missing_or_otp_app -> []
-    end
-  end
-
-  defp all_chunks(binary) do
-    case :beam_lib.all_chunks(binary) do
-      {:ok, module, chunks} -> {:ok, module, chunks}
-      {:error, :beam_lib, reason} -> {:error, {:invalid_beam, reason}}
-    end
-  end
-
-  defp beam_md5(binary) do
-    case :beam_lib.md5(binary) do
-      {:ok, result} -> {:ok, result}
-      {:error, :beam_lib, reason} -> {:error, {:invalid_beam, reason}}
-    end
-  end
-
-  defp hash_chunks(sorted_chunks) do
-    state =
-      Enum.reduce(sorted_chunks, :crypto.hash_update(:crypto.hash_init(:sha256), @hash_domain), fn
-        {id, data}, acc ->
-          id_bin = IO.iodata_to_binary(id)
-
-          :crypto.hash_update(acc, [
-            id_bin,
-            <<byte_size(data)::unsigned-big-64>>,
-            data
-          ])
-      end)
-
-    :crypto.hash_final(state) |> Base.encode16(case: :lower)
   end
 end

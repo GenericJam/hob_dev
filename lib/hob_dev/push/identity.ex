@@ -1,344 +1,184 @@
 defmodule HobDev.Push.Identity do
   @moduledoc """
-  Ed25519 identity, self-signed X.509 v3 certificate generation, fingerprint
-  pinning and pairing URI codec for mutual TLS 1.3 between `HobDev.Push` and
-  `HobDev.Host`.
+  The key a machine proves itself with, and the check of the other machine's key.
 
-  Certificates are generated directly with `:crypto` and `:public_key`, with no
-  external `openssl` binary required on Windows, macOS or Linux.
+  Each side has one Ed25519 key in a certificate it signed itself. Nobody vouches for these
+  certificates: a machine is known by the SHA-256 of its certificate, its fingerprint, and TLS
+  proves that it holds the key. So the certificate names nobody, and it never expires: a date would
+  only lock out a machine whose clock is wrong.
+
+  `:crypto` and `:public_key` make the certificate, so no `openssl` program is needed.
   """
 
   require Record
 
-  Record.defrecordp(
-    :tbs_cert,
-    :OTPTBSCertificate,
-    Record.extract(:OTPTBSCertificate, from_lib: "public_key/include/public_key.hrl")
-  )
+  alias HobDev.Push.PrivateFile
 
-  Record.defrecordp(
-    :spki,
-    :OTPSubjectPublicKeyInfo,
-    Record.extract(:OTPSubjectPublicKeyInfo, from_lib: "public_key/include/public_key.hrl")
-  )
+  for {name, record} <- [
+        tbs_certificate: :OTPTBSCertificate,
+        public_key_info: :OTPSubjectPublicKeyInfo,
+        validity: :Validity,
+        signature_algorithm: :SignatureAlgorithm,
+        public_key_algorithm: :PublicKeyAlgorithm,
+        attribute: :AttributeTypeAndValue,
+        extension: :Extension,
+        ec_point: :ECPoint,
+        ec_private_key: :ECPrivateKey,
+        basic_constraints: :BasicConstraints
+      ] do
+    Record.defrecordp(
+      name,
+      record,
+      Record.extract(record, from_lib: "public_key/include/public_key.hrl")
+    )
+  end
 
-  Record.defrecordp(
-    :validity,
-    :Validity,
-    Record.extract(:Validity, from_lib: "public_key/include/public_key.hrl")
-  )
+  @ed25519 {1, 3, 101, 112}
+  @common_name {2, 5, 4, 3}
+  @basic_constraints {2, 5, 29, 19}
+  @key_usage {2, 5, 29, 15}
 
-  Record.defrecordp(
-    :sig_alg,
-    :SignatureAlgorithm,
-    Record.extract(:SignatureAlgorithm, from_lib: "public_key/include/public_key.hrl")
-  )
+  @derive {Inspect, except: [:key]}
+  @enforce_keys [:certificate, :key, :fingerprint]
+  defstruct [:certificate, :key, :fingerprint]
 
-  Record.defrecordp(
-    :pub_alg,
-    :PublicKeyAlgorithm,
-    Record.extract(:PublicKeyAlgorithm, from_lib: "public_key/include/public_key.hrl")
-  )
+  @typedoc "`certificate` and `key` are DER, `fingerprint` is lowercase hex."
+  @type t :: %__MODULE__{certificate: binary(), key: binary(), fingerprint: String.t()}
 
-  Record.defrecordp(
-    :attr_tv,
-    :AttributeTypeAndValue,
-    Record.extract(:AttributeTypeAndValue, from_lib: "public_key/include/public_key.hrl")
-  )
+  @doc "Makes a new key and its certificate."
+  @spec generate() :: t()
+  def generate do
+    {public, private} = :crypto.generate_key(:eddsa, :ed25519)
 
-  Record.defrecordp(
-    :ext,
-    :Extension,
-    Record.extract(:Extension, from_lib: "public_key/include/public_key.hrl")
-  )
-
-  Record.defrecordp(
-    :ec_point,
-    :ECPoint,
-    Record.extract(:ECPoint, from_lib: "public_key/include/public_key.hrl")
-  )
-
-  Record.defrecordp(
-    :ec_priv,
-    :ECPrivateKey,
-    Record.extract(:ECPrivateKey, from_lib: "public_key/include/public_key.hrl")
-  )
-
-  Record.defrecordp(
-    :basic_constraints,
-    :BasicConstraints,
-    Record.extract(:BasicConstraints, from_lib: "public_key/include/public_key.hrl")
-  )
-
-  @oid_ed25519 {1, 3, 101, 112}
-  @oid_cn {2, 5, 4, 3}
-  @oid_basic_constraints {2, 5, 29, 19}
-  @oid_key_usage {2, 5, 29, 15}
-  @pair_domain "hob-pair-v1\0"
-  @pair_scheme "hob-pair://"
-  @default_validity_days 3650
-  @max_pairing_code_bytes 512
-
-  @type t :: %__MODULE__{
-          cert_der: binary(),
-          key: {:ECPrivateKey, binary()},
-          fingerprint: String.t()
-        }
-
-  @enforce_keys [:cert_der, :key, :fingerprint]
-  defstruct [:cert_der, :key, :fingerprint]
-
-  @doc "Generates a new Ed25519 identity with a self-signed X.509 v3 certificate."
-  @spec generate(String.t(), keyword()) :: t()
-  def generate(common_name \\ "hob_dev", opts \\ []) when is_binary(common_name) do
-    validity_days = Keyword.get(opts, :validity_days, @default_validity_days)
-    {pub, priv} = :crypto.generate_key(:eddsa, :ed25519)
-
-    priv_record =
-      ec_priv(
+    key =
+      ec_private_key(
         version: 1,
-        privateKey: priv,
-        parameters: {:namedCurve, @oid_ed25519},
-        publicKey: pub
+        privateKey: private,
+        parameters: {:namedCurve, @ed25519},
+        publicKey: public
       )
 
-    name = {:rdnSequence, [[attr_tv(type: @oid_cn, value: {:utf8String, common_name})]]}
-    {not_before, not_after} = validity_window(validity_days)
-    <<serial::unsigned-120>> = :crypto.strong_rand_bytes(15)
-    alg = sig_alg(algorithm: @oid_ed25519, parameters: :asn1_NOVALUE)
+    name = {:rdnSequence, [[attribute(type: @common_name, value: {:utf8String, "hob_dev"})]]}
 
-    tbs =
-      tbs_cert(
-        version: :v3,
-        serialNumber: max(serial, 1),
-        signature: alg,
-        issuer: name,
-        validity: validity(notBefore: not_before, notAfter: not_after),
-        subject: name,
-        subjectPublicKeyInfo:
-          spki(
-            algorithm: pub_alg(algorithm: @oid_ed25519, parameters: :asn1_NOVALUE),
-            subjectPublicKey: ec_point(point: pub)
-          ),
-        extensions: [
-          ext(
-            extnID: @oid_basic_constraints,
-            critical: true,
-            extnValue: basic_constraints(cA: false)
-          ),
-          ext(extnID: @oid_key_usage, critical: true, extnValue: [:digitalSignature])
-        ]
+    certificate =
+      :public_key.pkix_sign(
+        tbs_certificate(
+          version: :v3,
+          serialNumber: 1,
+          signature: signature_algorithm(algorithm: @ed25519, parameters: :asn1_NOVALUE),
+          issuer: name,
+          # The second is X.509's date for "never" (RFC 5280, 4.1.2.5).
+          validity:
+            validity(
+              notBefore: {:utcTime, ~c"700101000000Z"},
+              notAfter: {:generalTime, ~c"99991231235959Z"}
+            ),
+          subject: name,
+          subjectPublicKeyInfo:
+            public_key_info(
+              algorithm: public_key_algorithm(algorithm: @ed25519, parameters: :asn1_NOVALUE),
+              subjectPublicKey: ec_point(point: public)
+            ),
+          extensions: [
+            extension(
+              extnID: @basic_constraints,
+              critical: true,
+              extnValue: basic_constraints(cA: false)
+            ),
+            extension(extnID: @key_usage, critical: true, extnValue: [:digitalSignature])
+          ]
+        ),
+        key
       )
 
-    cert_der = :public_key.pkix_sign(tbs, priv_record)
-    key = {:ECPrivateKey, :public_key.der_encode(:ECPrivateKey, priv_record)}
-
-    %__MODULE__{
-      cert_der: cert_der,
-      key: key,
-      fingerprint: fingerprint_hex(cert_der)
-    }
-  end
-
-  @doc "SHA-256 fingerprint (raw 32 bytes) of a DER-encoded certificate."
-  @spec fingerprint_bytes(binary()) :: binary()
-  def fingerprint_bytes(cert_der) when is_binary(cert_der),
-    do: :crypto.hash(:sha256, cert_der)
-
-  @doc "SHA-256 fingerprint (64-char lowercase hex) of a DER-encoded certificate."
-  @spec fingerprint_hex(binary()) :: String.t()
-  def fingerprint_hex(cert_der) when is_binary(cert_der),
-    do: cert_der |> fingerprint_bytes() |> Base.encode16(case: :lower)
-
-  @doc "Saves `cert.der` and `key.der` under `dir` with owner-only permissions."
-  @spec save!(t(), Path.t()) :: :ok
-  def save!(%__MODULE__{cert_der: cert_der, key: {:ECPrivateKey, key_der}}, dir) do
-    File.mkdir_p!(dir)
-    File.chmod!(dir, 0o700)
-    write_private!(Path.join(dir, "cert.der"), cert_der)
-    write_private!(Path.join(dir, "key.der"), key_der)
-    :ok
-  end
-
-  @doc "Loads an identity previously saved with `save!/2`."
-  @spec load(Path.t()) :: {:ok, t()} | {:error, term()}
-  def load(dir) do
-    with {:ok, cert_der} <- File.read(Path.join(dir, "cert.der")),
-         {:ok, key_der} <- File.read(Path.join(dir, "key.der")) do
-      {:ok,
-       %__MODULE__{
-         cert_der: cert_der,
-         key: {:ECPrivateKey, key_der},
-         fingerprint: fingerprint_hex(cert_der)
-       }}
-    end
+    new(certificate, :public_key.der_encode(:ECPrivateKey, key))
   end
 
   @doc """
-  `:ssl` `verify_fun` that accepts a peer certificate only when `allow_fun`
-  returns `true` for its lowercase hex SHA-256 fingerprint and the cert itself
-  is only flagged as self-signed or unknown-CA (never expired or bad-signature).
+  Reads the identity in `path`, making one if there is no file.
+
+  A damaged file is an error and stays as it is. A new key in its place would make this machine a
+  stranger to every machine it is paired with, without anyone being told why.
   """
-  @spec verify_fun((String.t() -> boolean())) :: {function(), :ok}
-  def verify_fun(allow_fun) when is_function(allow_fun, 1) do
-    callback = fn
-      _cert, {:extension, _ext}, state ->
-        {:unknown, state}
-
-      cert, event, state
-      when event in [
-             :valid,
-             :valid_peer,
-             {:bad_cert, :selfsigned_peer},
-             {:bad_cert, :unknown_ca}
-           ] ->
-        der = cert_to_der(cert)
-        fp = fingerprint_hex(der)
-
-        if allow_fun.(fp),
-          do: {:valid, state},
-          else: {:fail, {:bad_cert, :pin_mismatch}}
-
-      _cert, {:bad_cert, reason}, _state ->
-        {:fail, {:bad_cert, reason}}
+  @spec load_or_create(Path.t()) ::
+          {:ok, t()} | {:error, {:damaged | File.posix(), Path.t()}}
+  def load_or_create(path) do
+    case File.read(path) do
+      {:ok, text} -> decode(text, path)
+      {:error, :enoent} -> create(path)
+      {:error, reason} -> {:error, {reason, path}}
     end
-
-    {callback, :ok}
   end
 
-  @doc "`:ssl` `verify_fun` pinning a single expected lowercase hex SHA-256 fingerprint."
-  @spec pin_verify_fun(String.t()) :: {function(), :ok}
-  def pin_verify_fun(expected_fp_hex) when is_binary(expected_fp_hex) do
-    expected_bytes = String.downcase(expected_fp_hex)
+  # Two programs may start at once for the first time. The one that comes second takes the first's.
+  defp create(path) do
+    identity = generate()
 
-    verify_fun(fn fp ->
-      byte_size(fp) == byte_size(expected_bytes) and :crypto.hash_equals(fp, expected_bytes)
-    end)
+    case PrivateFile.create(path, encode(identity)) do
+      :ok -> {:ok, identity}
+      {:error, :eexist} -> load_or_create(path)
+      {:error, reason} -> {:error, {reason, path}}
+    end
   end
+
+  defp encode(%__MODULE__{certificate: certificate, key: key}) do
+    JSON.encode!(%{
+      certificate: hex(certificate),
+      key: hex(key),
+      sha256: checksum(certificate, key)
+    })
+  end
+
+  defp decode(text, path) do
+    with {:ok, %{"certificate" => certificate, "key" => key, "sha256" => sha256}}
+         when is_binary(certificate) and is_binary(key) <- JSON.decode(text),
+         {:ok, certificate} <- Base.decode16(certificate, case: :lower),
+         {:ok, key} <- Base.decode16(key, case: :lower),
+         ^sha256 <- checksum(certificate, key) do
+      {:ok, new(certificate, key)}
+    else
+      _damaged -> {:error, {:damaged, path}}
+    end
+  end
+
+  defp checksum(certificate, key), do: hex(:crypto.hash(:sha256, [certificate, key]))
+
+  # Not Base64, whose last character may have bits that mean nothing: a file could then be changed and
+  # still be taken for whole.
+  defp hex(bytes), do: Base.encode16(bytes, case: :lower)
+
+  defp new(certificate, key),
+    do: %__MODULE__{certificate: certificate, key: key, fingerprint: fingerprint(certificate)}
+
+  @doc "The SHA-256 of a certificate (DER), in lowercase hex."
+  @spec fingerprint(binary()) :: String.t()
+  def fingerprint(certificate), do: hex(:crypto.hash(:sha256, certificate))
 
   @doc """
-  Computes the HMAC-SHA256 pairing proof binding `secret` to both certificates.
+  The TLS options both sides use: TLS 1.3, this machine's key, and the other side's certificate
+  accepted only if `trusted?` says so of its fingerprint.
+
+  Session tickets stay off. A resumed session sends no certificate, so nothing would be checked.
   """
-  @spec pairing_proof(binary(), String.t(), String.t()) :: binary()
-  def pairing_proof(secret, host_fp_hex, client_fp_hex)
-      when is_binary(secret) and is_binary(host_fp_hex) and is_binary(client_fp_hex) do
-    host_bytes = Base.decode16!(String.downcase(host_fp_hex), case: :lower)
-    client_bytes = Base.decode16!(String.downcase(client_fp_hex), case: :lower)
-    :crypto.mac(:hmac, :sha256, secret, [@pair_domain, host_bytes, client_bytes])
+  @spec tls_options(t(), (String.t() -> boolean())) :: keyword()
+  def tls_options(%__MODULE__{} = identity, trusted?) do
+    [
+      versions: [:"tlsv1.3"],
+      cert: identity.certificate,
+      key: {:ECPrivateKey, identity.key},
+      verify: :verify_peer,
+      cacerts: [],
+      verify_fun: {&verify(&1, &2, &3, &4, trusted?), nil},
+      session_tickets: :disabled
+    ]
   end
 
-  @doc "Encodes a pairing URI containing host, port, host fingerprint and one-time secret."
-  @spec encode_pairing_code(String.t(), :inet.port_number(), String.t(), binary()) :: String.t()
-  def encode_pairing_code(host, port, host_fp_hex, secret)
-      when is_binary(host) and is_integer(port) and port in 1..65_535 and is_binary(host_fp_hex) and
-             is_binary(secret) do
-    formatted_host = if String.contains?(host, ":"), do: "[#{host}]", else: host
-    secret_hex = Base.encode16(secret, case: :lower)
-    "#{@pair_scheme}#{formatted_host}:#{port}/#{String.downcase(host_fp_hex)}/#{secret_hex}"
+  # `:ssl` asks this about every certificate it can't trace to an authority. One that is alone and
+  # signed itself is the only kind this protocol has; anything else is refused whatever it says.
+  defp verify(_certificate, der, {:bad_cert, :selfsigned_peer}, state, trusted?) do
+    if trusted?.(fingerprint(der)), do: {:valid, state}, else: {:fail, {:bad_cert, :unknown_ca}}
   end
 
-  @doc """
-  Parses and validates a pairing URI produced by `encode_pairing_code/4`.
-  Never raises on arbitrary binaries.
-  """
-  @spec decode_pairing_code(binary()) ::
-          {:ok,
-           %{
-             host: String.t(),
-             port: :inet.port_number(),
-             fingerprint: String.t(),
-             secret: binary()
-           }}
-          | {:error, atom()}
-  def decode_pairing_code(uri) when is_binary(uri) and byte_size(uri) <= @max_pairing_code_bytes do
-    with true <- String.valid?(uri),
-         true <- String.starts_with?(uri, @pair_scheme),
-         rest <- binary_part(uri, byte_size(@pair_scheme), byte_size(uri) - byte_size(@pair_scheme)),
-         [authority, fp_hex, secret_hex] <- String.split(rest, "/"),
-         {:ok, host, port} <- parse_authority(authority),
-         {:ok, fp_norm} <- decode_hex(fp_hex, 32, :invalid_fingerprint),
-         {:ok, secret} <- decode_hex(secret_hex, 16, :invalid_secret) do
-      {:ok, %{host: host, port: port, fingerprint: fp_norm, secret: secret}}
-    else
-      {:error, _reason} = error -> error
-      _invalid -> {:error, :invalid_pairing_code}
-    end
-  end
-
-  def decode_pairing_code(uri) when is_binary(uri), do: {:error, :pairing_code_too_long}
-  def decode_pairing_code(_other), do: {:error, :invalid_pairing_code}
-
-  defp parse_authority("[" <> rest) do
-    with [host, port_str] when host != "" <- String.split(rest, "]:", parts: 2),
-         {:ok, port} <- parse_port(port_str) do
-      {:ok, host, port}
-    else
-      _ -> {:error, :invalid_authority}
-    end
-  end
-
-  defp parse_authority(authority) do
-    with [host, port_str] when host != "" <- String.split(authority, ":", parts: 2),
-         false <- String.contains?(host, [" ", "/", "\\"]),
-         {:ok, port} <- parse_port(port_str) do
-      {:ok, host, port}
-    else
-      _ -> {:error, :invalid_authority}
-    end
-  end
-
-  defp parse_port(str) do
-    case Integer.parse(str) do
-      {port, ""} when port in 1..65_535 -> {:ok, port}
-      _ -> {:error, :invalid_port}
-    end
-  end
-
-  defp decode_hex(hex, expected_bytes, error_tag) do
-    expected_len = expected_bytes * 2
-
-    if byte_size(hex) == expected_len do
-      case Base.decode16(String.downcase(hex), case: :lower) do
-        {:ok, raw} ->
-          if error_tag == :invalid_fingerprint,
-            do: {:ok, String.downcase(hex)},
-            else: {:ok, raw}
-
-        :error ->
-          {:error, error_tag}
-      end
-    else
-      {:error, error_tag}
-    end
-  end
-
-  defp cert_to_der(cert) when is_binary(cert), do: cert
-  defp cert_to_der(cert), do: :public_key.pkix_encode(:OTPCertificate, cert, :otp)
-
-  defp validity_window(days) do
-    now_secs = :calendar.datetime_to_gregorian_seconds(:calendar.universal_time())
-    start_dt = :calendar.gregorian_seconds_to_datetime(now_secs - 60)
-    end_dt = :calendar.gregorian_seconds_to_datetime(now_secs + days * 86_400)
-    {format_general_time(start_dt), format_general_time(end_dt)}
-  end
-
-  defp format_general_time({{y, m, d}, {h, min, s}}) do
-    formatted =
-      :io_lib.format(~c"~4..0B~2..0B~2..0B~2..0B~2..0B~2..0BZ", [y, m, d, h, min, s])
-      |> IO.iodata_to_binary()
-
-    {:generalTime, formatted}
-  end
-
-  defp write_private!(path, data) do
-    tmp = "#{path}.#{System.unique_integer([:positive])}.tmp"
-
-    try do
-      File.write!(tmp, data, [:exclusive])
-      File.chmod!(tmp, 0o600)
-      File.rename!(tmp, path)
-    after
-      File.rm(tmp)
-    end
-  end
+  defp verify(_certificate, _der, _event, _state, _trusted?),
+    do: {:fail, {:bad_cert, :unknown_ca}}
 end

@@ -2,152 +2,157 @@ defmodule HobDev.Push.ManifestTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  alias HobDev.Push.Manifest
-  alias HobDev.TestSupport.BeamFixture
+  alias HobDev.Push.{BeamFile, Manifest}
+  alias HobDev.TestSupport.{BeamFixture, Files}
 
-  setup do
-    dir = BeamFixture.temp_dir!("hob-manifest")
-    on_exit(fn -> File.rm_rf(dir) end)
-    %{dir: dir}
+  defp hash(beam) do
+    {:ok, %{chunks: chunks}} = BeamFile.read(beam)
+    Manifest.content_hash(chunks)
   end
 
-  defp compile_binary(source, file) do
-    [{mod, bin}] = Code.compile_string(source, file)
-    :code.purge(mod)
-    :code.delete(mod)
-    bin
+  defp compile(body, file \\ "module.ex", name \\ BeamFixture.unique_name("Manifest")) do
+    {_name, beam} = BeamFixture.compile("defmodule #{name} do\n#{body}\nend", file)
+    beam
   end
 
-  test "content_hash ignores Docs and CInf changes", %{dir: dir} do
-    src_a = """
-    defmodule HobDev.ManifestProbe.Doc do
-      @moduledoc "first doc"
-      def add(a, b), do: a + b
+  describe "the content hash" do
+    setup do
+      %{name: BeamFixture.unique_name("Hash")}
     end
-    """
 
-    src_b = """
-    defmodule HobDev.ManifestProbe.Doc do
-      @moduledoc "second doc"
-      def add(a, b), do: a + b
+    test "is the same when only the documentation changed", %{name: name} do
+      first = compile(~s(@doc "first"\ndef f, do: 1), "a.ex", name)
+      second = compile(~s(@doc "other"\ndef f, do: 1), "a.ex", name)
+
+      assert first != second
+      assert hash(first) == hash(second)
     end
-    """
 
-    bin_a = compile_binary(src_a, Path.join(dir, "doc.ex"))
-    bin_b = compile_binary(src_b, Path.join(dir, "doc.ex"))
+    # What a running program can see of its own module.
+    test "changes with code, attributes, line numbers and the source's path", %{name: name} do
+      attribute =
+        &"Module.register_attribute(__MODULE__, :tag, persist: true)\n@tag #{&1}\ndef f, do: 1"
 
-    assert Manifest.content_hash(bin_a) == Manifest.content_hash(bin_b)
-  end
-
-  test "content_hash changes when executable code changes", %{dir: dir} do
-    bin_a =
-      compile_binary(
-        "defmodule HobDev.ManifestProbe.Code do\n  def f(x), do: x + 1\nend",
-        Path.join(dir, "code.ex")
-      )
-
-    bin_b =
-      compile_binary(
-        "defmodule HobDev.ManifestProbe.Code do\n  def f(x), do: x + 2\nend",
-        Path.join(dir, "code.ex")
-      )
-
-    refute Manifest.content_hash(bin_a) == Manifest.content_hash(bin_b)
-  end
-
-  test "content_hash changes when persisted module attributes change", %{dir: dir} do
-    src = fn value ->
-      """
-      defmodule HobDev.ManifestProbe.Attr do
-        Module.register_attribute(__MODULE__, :tag, persist: true)
-        @tag #{inspect(value)}
-        def f(x), do: x
+      for {first, second} <- [
+            {compile("def f, do: 1", "a.ex", name), compile("def f, do: 2", "a.ex", name)},
+            {compile(attribute.(1), "a.ex", name), compile(attribute.(2), "a.ex", name)},
+            {compile("def f, do: g()\ndef g, do: raise(\"x\")", "a.ex", name),
+             compile("def f, do: g()\n\ndef g, do: raise(\"x\")", "a.ex", name)},
+            {compile("def f, do: 1", "a.ex", name), compile("def f, do: 1", "b.ex", name)}
+          ] do
+        refute hash(first) == hash(second)
       end
-      """
     end
 
-    bin_a = compile_binary(src.(:one), Path.join(dir, "attr.ex"))
-    bin_b = compile_binary(src.(:two), Path.join(dir, "attr.ex"))
+    # The claim the hash rests on. The VM is asked, not the documentation.
+    property "leaves out only chunks the VM doesn't read" do
+      name = BeamFixture.unique_name("Unread")
 
-    assert :beam_lib.md5(bin_a) == :beam_lib.md5(bin_b)
-    refute Manifest.content_hash(bin_a) == Manifest.content_hash(bin_b)
+      {^name, beam} =
+        BeamFixture.compile(
+          "defmodule #{name} do\ndef f(x), do: g(x) + 1\ndefp g(x), do: x * 2\nend"
+        )
+
+      {:ok, module, chunks} = :beam_lib.all_chunks(beam)
+      {:module, ^module} = :code.load_binary(module, ~c"fixture", beam)
+      seen = {module.module_info(), module.f(20)}
+
+      check all(id <- member_of(Manifest.unread_chunks()), garbage <- binary()) do
+        id = String.to_charlist(id)
+        {:ok, changed} = :beam_lib.build_module(List.keystore(chunks, id, 0, {id, garbage}))
+        assert hash(changed) == hash(beam)
+
+        :code.purge(module)
+        assert {:module, ^module} = :code.load_binary(module, ~c"fixture", changed)
+        assert {module.module_info(), module.f(20)} == seen
+      end
+
+      :code.purge(module)
+      :code.delete(module)
+    end
+
+    property "changes with a change in any other chunk" do
+      {:ok, %{chunks: chunks}} = BeamFile.read(compile("def f(x), do: x + 1"))
+      read = Map.keys(Map.drop(chunks, Manifest.unread_chunks()))
+
+      check all(id <- member_of(read), more <- binary(min_length: 1)) do
+        changed = Map.update!(chunks, id, &(&1 <> more))
+        refute Manifest.content_hash(changed) == Manifest.content_hash(chunks)
+      end
+    end
+
+    # Without the lengths, bytes could move from the end of one chunk into the next.
+    property "is another one for other chunks" do
+      chunks =
+        optional_map(Map.new(["Attr", "Code", "Line", "LitT"], &{&1, binary(max_length: 6)}))
+
+      check all(one <- chunks, other <- chunks, one != other) do
+        refute Manifest.content_hash(one) == Manifest.content_hash(other)
+      end
+    end
   end
 
-  test "content_hash changes when line numbers shift", %{dir: dir} do
-    bin_a =
-      compile_binary(
-        "defmodule HobDev.ManifestProbe.Line do\n  def f(x), do: x\nend",
-        Path.join(dir, "line.ex")
-      )
+  describe "from_build" do
+    setup do
+      %{dir: Files.temp_dir()}
+    end
 
-    bin_b =
-      compile_binary(
-        "defmodule HobDev.ManifestProbe.Line do\n\n\n  def f(x), do: x\nend",
-        Path.join(dir, "line.ex")
-      )
-
-    refute Manifest.content_hash(bin_a) == Manifest.content_hash(bin_b)
-  end
-
-  test "inspect_beam detects erlang:load_nif/2 imports", %{dir: dir} do
-    nif_bin = compile_binary(BeamFixture.nif_source(:v1), Path.join(dir, "nif.ex"))
-    plain_bin = compile_binary(BeamFixture.helper_source(1), Path.join(dir, "helper.ex"))
-
-    assert {:ok, {"Elixir.HobDev.PushFixture.FakeNif", %{loads_nif: true}}} =
-             Manifest.inspect_beam(nif_bin, "demo")
-
-    assert {:ok, {"Elixir.HobDev.PushFixture.Helper", %{loads_nif: false}}} =
-             Manifest.inspect_beam(plain_bin, "demo")
-  end
-
-  test "content_hash returns error on invalid bytes" do
-    assert {:error, {:invalid_beam, _reason}} = Manifest.content_hash("not a beam")
-  end
-
-  test "from_build follows runtime closure and skips excluded deps", %{dir: dir} do
-    for {app, deps, src} <- [
-          {"my_app", [:rt_dep, :dev_dep], "defmodule MyBuild.Root do\n  def a, do: 1\nend"},
-          {"rt_dep", [:trans_dep], "defmodule MyBuild.Rt do\n  def b, do: 2\nend"},
-          {"trans_dep", [], "defmodule MyBuild.Trans do\n  def c, do: 3\nend"},
-          {"dev_dep", [:dev_only_trans], "defmodule MyBuild.Dev do\n  def d, do: 4\nend"},
-          {"dev_only_trans", [], "defmodule MyBuild.DevTrans do\n  def e, do: 5\nend"}
-        ] do
-      ebin = Path.join([dir, "lib", app, "ebin"])
+    defp build(dir, app, needs, properties \\ []) do
+      ebin = Path.join([dir, "lib", Atom.to_string(app), "ebin"])
       File.mkdir_p!(ebin)
-      app_term = "{application, #{app}, [{vsn, \"0.1.0\"}, {applications, #{inspect(deps)}}]}.\n"
-      File.write!(Path.join(ebin, "#{app}.app"), app_term)
-      BeamFixture.compile_to_dir!(ebin, [{"#{app}.ex", src}])
+      {name, beam} = BeamFixture.compile(BeamFixture.value(BeamFixture.unique_name("Build"), app))
+      File.write!(Path.join(ebin, name <> ".beam"), beam)
+      write_app(dir, app, [{:applications, needs} | properties])
+      name
     end
 
-    assert {:ok, manifest, paths} = Manifest.from_build(dir, :my_app, exclude: [:dev_dep])
-    names = Map.keys(manifest.modules) |> Enum.sort()
-
-    assert names == ["Elixir.MyBuild.Root", "Elixir.MyBuild.Rt", "Elixir.MyBuild.Trans"]
-    assert Map.keys(paths) |> Enum.sort() == names
-  end
-
-  property "noise chunks added or replaced leave content_hash unchanged" do
-    base =
-      compile_binary(
-        "defmodule HobDev.ManifestProbe.Prop do\n  def f(x), do: x + 1\nend",
-        "/tmp/hob-prop/prop.ex"
-      )
-
-    {:ok, _mod, chunks} = :beam_lib.all_chunks(base)
-    {:ok, expected} = Manifest.content_hash(base)
-
-    check all noise_id <- StreamData.member_of(Enum.map(Manifest.noise_chunks(), &String.to_charlist/1)),
-              noise_bytes <- StreamData.binary(max_length: 128) do
-      updated = List.keystore(chunks, noise_id, 0, {noise_id, noise_bytes})
-      {:ok, rebuilt} = :beam_lib.build_module(updated)
-      assert {:ok, ^expected} = Manifest.content_hash(rebuilt)
+    defp write_app(dir, app, properties) do
+      text = :io_lib.format(~c"~p.~n", [{:application, app, properties}])
+      File.write!(Path.join([dir, "lib", Atom.to_string(app), "ebin", "#{app}.app"]), text)
     end
-  end
 
-  property "any non-beam binary yields an error instead of crashing" do
-    check all bytes <- StreamData.binary(max_length: 256) do
-      result = Manifest.content_hash(bytes)
-      assert match?({:error, {:invalid_beam, _}}, result) or match?({:ok, _}, result)
+    test "follows what an app needs and leaves out what only an excluded one does", %{dir: dir} do
+      expected = [
+        build(dir, :my_app, [:kernel, :stdlib, :needed, :dev_only]),
+        build(dir, :needed, [:deeper, :my_app]),
+        build(dir, :deeper, [], included_applications: [:included]),
+        build(dir, :included, [])
+      ]
+
+      build(dir, :dev_only, [:for_dev_only])
+      build(dir, :for_dev_only, [])
+      build(dir, :unrelated, [])
+
+      assert {:ok, modules} = Manifest.from_build(dir, :my_app, [:dev_only])
+      assert Enum.sort(Map.keys(modules)) == Enum.sort(expected)
+    end
+
+    # An empty answer would delete every module on the target.
+    test "of an app that isn't there is an error, not an empty app", %{dir: dir} do
+      build(dir, :my_app, [])
+      assert {:error, {path, :enoent}} = Manifest.from_build(dir, :my_ap)
+      assert path =~ "my_ap/ebin"
+    end
+
+    test "with an .app file that can't be read is an error", %{dir: dir} do
+      build(dir, :my_app, [])
+      path = Path.join([dir, "lib", "my_app", "ebin", "my_app.app"])
+
+      File.write!(path, "{application, my_app, [{applications, [:kernel]}]}.")
+      assert {:error, {^path, _reason}} = Manifest.from_build(dir, :my_app)
+
+      File.write!(path, "{application, other, []}.")
+      assert Manifest.from_build(dir, :my_app) == {:error, {path, :not_an_app_file}}
+
+      File.rm!(path)
+      assert Manifest.from_build(dir, :my_app) == {:error, {path, :enoent}}
+    end
+
+    test "with a damaged module is an error that names the file", %{dir: dir} do
+      name = build(dir, :my_app, [])
+      path = Path.join([dir, "lib", "my_app", "ebin", name <> ".beam"])
+      File.write!(path, "half")
+      assert Manifest.from_build(dir, :my_app) == {:error, {path, :not_a_module}}
     end
   end
 end

@@ -1,79 +1,93 @@
 defmodule HobDev.TestSupport.BeamFixture do
   @moduledoc false
 
-  def compile_to_dir!(dir, sources) when is_list(sources) do
-    File.mkdir_p!(dir)
+  alias HobDev.Push.{BeamFile, Manifest}
 
-    for {filename, source} <- sources do
-      path = Path.join(dir, filename)
-      File.mkdir_p!(Path.dirname(path))
-      compiled = Code.compile_string(source, path)
+  @doc "A module name no other test uses, because tests compile at the same time in one VM."
+  def unique_name(base), do: "Elixir.HobDev.Fixture.#{base}#{System.unique_integer([:positive])}"
 
-      for {mod, bin} <- compiled do
-        beam_path = Path.join(dir, "#{mod}.beam")
-        File.write!(beam_path, bin)
-        :code.purge(mod)
-        :code.delete(mod)
-      end
-    end
-
-    dir
+  @doc "Compiles one module and takes it out of this VM again. Returns its name and its code."
+  def compile(source, file \\ "fixture.ex") do
+    # `mix test` turns these off for what is compiled at run time. `mix compile` has them on.
+    Code.put_compiler_option(:docs, true)
+    Code.put_compiler_option(:debug_info, true)
+    [{module, beam}] = Code.compile_string(source, file)
+    :code.purge(module)
+    :code.delete(module)
+    {Atom.to_string(module), beam}
   end
 
-  def counter_source(tag, doc \\ "Counter fixture") do
+  @doc """
+  Compiles an empty module of any name without loading it: `Enum` must not be replaced here.
+  """
+  def compile_empty(module) do
+    {:ok, ^module, beam} = :compile.forms([{:attribute, 1, :module, module}], [:binary])
+    {Atom.to_string(module), beam}
+  end
+
+  @doc "Sources as `HobDev.Push.Manifest.from_dirs/1` returns compiled modules."
+  def modules(sources) do
+    Map.new(sources, fn source ->
+      {name, beam} = compile(source)
+      {:ok, %{chunks: chunks}} = BeamFile.read(beam)
+      {:ok, {_module, md5}} = :beam_lib.md5(beam)
+      {name, %{hash: Manifest.content_hash(chunks), md5: md5, beam: beam}}
+    end)
+  end
+
+  @doc "What goes on the wire for a compiled module."
+  def sent({name, beam}), do: %{name: name, sha256: :crypto.hash(:sha256, beam), beam: beam}
+
+  def value(name, value), do: "defmodule #{name} do\n  def value, do: #{inspect(value)}\nend"
+
+  def counter(name, tag) do
     """
-    defmodule HobDev.PushFixture.Counter do
-      @moduledoc "#{doc}"
+    defmodule #{name} do
       use GenServer
 
-      def start_link(initial), do: GenServer.start_link(__MODULE__, initial)
-      def inc(pid, delta \\\\ 1), do: GenServer.call(pid, {:inc, delta})
-      def read(pid), do: GenServer.call(pid, :read)
+      @impl GenServer
+      def init(count), do: {:ok, count}
 
       @impl GenServer
-      def init(initial), do: {:ok, initial}
-
-      @impl GenServer
-      def handle_call({:inc, delta}, _from, count), do: {:reply, count + delta, count + delta}
-      def handle_call(:read, _from, count), do: {:reply, {:#{tag}, count}, count}
+      def handle_call(:add, _from, count), do: {:reply, count + 1, count + 1}
+      def handle_call(:read, _from, count), do: {:reply, {#{inspect(tag)}, count}, count}
     end
     """
   end
 
-  def helper_source(value) do
+  @doc "A process in `loop/0` never leaves the version of the module it started in."
+  def looping(name, value) do
     """
-    defmodule HobDev.PushFixture.Helper do
+    defmodule #{name} do
       def value, do: #{inspect(value)}
+
+      def loop do
+        receive do
+          :stop -> :ok
+        end
+
+        loop()
+      end
     end
     """
   end
 
-  def nif_source(version_tag) do
+  def native(name, value) do
     """
-    defmodule HobDev.PushFixture.FakeNif do
-      def version, do: :#{version_tag}
-      def load_stub, do: :erlang.load_nif(~c"hob_dev_missing_nif_for_test", 0)
+    defmodule #{name} do
+      def value, do: #{inspect(value)}
+      def load, do: :erlang.load_nif(~c"/nonexistent", 0)
     end
     """
   end
 
-  def peer_start_host(peer, opts) do
-    # `:peer.call` runs inside a transient process on older patterns, so start
-    # under an explicit unlinked host process via `GenServer.start/3`.
-    {:ok, host} = :peer.call(peer, GenServer, :start, [HobDev.Host, opts, []])
-    host
-  end
-
-  def start_peer! do
-    code_paths = Enum.flat_map(:code.get_path(), fn p -> [~c"-pa", p] end)
-    {:ok, peer, _node} = :peer.start_link(%{connection: :standard_io, args: code_paths ++ [~c"+S", ~c"2"]})
-    peer
-  end
-
-  def temp_dir!(prefix) do
-    dir = Path.join(System.tmp_dir!(), "#{prefix}-#{System.unique_integer([:positive])}")
-    File.rm_rf!(dir)
-    File.mkdir_p!(dir)
-    dir
+  def on_load(name, result) do
+    """
+    defmodule #{name} do
+      @on_load :start
+      def start, do: #{inspect(result)}
+      def value, do: :loaded
+    end
+    """
   end
 end

@@ -3,72 +3,81 @@ defmodule HobDev.Push.IdentityTest do
   use ExUnitProperties
 
   alias HobDev.Push.Identity
-  alias HobDev.TestSupport.{BeamFixture, PushGenerators}
+  alias HobDev.TestSupport.Files
 
   setup do
-    dir = BeamFixture.temp_dir!("hob-identity")
-    on_exit(fn -> File.rm_rf(dir) end)
-    %{dir: dir}
+    %{path: Path.join(Files.temp_dir(), "identity.json")}
   end
 
-  test "save! and load roundtrip with owner-only permissions", %{dir: dir} do
-    id_dir = Path.join(dir, "id")
-    id = Identity.generate("test-host")
-    assert :ok = Identity.save!(id, id_dir)
-    assert {:ok, loaded} = Identity.load(id_dir)
-    assert loaded == id
-    assert Bitwise.band(File.stat!(id_dir).mode, 0o777) == 0o700
-    assert Bitwise.band(File.stat!(Path.join(id_dir, "key.der")).mode, 0o777) == 0o600
+  test "is made once and read from then on", %{path: path} do
+    assert {:ok, made} = Identity.load_or_create(path)
+    assert Identity.load_or_create(path) == {:ok, made}
+    assert Files.mode(path) == 0o600
   end
 
-  test "pairing_proof changes when secret or either fingerprint changes" do
-    host_fp = String.duplicate("11", 32)
-    client_fp = String.duplicate("22", 32)
-    other_fp = String.duplicate("33", 32)
-    secret = :crypto.strong_rand_bytes(16)
-    other_secret = :crypto.strong_rand_bytes(16)
+  test "programs that start at the same time end up with one key", %{path: path} do
+    fingerprints =
+      1..8
+      |> Task.async_stream(fn _nth -> Identity.load_or_create(path) end, max_concurrency: 8)
+      |> Enum.map(fn {:ok, {:ok, identity}} -> identity.fingerprint end)
 
-    proof = Identity.pairing_proof(secret, host_fp, client_fp)
-    refute proof == Identity.pairing_proof(other_secret, host_fp, client_fp)
-    refute proof == Identity.pairing_proof(secret, other_fp, client_fp)
-    refute proof == Identity.pairing_proof(secret, host_fp, other_fp)
+    assert [_one] = Enum.uniq(fingerprints)
   end
 
-  test "decode_pairing_code handles IPv6 and rejects oversized input" do
-    fp = String.duplicate("ab", 32)
-    secret = :crypto.strong_rand_bytes(16)
-    uri = Identity.encode_pairing_code("::1", 4040, fp, secret)
+  test "the certificate is valid at any date a wrong clock may show" do
+    {:OTPCertificate, tbs, _algorithm, _signature} =
+      :public_key.pkix_decode_cert(Identity.generate().certificate, :otp)
 
-    assert {:ok, %{host: "::1", port: 4040, fingerprint: ^fp, secret: ^secret}} =
-             Identity.decode_pairing_code(uri)
-
-    assert {:error, :pairing_code_too_long} =
-             Identity.decode_pairing_code(String.duplicate("x", 600))
+    assert {:Validity, {:utcTime, ~c"700101000000Z"}, {:generalTime, ~c"99991231235959Z"}} =
+             elem(tbs, 5)
   end
 
-  property "pairing URIs roundtrip for valid hosts, ports, fingerprints and secrets" do
-    host_gen =
-      StreamData.one_of([
-        StreamData.constant("127.0.0.1"),
-        StreamData.constant("::1"),
-        StreamData.string([?a..?z, ?0..?9, ?., ?-], min_length: 1, max_length: 24)
-      ])
+  test "the key doesn't show when an identity is printed" do
+    identity = Identity.generate()
+    refute inspect(identity, limit: :infinity) =~ inspect(identity.key, limit: :infinity)
+    refute inspect(identity) =~ "key:"
+  end
 
-    check all host <- host_gen,
-              port <- StreamData.integer(1..65_535),
-              fp <- PushGenerators.hex_string(32),
-              secret <- StreamData.binary(length: 16) do
-      uri = Identity.encode_pairing_code(host, port, fp, secret)
+  # The file is an owner's own and nothing sends it, but it decides who this machine is.
+  property "a file with any byte changed is refused and left alone", %{path: path} do
+    {:ok, _identity} = Identity.load_or_create(path)
+    good = File.read!(path)
 
-      assert {:ok, %{host: ^host, port: ^port, fingerprint: ^fp, secret: ^secret}} =
-               Identity.decode_pairing_code(uri)
+    check all(
+            at <- integer(0..(byte_size(good) - 1)),
+            byte <- integer(0..255),
+            <<start::binary-size(^at), old, rest::binary>> = good,
+            byte != old
+          ) do
+      damaged = <<start::binary, byte, rest::binary>>
+      File.write!(path, damaged)
+
+      assert Identity.load_or_create(path) == {:error, {:damaged, path}}
+      assert File.read!(path) == damaged
     end
   end
 
-  property "any arbitrary binary passed to decode_pairing_code returns ok or error without crashing" do
-    check all bytes <- StreamData.binary(max_length: 600) do
-      result = Identity.decode_pairing_code(bytes)
-      assert match?({:ok, _}, result) or match?({:error, _}, result)
+  # Found by the property above, when the file was in Base64: the last character before the padding
+  # has spare bits, and a change there was taken for the same key.
+  test "a file with only the last digit of the key changed is refused", %{path: path} do
+    {:ok, _identity} = Identity.load_or_create(path)
+    %{"key" => key} = file = JSON.decode!(File.read!(path))
+    {start, last} = String.split_at(key, -1)
+    other = if last == "0", do: "1", else: "0"
+
+    File.write!(path, JSON.encode!(%{file | "key" => start <> other}))
+    assert Identity.load_or_create(path) == {:error, {:damaged, path}}
+  end
+
+  property "a file of any bytes is refused", %{path: path} do
+    check all(bytes <- binary()) do
+      File.write!(path, bytes)
+      assert Identity.load_or_create(path) == {:error, {:damaged, path}}
     end
+  end
+
+  test "a file that can't be read is an error", %{path: path} do
+    File.mkdir!(path)
+    assert Identity.load_or_create(path) == {:error, {:eisdir, path}}
   end
 end

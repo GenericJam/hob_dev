@@ -1,315 +1,238 @@
 defmodule HobDev.Push do
   @moduledoc """
-  Client side for pairing with and pushing modules to a `HobDev.Host` over
-  pinned mutual TLS 1.3.
+  The development machine's side: pairs with a target that runs `HobDev.Host`, and sends it the
+  modules that changed.
+
+      {:ok, identity} = HobDev.Push.Identity.load_or_create(path)
+      {:ok, target} = HobDev.Push.pair(code, identity, "kevin's laptop")
+
+      {:ok, modules} = HobDev.Push.Manifest.from_build("_build/dev", :my_app)
+      {:ok, connection} = HobDev.Push.connect(target, identity)
+      {:ok, %{loaded: _, deleted: _}} = HobDev.Push.push(connection, modules)
+
+  After an error the connection is closed, because an answer that comes late would be taken for the
+  answer to the next question. Connect again.
   """
 
-  alias HobDev.Push.{Diff, Identity, Manifest, Protocol, Version}
+  alias HobDev.Push.{Diff, Identity, Manifest, PairingCode, Protocol, Version}
 
-  @default_timeout 15_000
-  @frame_overhead 1024
+  @connect_timeout 15_000
+  @reply_timeout 15_000
+  @send_timeout 60_000
 
+  # Loading thousands of modules takes seconds, and another push may be ahead.
+  @push_timeout 120_000
+
+  @typedoc "A target this machine is paired with: where it is, and the key it must show."
   @type target :: %{
-          host: String.t(),
+          address: :inet.ip_address(),
           port: :inet.port_number(),
           fingerprint: String.t()
         }
 
-  @type conn :: %{
-          socket: :ssl.sslsocket(),
-          max_frame_size: pos_integer(),
-          host_version: Version.t(),
-          warnings: [Version.mismatch()],
-          timeout: pos_integer()
-        }
+  @typedoc "`notes` are differences between the two machines that don't prevent a push."
+  @type connection :: %{socket: :ssl.sslsocket(), notes: [String.t()]}
 
-  @type push_summary :: %{
-          loaded: [String.t()],
-          skipped: [String.t()],
-          deleted: [String.t()],
-          not_reloaded: [{String.t(), String.t()}],
-          failed: [{String.t(), String.t()}]
-        }
+  @type summary :: %{loaded: [String.t()], deleted: [String.t()]}
+
+  @typedoc """
+  Why nothing was sent, or what became of it:
+
+  - `:invalid_pairing_code`, `:invalid_label`: the arguments.
+  - `:wrong_key`: what answered isn't the target. Nothing was sent to it.
+  - `:not_trusted`: the target hung up without an answer. It doesn't trust this machine's key, or its
+    pairing has closed.
+  - `{:not_paired, text}`: the target's reason.
+  - `{:version_mismatch, texts}`: what differs, and what to do.
+  - `{:too_large, size, max}`: the push is more than one message can hold. Nothing was sent.
+  - `{:refused, problems}`: the target found something wrong with these modules and changed nothing.
+  - `{:incomplete, summary, problems}`: the target loaded what `summary` says, but not these.
+  - `{:no_answer, reason}`: the connection failed after the question was sent. For a push that means
+    it isn't known whether it was loaded. Connect again and compare: a push sends what is missing.
+  """
+  @type error ::
+          :invalid_pairing_code
+          | :invalid_label
+          | :wrong_key
+          | :not_trusted
+          | {:not_paired, String.t()}
+          | {:version_mismatch, [String.t()]}
+          | {:too_large, pos_integer(), pos_integer()}
+          | {:refused, [Protocol.named_text()]}
+          | {:incomplete, summary(), [Protocol.named_text()]}
+          | {:no_answer, term()}
+          | {:connect, term()}
 
   @doc """
-  Pairs `client_identity` with the host named in `pairing_code`.
+  Pairs with the target that shows `code`. `label` is the name it will list this machine under.
 
-  Returns `{:ok, target}` carrying the host address, port and pinned certificate
-  fingerprint for later calls to `connect/3`.
+  Keep the target that is returned: it is what `connect/3` needs, and the code works once.
   """
-  @spec pair(String.t(), Identity.t(), keyword()) :: {:ok, target()} | {:error, term()}
-  def pair(pairing_code, %Identity{} = client_identity, opts \\ []) do
-    timeout = Keyword.get(opts, :timeout, @default_timeout)
-    label = Keyword.get(opts, :label, "hob_dev")
-    max_frame_size = Keyword.get(opts, :max_frame_size, Protocol.default_max_frame_size())
+  @spec pair(String.t(), Identity.t(), String.t()) :: {:ok, target()} | {:error, error()}
+  def pair(code, %Identity{} = identity, label) do
+    with {:ok, %{secret: secret} = code} <- PairingCode.decode(code),
+         :ok <- check_label(label),
+         target = Map.delete(code, :secret),
+         {:ok, socket} <- open(target, identity) do
+      proof = PairingCode.proof(secret, target.fingerprint, identity.fingerprint)
+      request = {:pair_request, %{proof: proof, label: label}}
+      reply = first_request(socket, request, :pair_reply)
+      :ssl.close(socket)
 
-    with {:ok, parsed} <- Identity.decode_pairing_code(pairing_code),
-         {:ok, sock} <-
-           tls_connect(parsed.host, parsed.port, parsed.fingerprint, client_identity, timeout) do
-      try do
-        proof = Identity.pairing_proof(parsed.secret, parsed.fingerprint, client_identity.fingerprint)
-
-        with :ok <-
-               Protocol.send_message(sock, {:pair_request, %{proof: proof, label: label}},
-                 max_frame_size: max_frame_size
-               ),
-             {:ok, reply} <-
-               Protocol.recv_message(sock, max_frame_size: max_frame_size, timeout: timeout) do
-          case reply do
-            {:pair_response, %{ok: true}} ->
-              {:ok, %{host: parsed.host, port: parsed.port, fingerprint: parsed.fingerprint}}
-
-            {:pair_response, %{ok: false, message: message}} ->
-              {:error, {:pairing_refused, message}}
-
-            {:error, %{code: code, message: message}} ->
-              {:error, {code, message}}
-
-            other ->
-              {:error, {:unexpected_reply, other}}
-          end
-        end
-      after
-        :ssl.close(sock)
-      end
-    end
-  end
-
-  @doc """
-  Connects to a paired `target` over strict mutual TLS 1.3 and runs the `:hello`
-  version check.
-
-  Returns `{:error, {:version_mismatch, explanation, mismatches}}` if any
-  version mismatch is fatal.
-  """
-  @spec connect(target(), Identity.t(), keyword()) :: {:ok, conn()} | {:error, term()}
-  def connect(%{host: host, port: port, fingerprint: fp}, %Identity{} = client_identity, opts \\ []) do
-    timeout = Keyword.get(opts, :timeout, @default_timeout)
-    max_frame_size = Keyword.get(opts, :max_frame_size, Protocol.default_max_frame_size())
-
-    version =
-      Keyword.get_lazy(opts, :version, fn ->
-        Version.current(native_lib: Keyword.get(opts, :native_lib))
-      end)
-
-    with {:ok, sock} <- tls_connect(host, port, fp, client_identity, timeout) do
-      case handshake_hello(sock, version, max_frame_size, timeout) do
-        {:ok, host_version, warnings} ->
-          {:ok,
-           %{
-             socket: sock,
-             max_frame_size: max_frame_size,
-             host_version: host_version,
-             warnings: warnings,
-             timeout: timeout
-           }}
-
-        {:error, _reason} = error ->
-          :ssl.close(sock)
-          error
-      end
-    end
-  end
-
-  @doc "Closes an open connection."
-  @spec close(conn()) :: :ok
-  def close(%{socket: sock}), do: :ssl.close(sock)
-
-  @doc "Reads the host's current managed manifest."
-  @spec remote_manifest(conn()) :: {:ok, Manifest.t()} | {:error, term()}
-  def remote_manifest(conn) do
-    case rpc(conn, {:manifest_request, %{}}) do
-      {:ok, {:manifest_response, %{manifest: manifest}}} -> {:ok, manifest}
-      {:ok, {:error, %{code: code, message: msg}}} -> {:error, {code, msg}}
-      {:ok, other} -> {:error, {:unexpected_reply, other}}
-      {:error, _reason} = error -> error
-    end
-  end
-
-  @doc "Reads the host's status, including loaded MD5 digests for managed modules."
-  @spec status(conn()) :: {:ok, map()} | {:error, term()}
-  def status(conn) do
-    case rpc(conn, {:status_request, %{}}) do
-      {:ok, {:status_response, status}} -> {:ok, status}
-      {:ok, {:error, %{code: code, message: msg}}} -> {:error, {code, msg}}
-      {:ok, other} -> {:error, {:unexpected_reply, other}}
-      {:error, _reason} = error -> error
-    end
-  end
-
-  @doc """
-  Diffs `new_manifest` against the host's manifest, deletes removed modules, and
-  pushes changed modules in size-bounded batches.
-
-  `beam_paths` maps module name strings to local `.beam` file paths (as
-  returned by `Manifest.from_dirs/1` and `Manifest.from_build/3`).
-  """
-  @spec push(conn(), Manifest.t(), %{String.t() => Path.t()}) ::
-          {:ok, push_summary()} | {:error, term()}
-  def push(conn, %Manifest{} = new_manifest, beam_paths) when is_map(beam_paths) do
-    with {:ok, remote} <- remote_manifest(conn),
-         diff = Diff.compute(remote, new_manifest),
-         {:ok, payloads} <- read_payloads(diff.send, new_manifest, beam_paths),
-         {:ok, batches} <- batch_payloads(payloads, conn.max_frame_size),
-         {:ok, delete_summary} <- maybe_delete(conn, diff.delete),
-         {:ok, push_summary} <- push_batches(conn, batches) do
-      {:ok, merge_summaries(delete_summary, push_summary)}
-    end
-  end
-
-  @doc "Connects, pushes `{app, ebin_dir}` manifests, and always closes the socket."
-  @spec push_dirs(target(), Identity.t(), [{String.t(), Path.t()}], keyword()) ::
-          {:ok, push_summary()} | {:error, term()}
-  def push_dirs(target, %Identity{} = client_identity, app_dirs, opts \\ []) do
-    with {:ok, manifest, paths} <- Manifest.from_dirs(app_dirs),
-         {:ok, conn} <- connect(target, client_identity, opts) do
-      try do
-        push(conn, manifest, paths)
-      after
-        close(conn)
-      end
-    end
-  end
-
-  defp handshake_hello(sock, version, max_frame_size, timeout) do
-    with :ok <-
-           Protocol.send_message(sock, {:hello, version}, max_frame_size: max_frame_size),
-         {:ok, reply} <-
-           Protocol.recv_message(sock, max_frame_size: max_frame_size, timeout: timeout) do
       case reply do
-        {:hello_reply, %{status: :ok, version: host_version, mismatches: warnings}} ->
-          {:ok, host_version, warnings}
-
-        {:hello_reply, %{status: :warning, version: host_version, mismatches: warnings}} ->
-          {:ok, host_version, warnings}
-
-        {:hello_reply, %{status: :error, mismatches: mismatches}} ->
-          {:error, {:version_mismatch, Version.format_mismatches(mismatches), mismatches}}
-
-        {:error, %{code: code, message: message}} ->
-          {:error, {code, message}}
-
-        other ->
-          {:error, {:unexpected_reply, other}}
+        {:ok, %{paired?: true}} -> {:ok, target}
+        {:ok, %{text: text}} -> {:error, {:not_paired, text}}
+        {:error, _reason} = error -> error
       end
     end
   end
 
-  defp tls_connect(host, port, expected_fp, client_identity, timeout) do
-    opts = [
-      :binary,
-      active: false,
-      packet: :raw,
-      versions: [:"tlsv1.3"],
-      cert: client_identity.cert_der,
-      key: client_identity.key,
-      cacerts: [],
-      verify: :verify_peer,
-      verify_fun: Identity.pin_verify_fun(expected_fp),
-      server_name_indication: :disable
-    ]
+  defp check_label(label), do: if(Protocol.label?(label), do: :ok, else: {:error, :invalid_label})
 
-    :ssl.connect(String.to_charlist(host), port, opts, timeout)
-  end
+  @doc """
+  Connects to a paired target and compares versions.
 
-  defp rpc(conn, msg) do
-    with :ok <- Protocol.send_message(conn.socket, msg, max_frame_size: conn.max_frame_size) do
-      Protocol.recv_message(conn.socket, max_frame_size: conn.max_frame_size, timeout: conn.timeout)
-    end
-  end
-
-  defp read_payloads(names, %Manifest{modules: modules}, beam_paths) do
-    Enum.reduce_while(names, {:ok, []}, fn name, {:ok, acc} ->
-      with {:ok, path} <- fetch_path(beam_paths, name),
-           {:ok, beam} <- File.read(path),
-           entry = Map.fetch!(modules, name) do
-        payload = %{
-          name: name,
-          app: entry.app,
-          hash: entry.hash,
-          raw_hash: entry.raw_hash,
-          md5: entry.md5,
-          loads_nif: entry.loads_nif,
-          beam: beam
-        }
-
-        {:cont, {:ok, [payload | acc]}}
+  `native` names the native library the app was compiled against, if it has one.
+  """
+  @spec connect(target(), Identity.t(), Version.native() | nil) ::
+          {:ok, connection()} | {:error, error()}
+  def connect(target, %Identity{} = identity, native \\ nil) do
+    with {:ok, socket} <- open(target, identity),
+         {:ok, reply} <- first_request(socket, {:hello, Version.current(native)}, :hello_reply) do
+      if reply.accepted? do
+        {:ok, %{socket: socket, notes: reply.texts}}
       else
-        {:error, reason} -> {:halt, {:error, {name, reason}}}
+        :ssl.close(socket)
+        {:error, {:version_mismatch, reply.texts}}
       end
-    end)
-    |> case do
-      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
+    end
+  end
+
+  @doc "Closes the connection."
+  @spec close(connection()) :: :ok
+  def close(%{socket: socket}) do
+    # It may be closed already, which is as good.
+    _closed = :ssl.close(socket)
+    :ok
+  end
+
+  @doc "What earlier pushes left on the target."
+  @spec manifest(connection()) :: {:ok, Manifest.t()} | {:error, error()}
+  def manifest(%{socket: socket}),
+    do: request(socket, {:manifest_request, %{}}, [:manifest], @reply_timeout)
+
+  @doc """
+  Makes the pushed modules on the target the ones in `modules`: sends those that are new or
+  changed, and deletes those that are gone from here.
+
+  `:ok` means that the target now runs exactly these. It reports the MD5 of each module as its VM has
+  it after loading, and that is compared with the one here.
+  """
+  @spec push(connection(), Manifest.modules()) :: {:ok, summary()} | {:error, error()}
+  def push(connection, modules) do
+    with {:ok, remote} <- manifest(connection) do
+      case Diff.compute(remote, Manifest.hashes(modules)) do
+        %Diff{send: [], delete: []} -> {:ok, %{loaded: [], deleted: []}}
+        %Diff{} = diff -> send_push(connection.socket, diff, modules)
+      end
+    end
+  end
+
+  defp send_push(socket, diff, modules) do
+    sent =
+      for name <- diff.send do
+        beam = modules[name].beam
+        %{name: name, sha256: :crypto.hash(:sha256, beam), beam: beam}
+      end
+
+    push = {:push, %{modules: sent, delete: diff.delete}}
+
+    case request(socket, push, [:push_reply, :push_refused], @push_timeout) do
+      {:ok, %{} = reply} -> check_reply(reply, diff, modules)
+      {:ok, problems} -> {:error, {:refused, problems}}
       {:error, _reason} = error -> error
     end
   end
 
-  defp fetch_path(beam_paths, name) do
-    case Map.fetch(beam_paths, name) do
-      {:ok, path} -> {:ok, path}
-      :error -> {:error, :missing_beam_path}
+  defp check_reply(reply, diff, modules) do
+    {right, wrong} =
+      Enum.split_with(reply.loaded, fn {name, md5} -> modules[name][:md5] == md5 end)
+
+    loaded = Enum.map(right, fn {name, _md5} -> name end)
+    explained = reply.not_loaded ++ Enum.map(wrong, &{elem(&1, 0), "the target runs other code"})
+    silent = diff.send -- (loaded ++ Enum.map(explained, &elem(&1, 0)))
+
+    problems =
+      explained ++
+        Enum.map(silent, &{&1, "the target didn't say what became of it"}) ++
+        Enum.map(diff.delete -- reply.deleted, &{&1, "the target still has it"})
+
+    summary = %{loaded: loaded, deleted: reply.deleted}
+    if problems == [], do: {:ok, summary}, else: {:error, {:incomplete, summary, problems}}
+  end
+
+  defp open(%{address: address, port: port, fingerprint: fingerprint}, identity) do
+    # A Mix task may be all that runs, and hob_dev is a dependency with `runtime: false`.
+    {:ok, _started} = Application.ensure_all_started(:ssl)
+
+    options =
+      Identity.tls_options(identity, &(&1 == fingerprint)) ++
+        [
+          :binary,
+          active: false,
+          # The question right after the handshake would otherwise wait 40 ms for an acknowledgement.
+          nodelay: true,
+          # There is no name to check: the key is the name.
+          server_name_indication: :disable,
+          send_timeout: @send_timeout,
+          send_timeout_close: true
+        ]
+
+    case :ssl.connect(address, port, options, @connect_timeout) do
+      {:ok, socket} -> {:ok, socket}
+      {:error, {:tls_alert, {:unknown_ca, _text}}} -> {:error, :wrong_key}
+      {:error, reason} -> {:error, {:connect, reason}}
     end
   end
 
-  defp batch_payloads(payloads, max_frame_size) do
-    Enum.reduce_while(payloads, {:ok, [], [], 4}, fn payload, {:ok, batches, current, size} ->
-      item_size = estimate_payload_size(payload)
-
-      cond do
-        item_size + 4 > max_frame_size ->
-          {:halt, {:error, {:module_too_large, payload.name, item_size, max_frame_size}}}
-
-        current != [] and size + item_size > max_frame_size ->
-          {:cont, {:ok, [Enum.reverse(current) | batches], [payload], 4 + item_size}}
-
-        true ->
-          {:cont, {:ok, batches, [payload | current], size + item_size}}
-      end
-    end)
-    |> case do
-      {:ok, batches, [], _size} -> {:ok, Enum.reverse(batches)}
-      {:ok, batches, current, _size} -> {:ok, Enum.reverse([Enum.reverse(current) | batches])}
-      {:error, _reason} = error -> error
+  # In TLS 1.3 a client is connected before the server has looked at its certificate. So a refusal
+  # shows up here, when the first answer doesn't come.
+  defp first_request(socket, message, answer) do
+    case request(socket, message, [answer], @reply_timeout) do
+      {:error, {:no_answer, :closed}} -> {:error, :not_trusted}
+      {:error, {:no_answer, {:tls_alert, _alert}}} -> {:error, :not_trusted}
+      result -> result
     end
   end
 
-  defp estimate_payload_size(%{name: name, app: app, beam: beam}) do
-    byte_size(name) + byte_size(app) + byte_size(beam) + @frame_overhead
-  end
-
-  defp empty_summary, do: %{loaded: [], skipped: [], deleted: [], not_reloaded: [], failed: []}
-
-  defp maybe_delete(_conn, []), do: {:ok, empty_summary()}
-
-  defp maybe_delete(conn, names) do
-    case rpc(conn, {:delete_modules, %{names: names}}) do
-      {:ok, {:apply_response, summary}} -> {:ok, summary}
-      {:ok, {:error, %{code: code, message: msg}}} -> {:error, {code, msg}}
-      {:ok, other} -> {:error, {:unexpected_reply, other}}
-      {:error, _reason} = error -> error
+  # The body of the answer, which is one of the `answers` kinds.
+  defp request(socket, message, answers, timeout) do
+    with {:ok, frame} <- Protocol.encode(message),
+         {:ok, body} <- exchange(socket, frame, answers, timeout) do
+      {:ok, body}
+    else
+      {:error, _reason} = error ->
+        :ssl.close(socket)
+        error
     end
   end
 
-  defp push_batches(_conn, []), do: {:ok, empty_summary()}
-
-  defp push_batches(conn, batches) do
-    Enum.reduce_while(batches, {:ok, empty_summary()}, fn batch, {:ok, acc} ->
-      case rpc(conn, {:push_modules, %{modules: batch}}) do
-        {:ok, {:apply_response, summary}} -> {:cont, {:ok, merge_summaries(acc, summary)}}
-        {:ok, {:error, %{code: code, message: msg}}} -> {:halt, {:error, {code, msg}}}
-        {:ok, other} -> {:halt, {:error, {:unexpected_reply, other}}}
-        {:error, _reason} = error -> {:halt, error}
-      end
-    end)
+  defp exchange(socket, frame, answers, timeout) do
+    with :ok <- :ssl.send(socket, frame),
+         {:ok, {kind, body}} <- Protocol.recv_message(socket, [:failure | answers], timeout) do
+      if kind == :failure, do: {:error, {:no_answer, body}}, else: {:ok, body}
+    else
+      {:error, reason} -> {:error, explain(reason)}
+    end
   end
 
-  defp merge_summaries(left, right) do
-    %{
-      loaded: left.loaded ++ right.loaded,
-      skipped: left.skipped ++ right.skipped,
-      deleted: left.deleted ++ right.deleted,
-      not_reloaded: left.not_reloaded ++ right.not_reloaded,
-      failed: left.failed ++ right.failed
-    }
+  defp explain({:protocol_version, theirs, ours}) do
+    text =
+      "The two hob_dev versions don't understand each other: the target speaks protocol " <>
+        "#{theirs}, this machine #{ours}. Install the same version on both"
+
+    {:version_mismatch, [text]}
   end
+
+  defp explain(reason), do: {:no_answer, reason}
 end

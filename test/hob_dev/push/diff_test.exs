@@ -2,45 +2,30 @@ defmodule HobDev.Push.DiffTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  alias HobDev.Push.{Diff, Manifest}
+  alias HobDev.Push.Diff
   alias HobDev.TestSupport.PushGenerators
 
-  test "apply_diff reports missing entries for modules listed in send" do
-    old = Manifest.new(%{})
-    entry = %{hash: String.duplicate("a", 64), raw_hash: String.duplicate("b", 64), md5: String.duplicate("c", 32), size: 1, app: "demo", loads_nif: false}
-    new = Manifest.new(%{"Elixir.A" => entry})
-    diff = Diff.compute(old, new)
-
-    assert {:error, {:missing_entries, ["Elixir.A"]}} = Diff.apply_diff(old, diff, %{})
+  test "sends what is new or changed and deletes what is gone" do
+    old = %{"Same" => <<1::256>>, "Changed" => <<1::256>>, "Gone" => <<1::256>>}
+    new = %{"Same" => <<1::256>>, "Changed" => <<2::256>>, "New" => <<1::256>>}
+    assert Diff.compute(old, new) == %Diff{send: ["Changed", "New"], delete: ["Gone"]}
   end
 
-  property "applying a diff to the old manifest gives the new manifest" do
-    check all old <- PushGenerators.manifest(),
-              new <- PushGenerators.manifest() do
+  property "applying a diff to the old modules gives the new ones" do
+    check all(old <- PushGenerators.manifest(), new <- PushGenerators.manifest()) do
       diff = Diff.compute(old, new)
-      sent = Map.take(new.modules, diff.send)
-      assert {:ok, ^new} = Diff.apply_diff(old, diff, sent)
+      assert Diff.apply_to(old, diff.delete, Map.take(new, diff.send)) == new
     end
   end
 
-  property "send and delete are sorted, disjoint, and exclude unchanged modules" do
-    check all old <- PushGenerators.manifest(),
-              new <- PushGenerators.manifest() do
-      diff = Diff.compute(old, new)
-      send_set = MapSet.new(diff.send)
-      delete_set = MapSet.new(diff.delete)
+  property "a diff has nothing the target already has, and no module twice" do
+    check all(old <- PushGenerators.manifest(), new <- PushGenerators.manifest()) do
+      %Diff{send: send, delete: delete} = Diff.compute(old, new)
 
-      assert diff.send == Enum.sort(diff.send)
-      assert diff.delete == Enum.sort(diff.delete)
-      assert MapSet.disjoint?(send_set, delete_set)
-      assert Enum.all?(diff.send, &(Map.get(old.modules, &1)[:hash] != new.modules[&1].hash))
-    end
-  end
-
-  property "diffing a manifest against itself is empty" do
-    check all manifest <- PushGenerators.manifest() do
-      diff = Diff.compute(manifest, manifest)
-      assert Diff.empty?(diff)
+      refute Enum.any?(send, &(old[&1] == new[&1]))
+      assert Enum.all?(delete, &(is_map_key(old, &1) and not is_map_key(new, &1)))
+      assert Enum.uniq(send ++ delete) == send ++ delete
+      assert {Enum.sort(send), Enum.sort(delete)} == {send, delete}
     end
   end
 end

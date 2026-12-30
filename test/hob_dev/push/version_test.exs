@@ -5,73 +5,72 @@ defmodule HobDev.Push.VersionTest do
   alias HobDev.Push.Version
   alias HobDev.TestSupport.PushGenerators
 
-  defp base_version do
-    %Version{
-      protocol: 1,
-      otp_release: "29",
-      elixir: "1.20.1",
-      nif_version: "2.18",
-      arch: "x86_64-pc-linux-gnu",
-      native_lib: %{version: "0.3.0", variant: "gpui_component-inspect", sources_digest: "abc"}
-    }
+  @native %{version: "0.3.0", variant: "inspect", sources: "abc"}
+  @version %Version{otp: "29", elixir: "1.20.1", native: @native}
+
+  test "another OTP release is a problem that names both and what to do" do
+    assert {:error, [text]} = Version.check(@version, %{@version | otp: "28"})
+    assert text =~ "the target runs 29, this machine 28"
+    assert text =~ "Install the same OTP release"
   end
 
-  test "OTP mismatch returns an error explaining both versions" do
-    host = base_version()
-    client = %{host | otp_release: "28"}
-    result = Version.check(host, client)
+  test "another minor version of Elixir is a problem, another patch or pre-release a note" do
+    assert {:error, [text]} = Version.check(@version, %{@version | elixir: "1.19.5"})
+    assert text =~ "the target runs 1.20.1, this machine 1.19.5"
 
-    assert result.status == :error
-    assert Version.format_mismatches(result.mismatches) =~ "OTP 29"
-    assert Version.format_mismatches(result.mismatches) =~ "OTP 28"
+    assert {:ok, [patch]} = Version.check(@version, %{@version | elixir: "1.20.2"})
+    assert patch =~ "this machine 1.20.2"
+    assert {:ok, [_note]} = Version.check(@version, %{@version | elixir: "1.20.0-rc.5"})
   end
 
-  test "Elixir minor mismatch is an error while patch skew is a warning" do
-    host = base_version()
-    minor = Version.check(host, %{host | elixir: "1.19.5"})
-    patch = Version.check(host, %{host | elixir: "1.20.2"})
-    pre = Version.check(host, %{host | elixir: "1.20.0-rc.5"})
-
-    assert minor.status == :error
-    assert patch.status == :warning
-    assert pre.status == :warning
-  end
-
-  test "native library mismatch names rebuild requirement" do
-    host = base_version()
-    client = %{host | native_lib: %{host.native_lib | sources_digest: "def"}}
-    result = Version.check(host, client)
-
-    assert result.status == :error
-    assert Version.format_mismatches(result.mismatches) =~ "rebuild the native library"
-  end
-
-  test "protocol and nif_version mismatches are errors when native libs are present" do
-    host = base_version()
-    proto = Version.check(host, %{host | protocol: 2})
-    nif = Version.check(host, %{host | nif_version: "2.17"})
-
-    assert proto.status == :error
-    assert nif.status == :error
-  end
-
-  property "matching versions with differing system arch return ok" do
-    check all version <- PushGenerators.version(),
-              other_arch <-
-                StreamData.member_of([
-                  "x86_64-pc-linux-gnu",
-                  "aarch64-apple-darwin",
-                  "x86_64-pc-windows-msvc"
-                ]) do
-      assert Version.check(version, %{version | arch: other_arch}) == %{status: :ok, mismatches: []}
+  test "each difference in the native library is a problem that says to build it again" do
+    for key <- [:version, :variant, :sources] do
+      client = %{@version | native: %{@native | key => "other"}}
+      assert {:error, [text]} = Version.check(@version, client)
+      assert text =~ "native library's #{key} differs"
+      assert text =~ "build it again on the target"
     end
   end
 
-  property "different otp_release always returns error" do
-    check all version <- PushGenerators.version(),
-              delta <- StreamData.integer(1..5) do
-      other_otp = version.otp_release |> String.to_integer() |> Kernel.+(delta) |> to_string()
-      assert %{status: :error} = Version.check(version, %{version | otp_release: other_otp})
+  test "a native library on one side only is a problem" do
+    none = %{@version | native: nil}
+    assert {:error, [text]} = Version.check(none, @version)
+    assert text =~ "the target has none"
+    assert {:error, [text]} = Version.check(@version, none)
+    assert text =~ "this machine named none"
+  end
+
+  test "problems are reported together, without the notes" do
+    client = %Version{otp: "28", elixir: "1.20.0", native: %{@native | sources: "def"}}
+    assert {:error, [otp, native]} = Version.check(@version, client)
+    assert otp =~ "OTP"
+    assert native =~ "sources"
+  end
+
+  property "the same versions give neither a problem nor a note" do
+    check all(version <- PushGenerators.version()) do
+      assert Version.check(version, version) == {:ok, []}
+    end
+  end
+
+  # The other side's versions are text from the network.
+  property "any difference is reported, whatever the texts are" do
+    check all(
+            host <- PushGenerators.version(),
+            client <- PushGenerators.version(),
+            host != client
+          ) do
+      assert {_result, [_text | _more]} = Version.check(host, client)
+    end
+  end
+
+  property "another OTP release is never accepted" do
+    check all(
+            version <- PushGenerators.version(),
+            otp <- PushGenerators.text(),
+            otp != version.otp
+          ) do
+      assert {:error, _problems} = Version.check(version, %{version | otp: otp})
     end
   end
 end

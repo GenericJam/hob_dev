@@ -20,7 +20,7 @@ defmodule HobDev.MixProject do
     ]
   end
 
-  def application, do: [extra_applications: [:logger, :crypto, :public_key, :ssl]]
+  def application, do: [extra_applications: [:logger, :ssl]]
 
   # `mix ci` ends in `mix test`, which refuses to run in :dev from an alias.
   def cli, do: [preferred_envs: [ci: :test]]

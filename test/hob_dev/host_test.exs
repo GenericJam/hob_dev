@@ -1,0 +1,518 @@
+defmodule HobDev.HostTest do
+  # The host runs in this VM here, because nothing in this file loads a module.
+  use ExUnit.Case, async: true
+  use ExUnitProperties
+
+  import Bitwise
+  import ExUnit.CaptureLog
+
+  alias HobDev.{Host, Push}
+  alias HobDev.Push.{Identity, PairingCode, Protocol, Version}
+  alias HobDev.TestSupport.{Files, PushGenerators, Wire}
+
+  @moduletag :capture_log
+  @localhost {127, 0, 0, 1}
+  @connections 16
+
+  setup do
+    %{dir: Files.temp_dir()}
+  end
+
+  defp start(dir, options \\ []) do
+    start_supervised!(%{id: make_ref(), start: {Host, :start_link, [[dir: dir] ++ options]}})
+  end
+
+  defp start_error(options) do
+    Process.flag(:trap_exit, true)
+    {:error, reason} = Host.start_link(options)
+    reason
+  end
+
+  defp paired(host) do
+    identity = Identity.generate()
+    {:ok, target} = Push.pair(Host.open_pairing(host), identity, "laptop")
+    {target, identity}
+  end
+
+  defp secret(host) do
+    {:ok, %{secret: secret, fingerprint: fingerprint}} =
+      PairingCode.decode(Host.open_pairing(host))
+
+    {secret, fingerprint}
+  end
+
+  defp ask(tls, message, answer) do
+    :ok = Protocol.send_message(tls, message)
+    Protocol.recv_message(tls, [answer], 10_000)
+  end
+
+  describe "the address" do
+    # The person who owns this project hasn't decided how a target trusts a machine across a network.
+    # Until then no option may open the port to one.
+    test "is refused unless it is loopback, and nothing listens", %{dir: dir} do
+      for ip <- [
+            {0, 0, 0, 0},
+            {192, 168, 1, 20},
+            {10, 0, 0, 1},
+            {128, 0, 0, 1},
+            {126, 255, 255, 255},
+            {0, 0, 0, 0, 0, 0, 0, 0},
+            {0xFE80, 0, 0, 0, 0, 0, 0, 1},
+            {0x2001, 0xDB8, 0, 0, 0, 0, 0, 1},
+            {0, 0, 0, 0, 0, 0, 0, 2},
+            # Two ways to write an IPv4 address in IPv6: any address, and this machine's.
+            {0, 0, 0, 0, 0, 0xFFFF, 0, 0},
+            {0, 0, 0, 0, 0, 0xFFFF, 0x7F00, 1},
+            :any,
+            :loopback,
+            "127.0.0.1",
+            ~c"127.0.0.1",
+            {:local, Path.join(dir, "socket")},
+            nil
+          ] do
+        assert start_error(dir: dir, ip: ip) == {:not_loopback, ip}
+      end
+
+      # Refused before anything was done.
+      assert File.ls!(dir) == []
+    end
+
+    property "of any other network is refused", %{dir: dir} do
+      ipv4 = filter(tuple({byte(), byte(), byte(), byte()}), &(elem(&1, 0) != 127))
+      ipv6 = map(list_of(integer(0..0xFFFF), length: 8), &List.to_tuple/1)
+
+      check all(ip <- one_of([ipv4, ipv6]), ip != {0, 0, 0, 0, 0, 0, 0, 1}) do
+        assert start_error(dir: dir, ip: ip) == {:not_loopback, ip}
+      end
+    end
+
+    test "that is given by default can't be reached from outside this machine", %{dir: dir} do
+      port = Host.port(start(dir))
+      assert {:ok, socket} = :gen_tcp.connect(@localhost, port, [])
+      :gen_tcp.close(socket)
+
+      {:ok, interfaces} = :inet.getifaddrs()
+
+      for {_name, properties} <- interfaces,
+          {:addr, {a, _, _, _} = ip} when a != 127 <- properties do
+        assert {:error, _refused} = :gen_tcp.connect(ip, port, [], 5_000)
+      end
+    end
+
+    test "can be IPv6's loopback", %{dir: dir} do
+      host = start(dir, ip: {0, 0, 0, 0, 0, 0, 0, 1})
+      {target, identity} = paired(host)
+      assert target.address == {0, 0, 0, 0, 0, 0, 0, 1}
+      assert {:ok, connection} = Push.connect(target, identity)
+      assert Push.manifest(connection) == {:ok, %{}}
+    end
+  end
+
+  describe "the files" do
+    test "keep the key and the trusted machines when the host starts again", %{dir: dir} do
+      host = start(dir)
+      {target, identity} = paired(host)
+      :ok = GenServer.stop(host)
+
+      host = start(dir)
+      assert Host.peers(host) == %{identity.fingerprint => "laptop"}
+      assert {:ok, _connection} = Push.connect(%{target | port: Host.port(host)}, identity)
+    end
+
+    test "stop the host from starting when damaged, and aren't replaced", %{dir: dir} do
+      {_target, _identity} = paired(start(dir))
+
+      for name <- ["identity.json", "trusted.json"] do
+        path = Path.join(dir, name)
+        good = File.read!(path)
+        half = binary_part(good, 0, div(byte_size(good), 2))
+        File.write!(path, half)
+
+        assert start_error(dir: dir) == {:damaged, path}
+        assert File.read!(path) == half
+        File.write!(path, good)
+      end
+    end
+
+    test "decide: a pairing that can't be written down isn't one", %{dir: dir} do
+      host = start(dir)
+      code = Host.open_pairing(host)
+      File.chmod!(dir, 0o500)
+      result = Push.pair(code, Identity.generate(), "laptop")
+      File.chmod!(dir, 0o700)
+
+      assert {:error, {:not_paired, text}} = result
+      assert text =~ "couldn't write down"
+      assert Host.peers(host) == %{}
+      assert {:error, :not_trusted} = Push.pair(code, Identity.generate(), "laptop")
+    end
+  end
+
+  describe "pairing" do
+    test "trusts one machine, under the name it gives", %{dir: dir} do
+      host = start(dir)
+      {target, identity} = paired(host)
+
+      assert Host.peers(host) == %{identity.fingerprint => "laptop"}
+      assert {:ok, connection} = Push.connect(target, identity)
+      assert connection.notes == []
+    end
+
+    # All of them are past the handshake with the right code in hand before the first one uses it.
+    test "takes one of many that use the code at the same time", %{dir: dir} do
+      host = start(dir)
+      {secret, host_fingerprint} = secret(host)
+
+      connections =
+        for _nth <- 1..12 do
+          identity = Identity.generate()
+          {:ok, tls} = Wire.connect(Host.port(host), identity)
+          proof = PairingCode.proof(secret, host_fingerprint, identity.fingerprint)
+          {tls, identity, {:pair_request, %{proof: proof, label: "laptop"}}}
+        end
+
+      # The server ends its side of the handshake later than the client. Every connection has to be
+      # let in before the pairing is used up, so the host is held until all requests are there.
+      :ok = :sys.suspend(host)
+      for {tls, _identity, request} <- connections, do: :ok = Protocol.send_message(tls, request)
+      wait_until(fn -> waiting_calls(host) == 12 end)
+      :ok = :sys.resume(host)
+
+      paired =
+        for {tls, identity, _request} <- connections,
+            {:ok, {:pair_reply, %{paired?: true}}} <-
+              [Protocol.recv_message(tls, [:pair_reply], 10_000)],
+            do: identity.fingerprint
+
+      assert [fingerprint] = paired
+      assert Map.keys(Host.peers(host)) == [fingerprint]
+    end
+
+    test "closes after five wrong codes, for the right one too", %{dir: dir} do
+      host = start(dir)
+      code = Host.open_pairing(host)
+      {:ok, right} = PairingCode.decode(code)
+      wrong = PairingCode.encode(%{right | secret: PairingCode.new_secret()})
+
+      texts =
+        for _nth <- 1..5 do
+          assert {:error, {:not_paired, text}} = Push.pair(wrong, Identity.generate(), "guess")
+          text
+        end
+
+      assert List.last(texts) =~ "last attempt"
+      assert Push.pair(code, Identity.generate(), "laptop") == {:error, :not_trusted}
+      assert Host.peers(host) == %{}
+    end
+
+    test "doesn't take a proof made for another key", %{dir: dir} do
+      host = start(dir)
+      {secret, host_fingerprint} = secret(host)
+      proof = PairingCode.proof(secret, host_fingerprint, Identity.generate().fingerprint)
+      {:ok, tls} = Wire.connect(Host.port(host), Identity.generate())
+
+      request = {:pair_request, %{proof: proof, label: "thief"}}
+      assert {:ok, {:pair_reply, %{paired?: false}}} = ask(tls, request, :pair_reply)
+      assert Host.peers(host) == %{}
+    end
+
+    test "lets an unknown key do nothing else", %{dir: dir} do
+      host = start(dir)
+      _code = Host.open_pairing(host)
+
+      for message <- [
+            {:hello, Version.current(nil)},
+            {:manifest_request, %{}},
+            {:push, %{modules: [], delete: []}}
+          ] do
+        {:ok, tls} = Wire.connect(Host.port(host), Identity.generate())
+        assert {:ok, {:failure, text}} = ask(tls, message, :failure)
+        assert text =~ "unexpected"
+        assert :ssl.recv(tls, 0, 10_000) == {:error, :closed}
+      end
+    end
+
+    test "answers a request that is too large without reading it", %{dir: dir} do
+      host = start(dir)
+      _code = Host.open_pairing(host)
+      {:ok, tls} = Wire.connect(Host.port(host), Identity.generate())
+
+      # Only the header is sent, so an answer means that the rest wasn't waited for.
+      :ok = :ssl.send(tls, <<"HOBP", 1, 1, 0xFFFFFFFF::32>>)
+      assert {:ok, {:failure, text}} = Protocol.recv_message(tls, [:failure], 10_000)
+      assert text =~ "too_large"
+    end
+
+    test "isn't tried with a name the target would refuse", %{dir: dir} do
+      host = start(dir)
+      code = Host.open_pairing(host)
+      assert Push.pair(code, Identity.generate(), "\e[2J") == {:error, :invalid_label}
+
+      assert Push.pair("hob-pair://", Identity.generate(), "laptop") ==
+               {:error, :invalid_pairing_code}
+    end
+  end
+
+  describe "a key" do
+    test "the host doesn't know is refused in the handshake", %{dir: dir} do
+      host = start(dir)
+      {target, _identity} = paired(host)
+      stranger = Identity.generate()
+
+      assert Push.connect(target, stranger) == {:error, :not_trusted}
+
+      # Not by a message from the host's own code, but by TLS.
+      {:ok, tls} = Wire.connect(target.port, stranger)
+      assert {:error, {:tls_alert, {:unknown_ca, _text}}} = :ssl.recv(tls, 0, 10_000)
+    end
+
+    test "is required", %{dir: dir} do
+      options = [:binary, active: false, verify: :verify_none, versions: [:"tlsv1.3"]]
+      host = start(dir)
+      _code = Host.open_pairing(host)
+      {:ok, tls} = :ssl.connect(@localhost, Host.port(host), options, 10_000)
+      assert {:error, {:tls_alert, {:certificate_required, _text}}} = :ssl.recv(tls, 0, 10_000)
+    end
+
+    # What a machine shows isn't secret. This one has a certificate from an authority of its own and
+    # sends the trusted machine's along with it.
+    test "of its own with a trusted one attached is refused", %{dir: dir} do
+      host = start(dir)
+      {target, identity} = paired(host)
+      options = [digest: :sha256, key: {:namedCurve, :secp256r1}]
+      chain = %{root: options, intermediates: [], peer: options}
+
+      %{client_config: config} =
+        :public_key.pkix_test_data(%{server_chain: chain, client_chain: chain})
+
+      for certificates <- [
+            [config[:cert]],
+            [config[:cert] | config[:cacerts]],
+            [config[:cert], identity.certificate]
+          ] do
+        options =
+          identity
+          |> Identity.tls_options(fn _any -> true end)
+          |> Keyword.merge(cert: certificates, key: config[:key], active: false)
+
+        {:ok, tls} = :ssl.connect(@localhost, target.port, options, 10_000)
+        assert {:error, {:tls_alert, {:unknown_ca, _text}}} = :ssl.recv(tls, 0, 10_000)
+      end
+    end
+
+    test "that is forgotten is refused, also on a connection it has open", %{dir: dir} do
+      host = start(dir)
+      {target, identity} = paired(host)
+      {:ok, connection} = Push.connect(target, identity)
+      assert Push.manifest(connection) == {:ok, %{}}
+
+      assert Host.forget(host, identity.fingerprint) == :ok
+      assert Push.manifest(connection) == {:error, {:no_answer, :closed}}
+      assert Push.connect(target, identity) == {:error, :not_trusted}
+
+      :ok = GenServer.stop(host)
+      assert Host.peers(start(dir)) == %{}
+    end
+
+    # A resumed session shows no certificate, so the host would have nothing to check.
+    test "is shown every time: the host gives no session tickets", %{dir: dir} do
+      host = start(dir)
+      {target, identity} = paired(host)
+      {:ok, tls} = Wire.connect(target.port, identity, session_tickets: :manual)
+
+      # A ticket would come before the first answer.
+      hello = {:hello, Version.current(nil)}
+      assert {:ok, {:hello_reply, %{accepted?: true}}} = ask(tls, hello, :hello_reply)
+      refute_received {:ssl, :session_ticket, _ticket}
+    end
+
+    test "of the target that is another one is noticed before anything is sent", %{dir: dir} do
+      {target, identity} = paired(start(dir))
+      {port, impostor} = Wire.start_fake(Identity.generate(), &:ssl.recv(&1, 0, 10_000))
+
+      assert Push.connect(%{target | port: port}, identity) == {:error, :wrong_key}
+      # The impostor accepts any key, and still never gets as far as reading.
+      assert {:error, {:tls_alert, {:unknown_ca, _text}}} = Task.await(impostor, 30_000)
+    end
+
+    test "of the target is checked when pairing too", %{dir: dir} do
+      {:ok, code} = PairingCode.decode(Host.open_pairing(start(dir)))
+      {port, impostor} = Wire.start_fake(Identity.generate(), &:ssl.recv(&1, 0, 10_000))
+
+      code = PairingCode.encode(%{code | port: port})
+      assert Push.pair(code, Identity.generate(), "laptop") == {:error, :wrong_key}
+      assert {:error, {:tls_alert, _alert}} = Task.await(impostor, 30_000)
+    end
+  end
+
+  describe "a caller that hasn't shown a trusted key" do
+    test "is cut off when it says nothing or stops halfway", %{dir: dir} do
+      host = start(dir, time_to_authenticate: 300)
+      port = Host.port(host)
+
+      {:ok, silent} = :gen_tcp.connect(@localhost, port, [:binary, active: false])
+      assert until_closed(:gen_tcp, silent) == :closed
+
+      {:ok, half} = :gen_tcp.connect(@localhost, port, [:binary, active: false])
+      :ok = :gen_tcp.send(half, <<22, 3, 1, 2, 0, 1>>)
+      assert until_closed(:gen_tcp, half) == :closed
+
+      for bytes <- ["", <<"HOBP", 1>>, <<"HOBP", 1, 1, 40::32, 0>>] do
+        _code = Host.open_pairing(host)
+        {:ok, tls} = Wire.connect(port, Identity.generate())
+        :ok = :ssl.send(tls, bytes)
+        assert until_closed(:ssl, tls) == :closed
+      end
+    end
+
+    test "can keep others out only until its time is up", %{dir: dir} do
+      host = start(dir, time_to_authenticate: 1_000)
+      {target, identity} = paired(host)
+
+      silent =
+        for _nth <- 1..(@connections * 2) do
+          {:ok, socket} = :gen_tcp.connect(@localhost, target.port, [:binary, active: false])
+          socket
+        end
+
+      assert connections(host) <= @connections
+      assert {:ok, _connection} = Push.connect(target, identity)
+      assert connections(host) <= @connections
+      Enum.each(silent, &:gen_tcp.close/1)
+    end
+
+    property "can send any bytes without harm to the host", %{dir: dir} do
+      host = start(dir)
+      _code = Host.open_pairing(host)
+      port = Host.port(host)
+
+      log =
+        capture_log(fn ->
+          check all(bytes <- one_of([binary(), PushGenerators.damaged_frame()]), max_runs: 100) do
+            {:ok, tcp} = :gen_tcp.connect(@localhost, port, [:binary, active: false])
+            :gen_tcp.send(tcp, bytes)
+            :gen_tcp.close(tcp)
+
+            {:ok, tls} = Wire.connect(port, Identity.generate())
+            :ssl.send(tls, bytes)
+            assert until_closed(:ssl, tls) != :timeout
+            :ssl.close(tls)
+          end
+
+          # Every process that ended is replaced, a moment later.
+          wait_until(fn -> connections(host) == @connections end)
+        end)
+
+      # One that crashed would be replaced as well.
+      refute log =~ "terminating"
+      assert Host.peers(host) == %{}
+    end
+  end
+
+  # Made-up modules can't pass their SHA-256, so nothing is loaded into this VM.
+  test "a trusted machine can send any bytes and the host goes on", %{dir: dir} do
+    host = start(dir)
+    {target, identity} = paired(host)
+
+    log =
+      capture_log(fn ->
+        check all(bytes <- PushGenerators.damaged_frame(), max_runs: 150) do
+          {:ok, connection} = Push.connect(target, identity)
+          :ok = :ssl.send(connection.socket, bytes)
+          # An error if the host has hung up already.
+          :ssl.shutdown(connection.socket, :write)
+          assert until_closed(:ssl, connection.socket) in [:closed, :einval]
+          Push.close(connection)
+        end
+      end)
+
+    refute log =~ "terminating"
+    assert Host.port(host) == target.port
+    {:ok, connection} = Push.connect(target, identity)
+    assert Push.manifest(connection) == {:ok, %{}}
+  end
+
+  test "another protocol version is explained", %{dir: dir} do
+    host = start(dir)
+    {target, identity} = paired(host)
+
+    # A newer client is told which version the host speaks: it is in the answer's header.
+    {:ok, tls} = Wire.connect(target.port, identity)
+    :ok = :ssl.send(tls, <<"HOBP", 2, 3, 0::32>>)
+    assert {:ok, <<"HOBP", 1, _rest::binary>>} = :ssl.recv(tls, 10, 10_000)
+
+    # And this client explains what a newer host answers.
+    {port, _task} =
+      Wire.start_fake(identity, fn tls ->
+        {:ok, _hello} = Protocol.recv_message(tls, [:hello], 10_000)
+        :ssl.send(tls, <<"HOBP", 2, 4, 0::32>>)
+      end)
+
+    newer = %{target | port: port, fingerprint: identity.fingerprint}
+    assert {:error, {:version_mismatch, [text]}} = Push.connect(newer, identity)
+    assert text =~ "the target speaks protocol 2, this machine 1"
+  end
+
+  test "the host stops when its listener is gone, instead of trying forever", %{dir: dir} do
+    Process.flag(:trap_exit, true)
+    {:ok, host} = Host.start_link(dir: dir)
+    :ssl.close(:sys.get_state(host).connection.listener)
+    assert_receive {:EXIT, ^host, {:shutdown, :listener_closed}}, 10_000
+  end
+
+  test "stopping the host ends the connections it is serving", %{dir: dir} do
+    host = start(dir)
+    {target, identity} = paired(host)
+    {:ok, connection} = Push.connect(target, identity)
+    :ok = GenServer.stop(host)
+    assert :ssl.recv(connection.socket, 0, 10_000) == {:error, :closed}
+    assert {:error, {:connect, :econnrefused}} = Push.connect(target, identity)
+  end
+
+  test "neither the key nor a pairing's secret shows in what a crash would log", %{dir: dir} do
+    host = start(dir)
+    {secret, _fingerprint} = secret(host)
+    state = :sys.get_state(host)
+    text = inspect(state, limit: :infinity, printable_limit: :infinity)
+
+    refute text =~ inspect(secret, limit: :infinity)
+    refute text =~ inspect(state.identity.key, limit: :infinity)
+  end
+
+  test "the files are the owner's alone", %{dir: dir} do
+    _paired = paired(start(dir))
+
+    for name <- File.ls!(dir) do
+      assert (File.stat!(Path.join(dir, name)).mode &&& 0o077) == 0
+    end
+
+    assert Enum.sort(File.ls!(dir)) == ["identity.json", "trusted.json"]
+  end
+
+  # The host is linked to its connections and to whoever started it.
+  defp connections(host) do
+    {:links, links} = Process.info(host, :links)
+    Enum.count(links, &is_pid/1) - 1
+  end
+
+  defp waiting_calls(host) do
+    {:messages, messages} = Process.info(host, :messages)
+    Enum.count(messages, &match?({:"$gen_call", _from, {:pair, _request}}, &1))
+  end
+
+  # Fails by the test's own time limit, so a slow machine only makes it take longer.
+  defp wait_until(condition) do
+    if not condition.() do
+      Process.sleep(5)
+      wait_until(condition)
+    end
+  end
+
+  # What the host says before it hangs up, an alert or an explanation, isn't the point.
+  defp until_closed(transport, socket) do
+    case transport.recv(socket, 0, 10_000) do
+      {:ok, _bytes} -> until_closed(transport, socket)
+      {:error, reason} -> reason
+    end
+  end
+end
