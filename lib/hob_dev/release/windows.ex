@@ -8,7 +8,7 @@ defmodule HobDev.Release.Windows do
   `HobDev.Release.Windows.Files.msix_manifest/2`.
   """
 
-  alias HobDev.Release.App
+  alias HobDev.Release.{App, Notices}
   alias HobDev.Release.Windows.Files
 
   @crt ~w(msvcp140.dll vcruntime140.dll vcruntime140_1.dll)
@@ -92,7 +92,8 @@ defmodule HobDev.Release.Windows do
 
   @doc """
   Fills `folder` with what a Windows user gets: the release without its debug files, set up for
-  an app with a window, the launcher named after the app, its icon, and the VC++ runtime.
+  an app with a window, the launcher named after the app, its icon, the licence notices, and the
+  VC++ runtime. What the notices lack is logged as warnings.
 
   `launcher` is what `build_launcher/3` returned and `crt` what `vc_runtime/1` did. An earlier
   stage of this app in `folder` is replaced; a folder with anything else in it is refused.
@@ -121,7 +122,9 @@ defmodule HobDev.Release.Windows do
       File.write!(Path.join(folder, elixir_bat), patched)
       File.cp!(launcher, Path.join(folder, Files.file_name(app) <> ".exe"))
       File.cp!(icon(app), Path.join(folder, Files.file_name(app) <> ".ico"))
-      check_path_lengths(app, folder)
+
+      with :ok <- Notices.write(app.release_dir, Path.join(folder, Notices.file_name())),
+           do: check_path_lengths(app, folder)
     end
   end
 
