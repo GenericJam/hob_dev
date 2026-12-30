@@ -23,6 +23,9 @@ hob_dev is to hob what mob_dev is to mob.
 - `HobDev.Host` and `HobDev.Push` send changed modules into a running VM, between two programs on one
   machine, tested on Linux. **They don't reach another machine:** the host refuses to listen on
   anything but loopback until it is decided how a target trusts one.
+- `HobDev.Release.Linux` makes a `.deb`, and a tarball that installs without root, from a finished
+  `mix release`. **It hasn't been tried with a hob window, or with `apt`**; see
+  [docs/release-linux.md](https://github.com/GenericJam/hob_dev/blob/main/docs/release-linux.md).
 
 Nothing else described on this page is implemented here yet.
 

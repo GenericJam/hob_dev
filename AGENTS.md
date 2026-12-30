@@ -52,6 +52,10 @@ Know which one to edit before you change anything.
   breaks that may loop.
 - **`HobDev.Host` listens on loopback only.** Don't add a way around that before the question in
   `decisions/2026-12-30-pushing-to-other-machines.md` is answered.
+- **A test writes nowhere but in its own folder.** Whatever it starts gets a `HOME` and `XDG_*` of its
+  own, `XDG_RUNTIME_DIR` included, or it lands in the folders of whoever runs the tests.
+- Tests that need one system's tools skip on the others (`@moduletag skip:`). Those of the Linux
+  packager need `dpkg-dev`, `binutils` and a C compiler.
 
 ### End-to-end tests
 
