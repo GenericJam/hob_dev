@@ -137,13 +137,15 @@ defmodule HobDev.Release.TestSupport do
   """
   @spec representable(String.t()) :: String.t()
   def representable(text) do
-    text = text |> String.replace_invalid("") |> String.replace(["\r\n", "\r"], "\n")
+    # In this order: a character that is left out may have stood between \r and \n.
+    kept =
+      for <<char::utf8 <- String.replace_invalid(text, "")>>,
+          char in [?\t, ?\n, ?\r] or
+            (char >= 0x20 and char not in 0xD800..0xDFFF and char not in [0xFFFE, 0xFFFF]),
+          into: "",
+          do: <<char::utf8>>
 
-    for <<char::utf8 <- text>>,
-        char in [?\t, ?\n] or
-          (char >= 0x20 and char not in 0xD800..0xDFFF and char not in [0xFFFE, 0xFFFF]),
-        into: "",
-        do: <<char::utf8>>
+    String.replace(kept, ["\r\n", "\r"], "\n")
   end
 
   @doc "Text with the characters that break quoting, escaping and paths."

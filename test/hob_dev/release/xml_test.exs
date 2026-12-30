@@ -29,4 +29,10 @@ defmodule HobDev.Release.XMLTest do
     assert XML.escape(~s(R&D <"x">)) == "R&amp;D &lt;&quot;x&quot;&gt;"
     assert XML.escape("a\0b\uFFFFc" <> <<0xFF>>) == "abc"
   end
+
+  test "what is left out may have stood between the two characters of a line ending" do
+    root = read_xml!("<a>" <> XML.escape("a\r\0\nb") <> "</a>")
+    assert xml_values(root, "/a/text()") == ["a\nb"]
+    assert representable("a\r\0\nb") == "a\nb"
+  end
 end
