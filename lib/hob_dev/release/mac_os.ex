@@ -78,7 +78,7 @@ defmodule HobDev.Release.MacOS do
   # inet_gethost, the first name lookup ends the app.
   @beside_emulator ~w(epmd erl_child_setup inet_gethost)
 
-  @run_erlexec ~S(exec "$BINDIR/erlexec")
+  @run_erlexec ~r/^exec "\$BINDIR\/erlexec"/m
 
   @from_apple "It comes with macOS, and this step needs a Mac."
 
@@ -514,7 +514,7 @@ defmodule HobDev.Release.MacOS do
   defp point_erl_at_emulator(erl) do
     script = File.read!(erl)
 
-    if String.contains?(script, @run_erlexec) do
+    if script =~ @run_erlexec do
       File.write!(
         erl,
         String.replace(script, @run_erlexec, """

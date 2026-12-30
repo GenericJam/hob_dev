@@ -526,8 +526,40 @@ defmodule HobDev.Release.MacOSTest do
       assert File.ls!(out) == []
     end
 
+    property "needs exactly one Erlang with its erl script, whatever lies beside it", context do
+      %{app: app, out: out} = context
+      File.rm_rf!(Path.join(app.release_dir, "erts-17.1"))
+
+      check all(
+              folders <- map_of(integer(1..9), boolean(), max_length: 4),
+              max_runs: 40
+            ) do
+        for {version, erlang?} <- folders do
+          file = if erlang?, do: "erl", else: "notes.txt"
+          write_tree!(app.release_dir, %{"erts-#{version}/bin/#{file}" => @erl})
+        end
+
+        result = MacOS.package(app, out)
+
+        case for({version, true} <- folders, do: version) do
+          [_one] -> assert {:ok, _bundle} = result
+          _none_or_several -> assert {:error, "The release has " <> _rest} = result
+        end
+
+        for {version, _erlang?} <- folders,
+            do: File.rm_rf!(Path.join(app.release_dir, "erts-#{version}"))
+      end
+    end
+
     test "refuses an erl script it can't point at the emulator", %{app: app, out: out} do
-      write_tree!(app.release_dir, %{"erts-17.1/bin/erl" => "#!/bin/sh\nexec something-else\n"})
+      write_tree!(app.release_dir, %{
+        "erts-17.1/bin/erl" => """
+        #!/bin/sh
+        # exec "$BINDIR/erlexec"
+        exec something-else
+        """
+      })
+
       assert {:error, "The release's erl script" <> _rest} = MacOS.package(app, out)
       refute File.exists?(Path.join(out, "Sample Notes.app"))
     end
