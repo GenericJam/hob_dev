@@ -95,8 +95,7 @@ defmodule HobDev.Release.Linux do
     if String.starts_with?(output_dir <> "/", Path.expand(release_dir) <> "/") do
       {:error, "#{output_dir} is inside the release. Choose another folder for the packages."}
     else
-      with {:error, reason} <- File.mkdir_p(output_dir),
-           do: {:error, "Can't make the folder #{output_dir}: #{:file.format_error(reason)}."}
+      File.mkdir_p!(output_dir)
     end
   end
 
@@ -195,7 +194,7 @@ defmodule HobDev.Release.Linux do
     if icons == %{} do
       {:error,
        "No icons in #{dir}/hicolor/<N>x<N>/apps/#{identifier}.png. " <>
-         "Make them with mix gpui.icon --platforms."}
+         "Make them with mix hob.icon --platforms."}
     else
       {:ok, icons}
     end
@@ -302,7 +301,7 @@ defmodule HobDev.Release.Linux do
 
     # epmd listens for the whole computer, and is only of use to an app with a node name.
     for name <- File.ls!(Path.join([target, erts, "bin"])),
-        name == "epmd" or name =~ ~r/\.(debug|valgrind|asan|emu|lcnt)\./ do
+        name == "epmd" or name =~ ~r/\.(debug|valgrind|asan|lcnt)\./ do
       File.rm!(Path.join([target, erts, "bin", name]))
     end
 
@@ -311,24 +310,24 @@ defmodule HobDev.Release.Linux do
     target
     |> Path.join("lib")
     |> File.ls!()
-    |> Enum.filter(&(&1 =~ ~r/\A(gpui|hob)_native-/))
+    |> Enum.filter(&(&1 =~ ~r/\Ahob_native-/))
     |> Enum.map(&Path.join([target, "lib", &1, "priv/native"]))
     |> Enum.filter(&File.dir?/1)
     |> Enum.find_value(:ok, &drop_unused_nifs/1)
   end
 
-  # A production build loads <name>_nif_<variant>.so, or a precompiled <name>_nif-v<version>-*.so.
+  # A production build loads hob_nif_<variant>.so, or a precompiled libhob_nif-v<version>-*.so.
   # Beside it lie Rustler's plain copy of the same library, and the inspector's builds, which are
   # for development and large. Returns nothing unless something is wrong.
   defp drop_unused_nifs(dir) do
     {development, others} = dir |> File.ls!() |> Enum.split_with(&(&1 =~ "inspect"))
-    loaded? = Enum.any?(others, &(&1 =~ ~r/_nif[_-].+\.so\z/))
-    plain = if loaded?, do: Enum.filter(others, &(&1 =~ ~r/_nif\.so\z/)), else: []
+    loaded? = Enum.any?(others, &(&1 =~ ~r/hob_nif[_-].+\.so\z/))
+    plain = if loaded?, do: Enum.filter(others, &(&1 == "hob_nif.so")), else: []
     Enum.each(development ++ plain, &File.rm!(Path.join(dir, &1)))
 
     if development != [] and not loaded? do
       {:error,
-       "This release has only GPUI's development library. Build it with MIX_ENV=prod mix release."}
+       "This release has only hob's development library. Build it with MIX_ENV=prod mix release."}
     end
   end
 
@@ -496,9 +495,9 @@ defmodule HobDev.Release.Linux do
   end
 
   defp system_folders(triplet) do
-    for folder <- ["/usr/local/lib", "/lib", "/usr/lib"], sub <- [triplet, ""], uniq: true do
-      Path.join(folder, sub)
-    end ++ ["/lib64", "/usr/lib64"]
+    for folder <- ["/usr/local/lib", "/lib", "/usr/lib"],
+        sub <- [triplet, ""],
+        do: Path.join(folder, sub)
   end
 
   # Those of `libraries` that are in the release or in a Debian package, links followed.
@@ -508,10 +507,10 @@ defmodule HobDev.Release.Linux do
     with {:ok, output} <- run("realpath", [deb_root | libraries]) do
       [root | files] = String.split(output, "\n", trim: true)
       # /lib is a link to /usr/lib on newer systems, and packages list either.
-      names = &[&1, String.replace_prefix(&1, "/usr/", "/"), "/usr" <> &1]
+      names = &[&1, String.replace_prefix(&1, "/usr/", "/")]
       own? = &String.starts_with?(&1, root <> "/")
       asked = files |> Enum.reject(own?) |> Enum.flat_map(names) |> Enum.uniq()
-      packaged = if asked == [], do: MapSet.new(), else: packaged(asked)
+      packaged = packaged(asked)
 
       {:ok,
        for {library, file} <- Enum.zip(libraries, files),

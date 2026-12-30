@@ -3,7 +3,7 @@ defmodule HobDev.Release.LinuxTest do
   use ExUnit.Case, async: false
   use ExUnitProperties
 
-  import HobDev.ReleaseGenerators
+  import HobDev.Release.TestSupport
 
   alias HobDev.Release.Linux
   alias HobDev.Release.Linux.Files
@@ -14,7 +14,7 @@ defmodule HobDev.Release.LinuxTest do
     @moduletag skip: "packages for Linux are made on Linux"
   end
 
-  @id "com.example.my-notes"
+  @id "com.example.sample-notes"
   @tools ~w(dpkg-deb dpkg-query dpkg-shlibdeps readelf strip tar)
   @arch if :erlang.system_info(:system_architecture) |> to_string() =~ ~r/^aarch64/,
           do: {"arm64", "arm64"},
@@ -66,7 +66,13 @@ defmodule HobDev.Release.LinuxTest do
   # vm.args and the real erlexec, up to a beam.smp that only says how it was started.
   defp fixture(folder, programs, overrides) do
     release = Path.join(folder, "release")
-    app = sample_app([release_dir: release, icons_dir: Path.join(folder, "icons")] ++ overrides)
+
+    app =
+      [version: "1.2.0-rc.1", publisher: "Example Co <hello@example.com>"]
+      |> Keyword.merge(release_dir: release, icons_dir: Path.join(folder, "icons"))
+      |> Keyword.merge(overrides)
+      |> sample_app()
+
     version = app.version
 
     for file <- ~w(beam.smp beam.debug.smp),
@@ -91,20 +97,19 @@ defmodule HobDev.Release.LinuxTest do
 
     # It isn't to be started, nor shipped.
     put(release, "erts-17.1/bin/epmd", "#!/bin/sh\ntouch '#{folder}/epmd-ran'\n", 0o755)
-    put(release, "lib/my_notes-#{version}/ebin/my_notes.app", "", 0o600)
+    put(release, "lib/sample_notes-#{version}/ebin/sample_notes.app", "", 0o600)
 
     for {file, source} <- [{"libouter.so", "outer"}, {"libinner.so.1", "inner"}],
         do:
           put(
             release,
-            "lib/my_notes-#{version}/priv/#{file}",
+            "lib/sample_notes-#{version}/priv/#{file}",
             File.read!(programs[source]),
             0o755
           )
 
-    for name <- ["gpui", "hob"],
-        file <- ~w(_nif.so _nif_vanilla.so _nif_vanilla-inspect.so),
-        do: put(release, "lib/#{name}_native-0.3.0/priv/native/#{name}#{file}", "", 0o755)
+    for file <- ~w(hob_nif.so hob_nif_vanilla.so hob_nif_vanilla-inspect.so),
+        do: put(release, "lib/hob_native-0.3.0/priv/native/#{file}", "", 0o755)
 
     put(release, "releases/start_erl.data", "17.1 #{version}", 0o600)
     put(release, "releases/COOKIE", "cookie", 0o600)
@@ -113,21 +118,21 @@ defmodule HobDev.Release.LinuxTest do
 
     put(
       release,
-      "releases/#{version}/my_notes.rel",
-      ~s({release,{"my_notes","#{version}"},{erts,"17.1"},[{my_notes,"#{version}",permanent}]}.),
+      "releases/#{version}/sample_notes.rel",
+      ~s({release,{"sample_notes","#{version}"},{erts,"17.1"},[{sample_notes,"#{version}",permanent}]}.),
       0o600
     )
 
     put(
       release,
-      "bin/my_notes",
+      "bin/sample_notes",
       ~S"""
       #!/bin/sh
       set -e
       root=$(dirname "$(dirname "$0")")
       version=${RELEASE_VSN:-$(cut -d' ' -f2 "$root/releases/start_erl.data")}
       . "$root/releases/$version/env.sh"
-      name="-${RELEASE_DISTRIBUTION:-sname} my_notes"
+      name="-${RELEASE_DISTRIBUTION:-sname} sample_notes"
       if [ "$RELEASE_DISTRIBUTION" = none ]; then name=; fi
       exec "$root/erts-17.1/bin/erl" -noshell $ELIXIR_ERL_OPTIONS $name \
         -args_file "$root/releases/$version/vm.args" -extra --no-halt "$1"
@@ -135,7 +140,7 @@ defmodule HobDev.Release.LinuxTest do
       0o755
     )
 
-    for file <- ~w(tmp/my_notes.runtime.config erl_crash.dump bin/erl_crash.dump),
+    for file <- ~w(tmp/sample_notes.runtime.config erl_crash.dump bin/erl_crash.dump),
         do: put(release, file, "secret", 0o600)
 
     for size <- [48, 256], do: put(app.icons_dir, icon(size), "png #{version}", 0o600)
@@ -194,8 +199,8 @@ defmodule HobDev.Release.LinuxTest do
     test "makes a .deb of root's files that everyone can read", %{app: app, output: output} do
       assert {:ok, result} = Linux.package(app, output)
       {debian, tarball} = @arch
-      assert Path.basename(result.deb) == "my-notes_1.2.0~rc.1_#{debian}.deb"
-      assert Path.basename(result.tarball) == "my_notes-1.2.0-rc.1-linux-#{tarball}.tar.gz"
+      assert Path.basename(result.deb) == "sample-notes_1.2.0~rc.1_#{debian}.deb"
+      assert Path.basename(result.tarball) == "sample_notes-1.2.0-rc.1-linux-#{tarball}.tar.gz"
       assert field(result.deb, "Architecture") == debian
 
       listing = result.deb |> run!("dpkg-deb", ["--contents"]) |> String.split("\n", trim: true)
@@ -208,15 +213,15 @@ defmodule HobDev.Release.LinuxTest do
                "#{path} is #{mode}"
       end
 
-      assert {"-rw-r--r--", _root} = files["./opt/my_notes/releases/COOKIE"]
-      assert {"-rwxr-xr-x", _root} = files["./opt/my_notes/launch"]
-      assert {"lrwxrwxrwx", _root} = files["./usr/bin/my_notes -> /opt/my_notes/launch"]
+      assert {"-rw-r--r--", _root} = files["./opt/sample_notes/releases/COOKIE"]
+      assert {"-rwxr-xr-x", _root} = files["./opt/sample_notes/launch"]
+      assert {"lrwxrwxrwx", _root} = files["./usr/bin/sample_notes -> /opt/sample_notes/launch"]
       assert files["./usr/share/applications/#{@id}.desktop"]
       assert files["./usr/share/metainfo/#{@id}.metainfo.xml"]
       assert files["./usr/share/icons/hicolor/48x48/apps/#{@id}.png"]
       assert files["./usr/share/icons/hicolor/256x256/apps/#{@id}.png"]
 
-      assert field(result.deb, "Package") == "my-notes"
+      assert field(result.deb, "Package") == "sample-notes"
       assert field(result.deb, "Version") == "1.2.0~rc.1"
       assert field(result.deb, "Depends") == result.depends
       assert result.depends =~ ~r/\Alibc6 \(>= [\d.]+\)\z/
@@ -227,7 +232,7 @@ defmodule HobDev.Release.LinuxTest do
          %{app: app, output: output, tmp_dir: tmp} do
       assert {:ok, result} = Linux.package(app, output)
       run!(result.deb, "dpkg-deb", ["-x"], [Path.join(tmp, "deb")])
-      tree = Map.keys(files_in(Path.join(tmp, "deb/opt/my_notes")))
+      tree = Map.keys(files_in(Path.join(tmp, "deb/opt/sample_notes")))
 
       assert "erts-17.1/bin/beam.smp" in tree
 
@@ -235,9 +240,8 @@ defmodule HobDev.Release.LinuxTest do
         ~w(erts-17.1/bin/beam.debug.smp erts-17.1/bin/epmd tmp erl_crash.dump bin/erl_crash.dump)
 
       nifs =
-        for name <- ["gpui", "hob"],
-            file <- ["", "_vanilla", "_vanilla-inspect"],
-            do: "lib/#{name}_native-0.3.0/priv/native/#{name}_nif#{file}.so"
+        for file <- ["", "_vanilla", "_vanilla-inspect"],
+            do: "lib/hob_native-0.3.0/priv/native/hob_nif#{file}.so"
 
       {kept, unused} = Enum.split_with(nifs, &(&1 =~ "_vanilla.so"))
       for file <- kept, do: assert(file in tree)
@@ -246,14 +250,14 @@ defmodule HobDev.Release.LinuxTest do
 
     test "strips Erlang's programs and the libraries, and says how large all of it is",
          %{app: app, output: output, tmp_dir: tmp, programs: programs} do
-      priv = "lib/my_notes-1.2.0-rc.1/priv"
+      priv = "lib/sample_notes-1.2.0-rc.1/priv"
       put(app.release_dir, priv <> "/program", File.read!(programs.program), 0o755)
       assert {:ok, result} = Linux.package(app, output)
       deb = Path.join(tmp, "deb")
       run!(result.deb, "dpkg-deb", ["-x"], [deb])
 
       debug_info? = fn file ->
-        path = Path.join([deb, "opt/my_notes", file])
+        path = Path.join([deb, "opt/sample_notes", file])
         {sections, 0} = System.cmd("readelf", ["--sections", "--wide", path])
         sections =~ ".debug_info"
       end
@@ -308,7 +312,7 @@ defmodule HobDev.Release.LinuxTest do
       assert {:error, message} = Linux.package(app, output, max_glibc: "2.2")
       assert message =~ "newer glibc than 2.2"
       assert message =~ ~r"erts-17.1/bin/beam.smp needs 2\.\d+"
-      assert message =~ "lib/my_notes-1.2.0-rc.1/priv/libouter.so"
+      assert message =~ "lib/sample_notes-1.2.0-rc.1/priv/libouter.so"
       assert File.ls!(output) == []
 
       assert {:ok, _result} = Linux.package(app, output, max_glibc: "2.999")
@@ -341,7 +345,7 @@ defmodule HobDev.Release.LinuxTest do
         assert {:error, message} = Linux.package(app, context.output)
 
         assert message =~
-                 "programs/#{needed}, which opt/my_notes/lib/my_notes-1.2.0-rc.1/priv/library.so"
+                 "programs/#{needed}, which opt/sample_notes/lib/sample_notes-1.2.0-rc.1/priv/library.so"
 
         assert message =~ "neither where the release looks for them nor in a Debian package"
 
@@ -350,7 +354,7 @@ defmodule HobDev.Release.LinuxTest do
     end
 
     test "refuses one that is shipped where its user doesn't look, or not at all", context do
-      priv = Path.join(context.app.release_dir, "lib/my_notes-1.2.0-rc.1/priv")
+      priv = Path.join(context.app.release_dir, "lib/sample_notes-1.2.0-rc.1/priv")
       File.mkdir_p!(Path.join(priv, "elsewhere"))
       File.rename!(Path.join(priv, "libinner.so.1"), Path.join(priv, "elsewhere/libinner.so.1"))
       assert {:error, elsewhere} = Linux.package(context.app, context.output)
@@ -362,7 +366,9 @@ defmodule HobDev.Release.LinuxTest do
     end
 
     test "refuses a link to one that is outside the release", context do
-      library = Path.join(context.app.release_dir, "lib/my_notes-1.2.0-rc.1/priv/libinner.so.1")
+      library =
+        Path.join(context.app.release_dir, "lib/sample_notes-1.2.0-rc.1/priv/libinner.so.1")
+
       File.rm!(library)
       File.ln_s!(context.programs["inner"], library)
       assert {:error, message} = Linux.package(context.app, context.output)
@@ -384,6 +390,7 @@ defmodule HobDev.Release.LinuxTest do
             {"readelf", "s/NEEDED/WANTED/", "Can't read what beam.smp needs"},
             {"readelf", "s/GLIBC_/LIBC-/", "Can't read what beam.smp needs"},
             {"dpkg-query", "s/: / is where you find /", "libc.so.6, which"},
+            {"dpkg-query", "s/^[^ ]*: /diversion by other from: /", "libc.so.6, which"},
             {"dpkg-shlibdeps", "s/Depends/Needs/", "found no dependencies"}
           ] do
         folder = Path.join(context.tmp_dir, "reworded-#{:erlang.phash2({tool, says})}")
@@ -400,7 +407,7 @@ defmodule HobDev.Release.LinuxTest do
     end
 
     defp with_library(context, library) do
-      file = "lib/my_notes-1.2.0-rc.1/priv/library.so"
+      file = "lib/sample_notes-1.2.0-rc.1/priv/library.so"
       put(context.app.release_dir, file, File.read!(context.programs[library]), 0o755)
       context.app
     end
@@ -409,7 +416,7 @@ defmodule HobDev.Release.LinuxTest do
   describe "package/3 refuses" do
     test "a folder without a release", %{app: app, output: output} do
       assert {:error, message} = Linux.package(%{app | release_dir: "/nowhere"}, output)
-      assert message =~ "No release of my_notes in /nowhere"
+      assert message =~ "No release of sample_notes in /nowhere"
     end
 
     test "a release of another version", %{app: app, output: output} do
@@ -418,12 +425,12 @@ defmodule HobDev.Release.LinuxTest do
     end
 
     test "a release with files of an earlier one", %{app: app, output: output} do
-      put(app.release_dir, "lib/my_notes-1.1.0/ebin/my_notes.app", "", 0o644)
+      put(app.release_dir, "lib/sample_notes-1.1.0/ebin/sample_notes.app", "", 0o644)
       put(app.release_dir, "releases/1.1.0/env.sh", "", 0o644)
       put(app.release_dir, "erts-16.0/bin/beam.smp", "", 0o755)
 
       assert {:error, message} = Linux.package(app, output)
-      assert message =~ "erts-16.0, lib/my_notes-1.1.0, releases/1.1.0"
+      assert message =~ "erts-16.0, lib/sample_notes-1.1.0, releases/1.1.0"
     end
 
     test "a release without Erlang", %{app: app, output: output} do
@@ -496,8 +503,8 @@ defmodule HobDev.Release.LinuxTest do
       {debian, tarball} = @arch
 
       for name <- [
-            "my-notes_1.2.0~rc.1_#{debian}.deb",
-            "my_notes-1.2.0-rc.1-linux-#{tarball}.tar.gz"
+            "sample-notes_1.2.0~rc.1_#{debian}.deb",
+            "sample_notes-1.2.0-rc.1-linux-#{tarball}.tar.gz"
           ] do
         File.mkdir_p!(Path.join(output, name))
         assert {:error, message} = Linux.package(app, output)
@@ -506,7 +513,12 @@ defmodule HobDev.Release.LinuxTest do
         File.rmdir!(Path.join(output, name))
       end
 
-      for missing <- ["releases/1.2.0-rc.1/env.sh", "erts-17.1/bin/erl", "bin/my_notes", "lib"] do
+      for missing <- [
+            "releases/1.2.0-rc.1/env.sh",
+            "erts-17.1/bin/erl",
+            "bin/sample_notes",
+            "lib"
+          ] do
         File.rm_rf!(Path.join(app.release_dir, missing))
         assert {:error, message} = Linux.package(app, output)
         assert is_binary(message) and message != ""
@@ -524,8 +536,8 @@ defmodule HobDev.Release.LinuxTest do
     end
 
     test "a development build", %{app: app, output: output} do
-      native = Path.join(app.release_dir, "lib/gpui_native-0.3.0/priv/native")
-      File.rm!(Path.join(native, "gpui_nif_vanilla.so"))
+      native = Path.join(app.release_dir, "lib/hob_native-0.3.0/priv/native")
+      File.rm!(Path.join(native, "hob_nif_vanilla.so"))
 
       assert {:error, message} = Linux.package(app, output)
       assert message =~ "MIX_ENV=prod"
@@ -547,12 +559,12 @@ defmodule HobDev.Release.LinuxTest do
 
       File.write!(output, "")
       assert {:error, message} = Linux.package(app, output)
-      assert message =~ "Can't make the folder"
+      assert message =~ "could not make directory"
     end
 
     test "an app without icons", %{app: app, output: output} do
       assert {:error, message} = Linux.package(%{app | identifier: "com.example.other"}, output)
-      assert message =~ "mix gpui.icon --platforms"
+      assert message =~ "mix hob.icon --platforms"
     end
   end
 
@@ -635,6 +647,24 @@ defmodule HobDev.Release.LinuxTest do
     end
   end
 
+  # With a pre-release part as people write it.
+  defp version do
+    gen all(
+          numbers <- list_of(integer(0..12), length: 3),
+          stage <- member_of(["", "-alpha", "-beta", "-dev", "-rc"]),
+          count <- list_of(integer(0..12), max_length: 2)
+        ) do
+      Enum.join(numbers, ".") <> if(stage == "", do: "", else: Enum.join([stage | count], "."))
+    end
+  end
+
+  # A folder that install.sh accepts.
+  defp folder_name do
+    one_line_text()
+    |> map(&String.replace(&1, ["/", "%", "=", "\\"], ""))
+    |> filter(&(&1 not in ["", ".", ".."]))
+  end
+
   property "dpkg sorts packages as semantic versioning does" do
     check all(left <- version(), right <- version(), max_runs: 60) do
       relation = %{lt: "lt", eq: "eq", gt: "gt"}[Version.compare(left, right)]
@@ -644,15 +674,15 @@ defmodule HobDev.Release.LinuxTest do
   end
 
   property "sh reads a quoted text back" do
-    check all(text <- line(), max_runs: 50) do
+    check all(text <- one_line_text(), max_runs: 50) do
       assert {^text, 0} = System.cmd("sh", ["-c", "printf %s " <> Files.shell_quote(text)])
     end
   end
 
   describe "launch" do
     test "writes in the user's folders, whatever another app or a shell has set", context do
-      launch = Path.join(context.newer, "my_notes/launch")
-      start = Path.join(context.newer, "my_notes/erts-17.1/bin/beam.smp") <> " start"
+      launch = Path.join(context.newer, "sample_notes/launch")
+      start = Path.join(context.newer, "sample_notes/erts-17.1/bin/beam.smp") <> " start"
 
       theirs =
         for name <-
@@ -662,8 +692,8 @@ defmodule HobDev.Release.LinuxTest do
             do: {name, "-sname theirs"}
 
       {uid, 0} = System.cmd("id", ["-u"])
-      in_runtime = context.runtime <> "/my_notes-" <> String.trim(uid)
-      in_cache = context.home <> "/.cache/my_notes/tmp"
+      in_runtime = context.runtime <> "/sample_notes-" <> String.trim(uid)
+      in_cache = context.home <> "/.cache/sample_notes/tmp"
 
       for {tmp, env} <- [{in_runtime, theirs}, {in_cache, [{"XDG_RUNTIME_DIR", nil} | theirs]}] do
         assert started(launch, env) ==
@@ -671,7 +701,7 @@ defmodule HobDev.Release.LinuxTest do
                   %{
                     "RELEASE_TMP" => tmp,
                     "RELEASE_DISTRIBUTION" => "none",
-                    "ERL_CRASH_DUMP" => context.home <> "/.cache/my_notes/erl_crash.dump"
+                    "ERL_CRASH_DUMP" => context.home <> "/.cache/sample_notes/erl_crash.dump"
                   }}
 
         assert Bitwise.band(File.stat!(tmp).mode, 0o777) == 0o700
@@ -681,7 +711,7 @@ defmodule HobDev.Release.LinuxTest do
     test "starts nothing with a node name, also when that is only decided now", context do
       with_line(context.app, "env.sh", ~S(export ERL_FLAGS="$LATER"), fn ->
         assert {:ok, result} = Linux.package(context.app, context.output)
-        launch = Path.join(unpack(result.tarball, context.tmp_dir), "my_notes/launch")
+        launch = Path.join(unpack(result.tarball, context.tmp_dir), "sample_notes/launch")
         assert {_command, %{"ERL_FLAGS" => "+Bd"}} = started(launch, [{"LATER", "+Bd"}])
 
         assert {said, 1} =
@@ -718,7 +748,7 @@ defmodule HobDev.Release.LinuxTest do
         assert {_said, 0} = install(context.newer, [prefix])
 
         program = entry_program(Path.join(prefix, "share/applications/#{@id}.desktop"))
-        assert program == Path.join(prefix, "bin/my_notes")
+        assert program == Path.join(prefix, "bin/sample_notes")
         assert {command, _env} = started(program)
         assert command =~ ~r"/beam\.smp start\z"
         assert String.starts_with?(command, prefix <> "/lib/")
@@ -727,20 +757,20 @@ defmodule HobDev.Release.LinuxTest do
         assert {_said, 0} = install(context.newer, [prefix])
         assert without_letter(files_in(parent)) == without_letter(installed)
 
-        assert {"My Notes is removed.\n", 0} = uninstall(prefix)
+        assert {"Sample Notes is removed.\n", 0} = uninstall(prefix)
         assert files_in(parent) == before
       end
     end
 
     test "goes to ~/.local without a folder, and to a relative one", context do
       assert {_said, 0} = install(context.newer, [])
-      assert File.regular?(Path.join(context.home, ".local/lib/my_notes/launch"))
+      assert File.regular?(Path.join(context.home, ".local/lib/sample_notes/launch"))
 
       install = Path.join(context.newer, "install.sh")
       assert {_said, 0} = System.cmd(install, ["below/here"], cd: context.tmp_dir)
       prefix = Path.join(context.tmp_dir, "below/here")
       entry = Path.join(prefix, "share/applications/#{@id}.desktop")
-      assert entry_program(entry) == Path.join(prefix, "bin/my_notes")
+      assert entry_program(entry) == Path.join(prefix, "bin/sample_notes")
     end
 
     test "refuses a folder that the app wouldn't start from, or none", context do
@@ -761,7 +791,7 @@ defmodule HobDev.Release.LinuxTest do
 
     # Each path that the scripts write to, replace or remove, apart from those with a random name.
     # The step tests check that there are no others.
-    @paths ["lib/.#{@id}", "lib/.#{@id}.claim", "lib/my_notes", "bin/my_notes"] ++
+    @paths ["lib/.#{@id}", "lib/.#{@id}.claim", "lib/sample_notes", "bin/sample_notes"] ++
              ["share/applications/#{@id}.desktop", "share/metainfo/#{@id}.metainfo.xml"] ++
              ["share/icons/hicolor/256x256/apps/#{@id}.png"]
     @kinds ~w(file empty_file folder empty_folder link_to_file link_to_folder dangling_link)a
@@ -786,7 +816,8 @@ defmodule HobDev.Release.LinuxTest do
         before = files_in(prefix)
 
         assert {said, 1} = install(context.newer, [prefix]), "#{kind} at #{path}"
-        assert said =~ path <> " is there already"
+        # mkdir's own words for lib/, which is needed for the lock.
+        assert said =~ prefix <> "/" <> path
         assert files_in(prefix) == before, "#{kind} at #{path}"
       end
     end
@@ -796,7 +827,7 @@ defmodule HobDev.Release.LinuxTest do
         at = "#{kind} at #{path}, #{script}"
         prefix = Path.join(context.tmp_dir, "#{:erlang.phash2(at)}")
         assert {_said, 0} = install(context.older, [prefix])
-        # Called from here, as lib/my_notes may be what was replaced.
+        # Called from here, as lib/sample_notes may be what was replaced.
         [real] = Path.wildcard(prefix <> "/lib/.#{@id}/[ab]/uninstall.sh", match_dot: true)
         File.rm_rf!(Path.join(prefix, path))
         foreign(prefix, path, kind)
@@ -887,7 +918,7 @@ defmodule HobDev.Release.LinuxTest do
       icon = Path.join(prefix, "share/icons/" <> icon(256))
       assert {_said, 0} = install(context.older, [prefix])
 
-      File.write!(entry, "Exec=env GDK_SCALE=2 my_notes\n")
+      File.write!(entry, "Exec=env GDK_SCALE=2 sample_notes\n")
       # Moved elsewhere and linked, as people do with dotfiles: the same content, but theirs.
       File.rename!(icon, Path.join(prefix, "dotfile"))
       File.ln_s!(Path.join(prefix, "dotfile"), icon)
@@ -895,7 +926,7 @@ defmodule HobDev.Release.LinuxTest do
       assert {said, 0} = install(context.newer, [prefix])
       assert said =~ entry <> " was changed since"
       assert said =~ icon <> " was changed since"
-      assert File.read!(entry) == "Exec=env GDK_SCALE=2 my_notes\n"
+      assert File.read!(entry) == "Exec=env GDK_SCALE=2 sample_notes\n"
       assert File.read_link!(icon) == Path.join(prefix, "dotfile")
 
       assert {said, 0} = uninstall(prefix)
@@ -913,10 +944,10 @@ defmodule HobDev.Release.LinuxTest do
     test "leaves another app with the same otp_app alone", context do
       other =
         fixture(Path.join(context.tmp_dir, "other"), context.programs,
-          identifier: "org.other.my-notes"
+          identifier: "org.other.sample-notes"
         )
 
-      put(other.icons_dir, "hicolor/64x64/apps/org.other.my-notes.png", "png", 0o644)
+      put(other.icons_dir, "hicolor/64x64/apps/org.other.sample-notes.png", "png", 0o644)
       {:ok, result} = Linux.package(other, context.output)
       other = unpack(result.tarball, Path.join(context.tmp_dir, "unpacked"))
 
@@ -925,18 +956,18 @@ defmodule HobDev.Release.LinuxTest do
       before = files_in(prefix)
 
       assert {said, 1} = install(context.newer, [prefix])
-      assert said =~ "lib/my_notes is there already"
+      assert said =~ "lib/sample_notes is there already"
       assert files_in(prefix) == before
     end
 
     test "an update removes what the new version no longer has", context do
       prefix = Path.join(context.tmp_dir, "prefix")
       assert {_said, 0} = install(context.older, [prefix])
-      assert File.exists?(Path.join(prefix, "lib/my_notes/old"))
+      assert File.exists?(Path.join(prefix, "lib/sample_notes/old"))
       assert File.exists?(Path.join(prefix, "share/icons/" <> icon(48)))
 
       assert {_said, 0} = install(context.newer, [prefix])
-      refute File.exists?(Path.join(prefix, "lib/my_notes/old"))
+      refute File.exists?(Path.join(prefix, "lib/sample_notes/old"))
       refute File.exists?(Path.join(prefix, "share/icons/hicolor/48x48"))
       assert File.read!(Path.join(prefix, "share/icons/" <> icon(256))) == "png 1.2.0-rc.1"
 
@@ -948,7 +979,7 @@ defmodule HobDev.Release.LinuxTest do
       before = files_in(context.newer)
 
       assert {said, 1} =
-               System.cmd(Path.join(context.newer, "my_notes/uninstall.sh"), [],
+               System.cmd(Path.join(context.newer, "sample_notes/uninstall.sh"), [],
                  stderr_to_stdout: true
                )
 
@@ -968,8 +999,8 @@ defmodule HobDev.Release.LinuxTest do
         if update? do
           assert {_said, 0} = install(context.newer, [moved])
           entry = Path.join(moved, "share/applications/#{@id}.desktop")
-          assert entry_program(entry) == Path.join(moved, "bin/my_notes")
-          assert {_command, _env} = started(Path.join(moved, "bin/my_notes"))
+          assert entry_program(entry) == Path.join(moved, "bin/sample_notes")
+          assert {_command, _env} = started(Path.join(moved, "bin/sample_notes"))
         end
 
         assert {_said, 0} = uninstall(moved)
@@ -995,11 +1026,11 @@ defmodule HobDev.Release.LinuxTest do
       for folder <- ["lib", "programs", "bin"], do: File.mkdir_p!(Path.join(elsewhere, folder))
       File.ln_s!(Path.join(elsewhere, "lib"), Path.join(prefix, "lib"))
       File.ln_s!(Path.join(elsewhere, "programs"), Path.join(prefix, "bin"))
-      put(elsewhere, "bin/my_notes", "theirs", 0o755)
+      put(elsewhere, "bin/sample_notes", "theirs", 0o755)
       before = files_in(context.tmp_dir)
 
       assert {_said, 0} = install(context.newer, [prefix])
-      assert {_command, _env} = started(Path.join(prefix, "bin/my_notes"))
+      assert {_command, _env} = started(Path.join(prefix, "bin/sample_notes"))
       File.rm_rf!(Path.join(context.home, ".cache"))
       File.rm_rf!(context.runtime)
       File.mkdir_p!(context.runtime)
@@ -1059,8 +1090,8 @@ defmodule HobDev.Release.LinuxTest do
         end)
 
         assert [_half, "record"] = own(context)
-        assert {_command, _env} = started(Path.join(context.prefix, "bin/my_notes"))
-        refute File.exists?(Path.join(context.prefix, "lib/my_notes/my_notes"))
+        assert {_command, _env} = started(Path.join(context.prefix, "bin/sample_notes"))
+        refute File.exists?(Path.join(context.prefix, "lib/sample_notes/sample_notes"))
         assert {_said, 0} = uninstall(context.prefix)
         assert files_in(context.prefix) == before
       end
@@ -1087,8 +1118,8 @@ defmodule HobDev.Release.LinuxTest do
           assert {_said, 0} = Task.await(removal, 60_000)
 
           # Whichever came last: all of it is there or none.
-          if File.exists?(Path.join(context.prefix, "lib/my_notes")) do
-            assert {_command, _env} = started(Path.join(context.prefix, "bin/my_notes"))
+          if File.exists?(Path.join(context.prefix, "lib/sample_notes")) do
+            assert {_command, _env} = started(Path.join(context.prefix, "bin/sample_notes"))
             assert {_said, 0} = uninstall(context.prefix)
           end
 
@@ -1158,7 +1189,7 @@ defmodule HobDev.Release.LinuxTest do
       assert_receive {^holder, {:data, "locked\n"}}, 5_000
       waiting = Task.async(fn -> uninstall(context.prefix) end)
       assert Task.yield(waiting, 500) == nil
-      assert File.exists?(Path.join(context.prefix, "lib/my_notes"))
+      assert File.exists?(Path.join(context.prefix, "lib/sample_notes"))
       Port.command(holder, "go\n")
       assert {_said, 0} = Task.await(waiting, 20_000)
       refute File.exists?(context.prefix)
@@ -1210,7 +1241,7 @@ defmodule HobDev.Release.LinuxTest do
           Enum.reject(paths, fn path ->
             path in ["share/icons/" <> icon(48) | @paths] or String.starts_with?(path, own <> "/") or
               Path.basename(path) =~ ~r/\A\.#{Regex.escape(@id)}\.\w{10}\z/ or
-              (step =~ ~r/\Aln / and path == "lib/my_notes/launch")
+              (step =~ ~r/\Aln / and path == "lib/sample_notes/launch")
           end)
 
     assert unknown == [], step
@@ -1229,14 +1260,14 @@ defmodule HobDev.Release.LinuxTest do
     aside = prefix <> "-aside"
     {_said, 0} = System.cmd("cp", ["-a", prefix, aside])
 
-    # Without lib/my_notes there is nothing for the person to call.
-    if File.exists?(Path.join(prefix, "lib/my_notes")), do: assert_removable(prefix, at)
+    # Without lib/sample_notes there is nothing for the person to call.
+    if File.exists?(Path.join(prefix, "lib/sample_notes")), do: assert_removable(prefix, at)
     File.rm_rf!(prefix)
     File.rename!(aside, prefix)
 
     {said, status} = install(context.newer, [prefix])
     assert status == 0, "#{at}: #{said}"
-    assert {_command, _env} = started(Path.join(prefix, "bin/my_notes"))
+    assert {_command, _env} = started(Path.join(prefix, "bin/sample_notes"))
     assert_removable(prefix, at)
     File.rm_rf!(Path.dirname(prefix))
     :ok
@@ -1284,7 +1315,7 @@ defmodule HobDev.Release.LinuxTest do
     [program | args] =
       case context.script do
         :install -> [Path.join(context.newer, "install.sh"), prefix]
-        :uninstall -> [Path.join(prefix, "lib/my_notes/uninstall.sh")]
+        :uninstall -> [Path.join(prefix, "lib/sample_notes/uninstall.sh")]
       end
 
     # exec, so that the number noted is the script's own.
@@ -1337,7 +1368,7 @@ defmodule HobDev.Release.LinuxTest do
   defp without_letter(tree) do
     Map.new(tree, fn {path, {type, mode, content}} ->
       own = "lib/.#{@id}"
-      content = if String.ends_with?(path, "lib/my_notes"), do: "link", else: content
+      content = if String.ends_with?(path, "lib/sample_notes"), do: "link", else: content
 
       {String.replace(path, ~r"#{Regex.escape(own)}/[ab]", own <> "/release"),
        {type, mode, content}}
@@ -1397,7 +1428,7 @@ defmodule HobDev.Release.LinuxTest do
     do: System.cmd(Path.join(unpacked, "install.sh"), args, stderr_to_stdout: true)
 
   defp uninstall(prefix),
-    do: System.cmd(Path.join(prefix, "lib/my_notes/uninstall.sh"), [], stderr_to_stdout: true)
+    do: System.cmd(Path.join(prefix, "lib/sample_notes/uninstall.sh"), [], stderr_to_stdout: true)
 
   # What the start script of the fixture says: how it was started, and its environment.
   defp started(program, env \\ []) do

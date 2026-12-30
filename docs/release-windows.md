@@ -67,7 +67,7 @@ It installs for one person, without an administrator, in `%LOCALAPPDATA%\Program
 can untick.
 
 Windows recognises your app by an id made from `identifier`, so never change that. The shortcuts carry
-`identifier` as their AppUserModelID. Give the running app the same one, in GPUI its identity's id, or
+`identifier` as their AppUserModelID. Give the running app the same one, in hob its identity's id, or
 its window gets a taskbar button of its own that can't be pinned properly.
 
 Before an update and after the user confirms an uninstall, the app is asked to close and stopped after

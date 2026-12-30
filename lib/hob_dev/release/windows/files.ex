@@ -185,8 +185,8 @@ defmodule HobDev.Release.Windows.Files do
 
   @doc """
   The files of a release that a package leaves out, of `paths` relative to it: debug symbols and
-  emulators, what running it here left behind, and the plain `gpui_nif.dll` that Rustler leaves
-  beside the `gpui_nif_<variant>.dll` that is loaded.
+  emulators, what running it here left behind, and the plain `hob_nif.dll` that Rustler leaves
+  beside the `hob_nif_<variant>.dll` that is loaded.
 
   Of several variants all stay, the inspector's too: which one a release loads was decided when it
   was compiled, and the names don't show it.
@@ -195,9 +195,9 @@ defmodule HobDev.Release.Windows.Files do
   def unwanted(paths) do
     spare =
       for path <- paths,
-          path =~ ~r"\Alib/gpui_native-[^/]+/priv/native/gpui_nif_[^/]+\.dll\z",
+          path =~ ~r"\Alib/hob_native-[^/]+/priv/native/hob_nif_[^/]+\.dll\z",
           uniq: true,
-          do: Path.join(Path.dirname(path), "gpui_nif.dll")
+          do: Path.join(Path.dirname(path), "hob_nif.dll")
 
     Enum.filter(paths, fn path ->
       # Only beside the emulator: elsewhere this would match modules such as

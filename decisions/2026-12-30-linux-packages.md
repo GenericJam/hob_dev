@@ -44,7 +44,7 @@ that runs as somebody else's user deletes folders, so what it may delete had to 
 - **`install.sh` never makes an icon cache,** and refreshes one that exists with `-f`. GTK trusts a
   cache it finds, so making one hides icons that other apps add later.
 - **A release that isn't clean is refused,** not cleaned: another version than the app's, files of an
-  earlier build, no Erlang, or only GPUI's development library.
+  earlier build, no Erlang, or only hob's development library.
 
 ## Consequences
 

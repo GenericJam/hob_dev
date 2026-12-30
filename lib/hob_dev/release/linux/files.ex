@@ -8,6 +8,7 @@ defmodule HobDev.Release.Linux.Files do
   """
 
   alias HobDev.Release.App
+  alias HobDev.Release.XML
 
   # `\z`, because `$` also matches before a final newline, which would end up in a path.
   @otp_app ~r/\A[a-z][a-z0-9_]+\z/
@@ -81,7 +82,6 @@ defmodule HobDev.Release.Linux.Files do
   # lib/.<identifier>.claim, a link to nothing whose text says whose it is.
   @installer_common ~S"""
   mark="install.sh of $id"
-  was= made= temp= current=
 
   fail() {
     printf '%s\n' "$1" >&2
@@ -135,7 +135,7 @@ defmodule HobDev.Release.Linux.Files do
   put() {
     free "$3" || ours "$3" || return 0
     case $1 in
-      file) if [ ! -L "$3" ] && cmp -s "$2" "$3"; then return; fi ;;
+      file) if cmp -s "$2" "$3"; then return; fi ;;
       link) if [ "$(readlink "$3")" = "$2" ]; then return; fi ;;
     esac
     mkdir -p "${3%/*}"
@@ -190,7 +190,7 @@ defmodule HobDev.Release.Linux.Files do
   # Deepest first. rmdir leaves a folder with something in it.
   remove_folders() {
     printf '%s\n' "$made" | while IFS= read -r folder; do
-      if [ -d "$folder" ]; then rmdir "$folder" 2> /dev/null || :; fi
+      rmdir "$folder" 2> /dev/null || :
     done
   }
 
@@ -214,8 +214,7 @@ defmodule HobDev.Release.Linux.Files do
     icons=$prefix/share/icons/hicolor
     if [ ! -d "$icons" ]; then return; fi
     touch "$icons"
-    if [ -f "$icons/icon-theme.cache" ] && [ ! -L "$icons/icon-theme.cache" ] &&
-      command -v gtk-update-icon-cache > /dev/null; then
+    if [ -f "$icons/icon-theme.cache" ] && command -v gtk-update-icon-cache > /dev/null; then
       gtk-update-icon-cache -q -f -t "$icons" || :
     fi
   }
@@ -248,11 +247,11 @@ defmodule HobDev.Release.Linux.Files do
   }
 
   # Every folder on the way to $1 is a folder or free. The way may lead through links, as from
-  # ~/.local/bin to ~/bin. Looked at twice, as another run may be making it.
+  # ~/.local/bin to ~/bin.
   way() {
     folder=$prefix/${1%/*}
     while [ -n "$folder" ] && [ ! -d "$folder" ]; do
-      free "$folder" || [ -d "$folder" ] || refuse "$folder"
+      free "$folder" || refuse "$folder"
       folder=${folder%/*}
     done
   }
@@ -285,7 +284,6 @@ defmodule HobDev.Release.Linux.Files do
   # What another run is changing can only be judged once it is done, so the lock comes first. It
   # needs lib/, which a removal can take away just before.
   library=
-  way "lib/$app"
   tries=0
   until
     library="$(lacking "lib/$app")
@@ -385,9 +383,10 @@ defmodule HobDev.Release.Linux.Files do
   [ "${own##*/}" = ".$id" ] && recorded || fail "$absent"
   prefix=$(sed -n 2p "$own/record")
   if [ "$prefix/lib/.$id" -ef "$own" ]; then below "$prefix"; else below "${own%/lib/*}"; fi
-  [ -d "$prefix/lib" ] && lock && ours "$own" || fail "$absent"
-  free "$claim" || ours "$claim" || fail "$claim isn't this app's. Nothing was removed."
+  lock || fail "$absent"
   read_state
+  ours "$own" || fail "$absent"
+  free "$claim" || ours "$claim" || fail "$claim isn't this app's. Nothing was removed."
 
   remove "$temp"
   remove "$link"
@@ -441,7 +440,7 @@ defmodule HobDev.Release.Linux.Files do
   def line?(text),
     do: String.printable?(text) and text =~ ~r/\S/ and not (text =~ ~r/[\x00-\x1F\x7F]/)
 
-  # XML 1.0 has no way to write the control characters refused here.
+  # Neither XML nor a desktop entry can hold the control characters refused here.
   defp text?(text),
     do: String.printable?(text) and not (text =~ ~r/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/)
 
@@ -511,7 +510,7 @@ defmodule HobDev.Release.Linux.Files do
 
     homepage =
       if app.homepage,
-        do: [~s(  <url type="homepage">#{escape_xml(app.homepage)}</url>)],
+        do: [~s(  <url type="homepage">#{XML.escape(app.homepage)}</url>)],
         else: []
 
     Enum.join(
@@ -520,11 +519,11 @@ defmodule HobDev.Release.Linux.Files do
         ~s(<component type="desktop-application">),
         "  <id>#{app.identifier}</id>",
         "  <metadata_license>CC0-1.0</metadata_license>",
-        "  <name>#{escape_xml(String.trim(app.name))}</name>",
-        "  <summary>#{escape_xml(summary(app))}</summary>",
-        "  <developer_name>#{escape_xml(String.trim(app.publisher))}</developer_name>",
+        "  <name>#{XML.escape(String.trim(app.name))}</name>",
+        "  <summary>#{XML.escape(summary(app))}</summary>",
+        "  <developer_name>#{XML.escape(String.trim(app.publisher))}</developer_name>",
         "  <description>",
-        Enum.map_join(paragraphs, "\n", &"    <p>#{escape_xml(&1)}</p>"),
+        Enum.map_join(paragraphs, "\n", &"    <p>#{XML.escape(&1)}</p>"),
         "  </description>",
         ~s(  <launchable type="desktop-id">#{app.identifier}.desktop</launchable>)
       ] ++
@@ -540,18 +539,6 @@ defmodule HobDev.Release.Linux.Files do
         ],
       "\n"
     ) <> "\n"
-  end
-
-  @doc "Escapes `text` for an XML element or a quoted attribute."
-  @spec escape_xml(String.t()) :: String.t()
-  def escape_xml(text) do
-    String.replace(text, ["&", "<", ">", "\"", "'"], fn
-      "&" -> "&amp;"
-      "<" -> "&lt;"
-      ">" -> "&gt;"
-      "\"" -> "&quot;"
-      "'" -> "&apos;"
-    end)
   end
 
   @doc "The `DEBIAN/control` file."

@@ -14,7 +14,7 @@ There is no Mix task for it yet.
    where it was built: a build made on Ubuntu 22.04 (glibc 2.35) runs on 22.04 and later, one made on
    24.04 doesn't run on 22.04. The result's `glibc` is the version the files really need, and
    `max_glibc: "2.35"` fails when one needs more.
-2. **Make the icons** with `mix gpui.icon --platforms`. `icons_dir` is the folder it writes.
+2. **Make the icons** with `mix hob.icon --platforms`. `icons_dir` is the folder it writes.
 3. **Make the release** with `MIX_ENV=prod mix release`. Delete the old one first: `--overwrite`
    leaves an earlier version's files beside the new ones, and such a release is refused.
 4. **Install the tools:** `sudo apt install dpkg-dev binutils desktop-file-utils appstream`. The last
@@ -50,9 +50,9 @@ The app's own code can still call `Node.start/2`. That isn't checked, and has no
 | `/usr/share/icons/hicolor/<N>x<N>/apps/<id>.png` | `~/.local/share/icons/…` | the icons |
 
 - `<id>` is the app's identifier. It is also `StartupWMClass`, so it has to be the id of the app's
-  `GPUI.Application.Identity`: that is how the dock knows whose window it is.
+  `Hob.Application.Identity`: that is how the dock knows whose window it is.
 - The packaged copy leaves out what a run left in the release (`tmp`, `erl_crash.dump`), debugging
-  emulators and GPUI's inspector builds. Libraries and Erlang's own programs are stripped; other
+  emulators and hob's inspector builds. Libraries and Erlang's own programs are stripped; other
   programs aren't. The release itself isn't changed.
 - `Depends` comes from `dpkg-shlibdeps`, which reads what the programs and libraries link to. It
   can't see what they open while running. Vulkan is one of those, so the package recommends its

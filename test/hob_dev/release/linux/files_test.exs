@@ -2,17 +2,32 @@ defmodule HobDev.Release.Linux.FilesTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  # Part of OTP, but no application of this project's.
-  @compile {:no_warn_undefined, [:xmerl_scan, :xmerl_xpath]}
-
-  import HobDev.ReleaseGenerators
+  import HobDev.Release.TestSupport
 
   alias HobDev.Release.Linux.Files
 
+  # The shared sample has only what every app needs.
+  @full [
+    version: "1.2.0-rc.1",
+    description: "Keeps short notes.\n\nNotes stay on this computer.",
+    categories: ["Office"],
+    homepage: "https://example.com/sample-notes"
+  ]
+
+  defp full_app(overrides \\ []), do: sample_app(Keyword.merge(@full, overrides))
+
+  # A description: several lines, blank ones among them.
+  defp text do
+    [constant(""), constant("\t "), one_line_text()]
+    |> one_of()
+    |> list_of(max_length: 8)
+    |> map(&Enum.join(&1, "\n"))
+  end
+
   describe "check/1" do
     test "accepts an app with every field, and one with only the required ones" do
+      assert Files.check(full_app()) == :ok
       assert Files.check(sample_app()) == :ok
-      assert Files.check(sample_app(description: "", categories: [], homepage: nil)) == :ok
     end
 
     test "refuses what can't be written into a package, naming the field" do
@@ -24,7 +39,7 @@ defmodule HobDev.Release.Linux.FilesTest do
         description: "a\e[31mb",
         otp_app: "My-App",
         otp_app: "../evil",
-        otp_app: "my_notes\n",
+        otp_app: "sample_notes\n",
         otp_app: "a",
         identifier: "notes",
         identifier: "../com.example",
@@ -40,7 +55,7 @@ defmodule HobDev.Release.Linux.FilesTest do
       ]
 
       for {field, value} <- refused do
-        assert {:error, message} = Files.check(sample_app([{field, value}])),
+        assert {:error, message} = Files.check(full_app([{field, value}])),
                "accepted #{field}: #{inspect(value)}"
 
         assert message =~ ": #{field} must be"
@@ -63,30 +78,30 @@ defmodule HobDev.Release.Linux.FilesTest do
 
   describe "desktop_entry/1" do
     test "names the window's class and starts the installed program" do
-      assert Files.desktop_entry(sample_app()) == """
+      assert Files.desktop_entry(full_app()) == """
              [Desktop Entry]
              Type=Application
-             Name=My Notes
+             Name=Sample Notes
              Comment=Keeps short notes.
-             Exec=/usr/bin/my_notes
-             Icon=com.example.my-notes
+             Exec=/usr/bin/sample_notes
+             Icon=com.example.sample-notes
              Terminal=false
              Categories=Office;
              StartupNotify=true
-             StartupWMClass=com.example.my-notes
+             StartupWMClass=com.example.sample-notes
              """
     end
 
     test "an app without categories or description still has both" do
-      entry = Files.desktop_entry(sample_app(categories: [], description: ""))
+      entry = Files.desktop_entry(full_app(categories: [], description: ""))
 
       assert entry =~ "\nCategories=Utility;\n"
-      assert entry =~ "\nComment=My Notes\n"
+      assert entry =~ "\nComment=Sample Notes\n"
     end
 
     property "whatever the name and description are, they read back and add no lines" do
-      check all(name <- line(), description <- text()) do
-        app = sample_app(name: name, description: description)
+      check all(name <- one_line_text(), description <- text()) do
+        app = full_app(name: name, description: description)
         assert Files.check(app) == :ok
         assert ["[Desktop Entry]" | lines] = lines(Files.desktop_entry(app))
         pairs = Enum.map(lines, &List.to_tuple(String.split(&1, "=", parts: 2)))
@@ -105,37 +120,38 @@ defmodule HobDev.Release.Linux.FilesTest do
   describe "metainfo_xml/2" do
     test "names the desktop entry, the release and the homepage" do
       xml =
-        Files.metainfo_xml(sample_app(homepage: "https://example.com/?a=1&b=2"), ~D[2026-12-30])
+        Files.metainfo_xml(full_app(homepage: "https://example.com/?a=1&b=2"), ~D[2026-12-30])
 
-      assert xml =~ "<id>com.example.my-notes</id>"
-      assert xml =~ ~s(<launchable type="desktop-id">com.example.my-notes.desktop</launchable>)
+      assert xml =~ "<id>com.example.sample-notes</id>"
+
+      assert xml =~
+               ~s(<launchable type="desktop-id">com.example.sample-notes.desktop</launchable>)
+
       assert xml =~ ~s(<release version="1.2.0-rc.1" date="2026-12-30"/>)
       assert xml =~ ~s(<url type="homepage">https://example.com/?a=1&amp;b=2</url>)
     end
 
     test "an app without homepage has no address" do
-      refute Files.metainfo_xml(sample_app(homepage: nil), ~D[2026-12-30]) =~ "<url"
+      refute Files.metainfo_xml(full_app(homepage: nil), ~D[2026-12-30]) =~ "<url"
     end
 
     property "an XML parser reads back the name, the publisher and every word described" do
       Mix.ensure_application!(:xmerl)
 
-      check all(name <- line(), publisher <- line(), description <- text()) do
-        app = sample_app(name: name, publisher: publisher, description: description)
+      check all(name <- one_line_text(), publisher <- one_line_text(), description <- text()) do
+        app = full_app(name: name, publisher: publisher, description: description)
         xml = Files.metainfo_xml(app, ~D[2026-12-30])
-        {document, []} = xml |> :binary.bin_to_list() |> :xmerl_scan.string(quiet: true)
+        document = read_xml!(xml)
 
-        assert xml_texts(document, ~c"/component/name") == [String.trim(name)]
-        assert xml_texts(document, ~c"/component/developer_name") == [String.trim(publisher)]
+        assert xml_text(document, "/component/name") == String.trim(name)
+        assert xml_text(document, "/component/developer_name") == String.trim(publisher)
 
+        # Without spaces, as paragraphs end where the description may only have a line break.
         described =
-          Enum.join(
-            xml_texts(document, ~c"/component/summary") ++
-              xml_texts(document, ~c"/component/description/p"),
-            " "
-          )
+          xml_text(document, "/component/summary") <>
+            xml_text(document, "/component/description/p")
 
-        assert String.split(description) -- String.split(described) == []
+        assert described |> squash() |> String.starts_with?(squash(description))
       end
     end
   end
@@ -149,10 +165,10 @@ defmodule HobDev.Release.Linux.FilesTest do
     }
 
     test "holds the fields and the described paragraphs" do
-      app = sample_app(description: "Keeps notes.\n\nOn this\ncomputer.\n\nNo account.")
+      app = full_app(description: "Keeps notes.\n\nOn this\ncomputer.\n\nNo account.")
 
       assert Files.control(app, @fields) == """
-             Package: my-notes
+             Package: sample-notes
              Version: 1.2.0~rc.1
              Architecture: amd64
              Maintainer: Me <me@example.com>
@@ -161,7 +177,7 @@ defmodule HobDev.Release.Linux.FilesTest do
              Recommends: libvulkan1, mesa-vulkan-drivers
              Section: utils
              Priority: optional
-             Homepage: https://example.com/my-notes
+             Homepage: https://example.com/sample-notes
              Description: Keeps notes.
               On this computer.
               .
@@ -170,15 +186,15 @@ defmodule HobDev.Release.Linux.FilesTest do
     end
 
     test "without homepage or description, leaves the one out and names the app in the other" do
-      control = Files.control(sample_app(homepage: nil, description: ""), @fields)
+      control = Files.control(full_app(homepage: nil, description: ""), @fields)
 
       refute control =~ "Homepage"
-      assert control =~ "\nDescription: My Notes\n"
+      assert control =~ "\nDescription: Sample Notes\n"
     end
 
     property "whatever the description is, it stays inside its field" do
-      check all(description <- text(), maintainer <- line()) do
-        app = sample_app(description: description)
+      check all(description <- text(), maintainer <- one_line_text()) do
+        app = full_app(description: description)
         control = Files.control(app, %{@fields | maintainer: maintainer})
 
         {fields, body} =
@@ -195,7 +211,7 @@ defmodule HobDev.Release.Linux.FilesTest do
   end
 
   test "the scripts hold the name as text, not as commands" do
-    app = sample_app(name: ~S[Tom's "$(id)" `id` \ Notes])
+    app = full_app(name: ~S[Tom's "$(id)" `id` \ Notes])
     quoted = ~S|name='Tom'\''s "$(id)" `id` \ Notes'|
 
     for script <- [Files.install_script(app), Files.uninstall_script(app)] do
@@ -212,10 +228,8 @@ defmodule HobDev.Release.Linux.FilesTest do
     for line <- String.split(text, "\n"), do: line |> String.split() |> Enum.join(" ")
   end
 
-  # The text of each element that `path` finds, from xmerl's element and text records.
-  defp xml_texts(document, path) do
-    for element <- :xmerl_xpath.string(path, document) do
-      Enum.map_join(elem(element, 8), &(&1 |> elem(4) |> List.to_string()))
-    end
-  end
+  defp squash(text), do: text |> String.split() |> Enum.join()
+
+  # xmerl can split a text in two.
+  defp xml_text(document, path), do: document |> xml_values(path <> "/text()") |> Enum.join()
 end
