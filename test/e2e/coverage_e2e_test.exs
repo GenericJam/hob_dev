@@ -1,4 +1,4 @@
-defmodule GPUI.DevServer.CoverageE2ETest do
+defmodule Hob.DevServer.CoverageE2ETest do
   # A smoke run of the controlled-form example that only types a name: its coverage
   # report names the notifications switch's handler as never reached.
   use ExUnit.Case, async: false
@@ -8,20 +8,20 @@ defmodule GPUI.DevServer.CoverageE2ETest do
   @moduletag timeout: 900_000
 
   @root Path.expand("../../../..", __DIR__)
-  @command "mix run --no-halt apps/gpui/examples/getting_started/04_controlled_form.exs"
+  @command "mix run --no-halt apps/hob/examples/getting_started/04_controlled_form.exs"
   @view "GettingStarted.ControlledForm.View"
 
   setup do
     shell = Mix.shell()
     Mix.shell(Mix.Shell.Process)
-    tmp = Path.join(System.tmp_dir!(), "gpui-coverage-e2e-#{System.unique_integer([:positive])}")
+    tmp = Path.join(System.tmp_dir!(), "hob-coverage-e2e-#{System.unique_integer([:positive])}")
     File.mkdir_p!(tmp)
     on_exit(fn -> Mix.shell(shell) end)
     on_exit(fn -> File.rm_rf(tmp) end)
     %{tmp: tmp}
   end
 
-  test "mix gpui.smoke reports the handlers its flows never reached", %{tmp: tmp} do
+  test "mix hob.smoke reports the handlers its flows never reached", %{tmp: tmp} do
     flow = Path.join(tmp, "rename.json")
 
     File.write!(
@@ -37,7 +37,7 @@ defmodule GPUI.DevServer.CoverageE2ETest do
 
     artifacts = Path.join(tmp, "artifacts")
 
-    Mix.Tasks.Gpui.Smoke.run([
+    Mix.Tasks.Hob.Smoke.run([
       "--command",
       @command,
       "--cwd",
@@ -68,7 +68,7 @@ defmodule GPUI.DevServer.CoverageE2ETest do
     assert %{"file" => file, "line" => line} =
              Enum.find(view["never_handled"], &(&1["event"] == "notifications_changed"))
 
-    assert file == "apps/gpui/examples/getting_started/support/controlled_form.exs"
+    assert file == "apps/hob/examples/getting_started/support/controlled_form.exs"
 
     assert @root |> Path.join(file) |> File.read!() |> String.split("\n") |> Enum.at(line - 1) =~
              ~s(phx-change="notifications_changed")

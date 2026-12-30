@@ -1,8 +1,8 @@
-defmodule Mix.Tasks.Gpui.SmokeTest do
+defmodule Mix.Tasks.Hob.SmokeTest do
   use ExUnit.Case, async: false
 
-  alias GPUI.DevServer.Smoke
-  alias GPUI.TestSupport.DevServer.FakeInspector
+  alias Hob.DevServer.Smoke
+  alias Hob.TestSupport.DevServer.FakeInspector
 
   @moduletag :capture_log
   @moduletag timeout: 120_000
@@ -12,7 +12,7 @@ defmodule Mix.Tasks.Gpui.SmokeTest do
   setup do
     shell = Mix.shell()
     Mix.shell(Mix.Shell.Process)
-    tmp = Path.join(System.tmp_dir!(), "gpui-smoke-test-#{System.unique_integer([:positive])}")
+    tmp = Path.join(System.tmp_dir!(), "hob-smoke-test-#{System.unique_integer([:positive])}")
     File.mkdir_p!(Path.join(tmp, "flows"))
 
     on_exit(fn ->
@@ -33,7 +33,7 @@ defmodule Mix.Tasks.Gpui.SmokeTest do
     do: Smoke.trace_dir(Path.join(tmp, "artifacts"), file, name, attempt)
 
   defp smoke(args, tmp) do
-    Mix.Tasks.Gpui.Smoke.run(
+    Mix.Tasks.Hob.Smoke.run(
       ["--command", "elixir #{@fake_app}", "--timeout", "30000"] ++
         ["--artifacts-dir", Path.join(tmp, "artifacts")] ++ args
     )
@@ -162,7 +162,7 @@ defmodule Mix.Tasks.Gpui.SmokeTest do
     assert File.exists?(Path.join(tmp, "outside.txt"))
   end
 
-  test "errors logged during a flow fail it; --headless launches with GPUI_HEADLESS=1",
+  test "errors logged during a flow fail it; --headless launches with HOB_HEADLESS=1",
        %{tmp: tmp, flows: flows} do
     headless = flow!(flows, "headless", [%{cmd: "settle", args: %{fake_headless: true}}])
     smoke(["--headless", headless], tmp)
@@ -246,7 +246,7 @@ defmodule Mix.Tasks.Gpui.SmokeTest do
     File.mkdir_p!(Path.dirname(stale))
     File.write!(stale, ~s({"summary_line": "stale"}))
 
-    Mix.Tasks.Gpui.Smoke.run([
+    Mix.Tasks.Hob.Smoke.run([
       "--endpoint",
       fake.file,
       "--no-health",
@@ -270,22 +270,22 @@ defmodule Mix.Tasks.Gpui.SmokeTest do
   test "flows are found and checked before anything launches", %{tmp: tmp, flows: flows} do
     File.cd!(tmp, fn ->
       assert_raise Mix.Error, ~r/No smoke flows \(\*\.json\) in smoke\/.*trace_start/s, fn ->
-        Mix.Tasks.Gpui.Smoke.run([])
+        Mix.Tasks.Hob.Smoke.run([])
       end
     end)
 
     bad = flow!(flows, "bad", [%{cmd: "explode"}])
 
     assert_raise Mix.Error, ~s(bad: step 1: unknown command "explode"), fn ->
-      Mix.Tasks.Gpui.Smoke.run([bad])
+      Mix.Tasks.Hob.Smoke.run([bad])
     end
 
     assert_raise Mix.Error, ~r/no such flow file/, fn ->
-      Mix.Tasks.Gpui.Smoke.run([Path.join(tmp, "nope.json")])
+      Mix.Tasks.Hob.Smoke.run([Path.join(tmp, "nope.json")])
     end
   end
 
-  test "--secret FIELD reads GPUI_SECRET_<FIELD>, raises naming missing var, and never echoes secrets",
+  test "--secret FIELD reads HOB_SECRET_<FIELD>, raises naming missing var, and never echoes secrets",
        %{tmp: tmp, flows: flows} do
     fake =
       FakeInspector.start(fn
@@ -307,10 +307,10 @@ defmodule Mix.Tasks.Gpui.SmokeTest do
     on_exit(fn -> FakeInspector.stop(fake) end)
     flow = flow!(flows, "secret_flow", [%{cmd: "settle", args: %{}}])
 
-    System.put_env("GPUI_SECRET_PASSWORD", "env-secret-pw")
-    on_exit(fn -> System.delete_env("GPUI_SECRET_PASSWORD") end)
+    System.put_env("HOB_SECRET_PASSWORD", "env-secret-pw")
+    on_exit(fn -> System.delete_env("HOB_SECRET_PASSWORD") end)
 
-    Mix.Tasks.Gpui.Smoke.run([
+    Mix.Tasks.Hob.Smoke.run([
       "--endpoint",
       fake.file,
       "--no-health",
@@ -326,15 +326,15 @@ defmodule Mix.Tasks.Gpui.SmokeTest do
     assert_received {:inspector_request, "run_flow",
                      %{"secrets" => %{"password" => "env-secret-pw", "pin" => "1234"}}}
 
-    System.delete_env("GPUI_SECRET_MISSING_TOKEN")
+    System.delete_env("HOB_SECRET_MISSING_TOKEN")
 
-    assert_raise Mix.Error, ~r/GPUI_SECRET_MISSING_TOKEN/, fn ->
-      Mix.Tasks.Gpui.Smoke.run(["--endpoint", fake.file, "--secret", "missing_token", flow])
+    assert_raise Mix.Error, ~r/HOB_SECRET_MISSING_TOKEN/, fn ->
+      Mix.Tasks.Hob.Smoke.run(["--endpoint", fake.file, "--secret", "missing_token", flow])
     end
 
     bad =
       assert_raise Mix.Error, fn ->
-        Mix.Tasks.Gpui.Smoke.run([
+        Mix.Tasks.Hob.Smoke.run([
           "--endpoint",
           fake.file,
           "--secret",

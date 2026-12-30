@@ -1,6 +1,6 @@
-defmodule GPUI.TestSupport.DevServer.FakeInspector do
+defmodule Hob.TestSupport.DevServer.FakeInspector do
   @moduledoc false
-  # A stand-in for a running application's inspector endpoint (`GPUI.Inspector.Server`):
+  # A stand-in for a running application's inspector endpoint (`Hob.Inspector.Server`):
   # one JSON object per line each way, with a token, announced by an endpoint file. Each
   # request is sent to the owner as `{:inspector_request, cmd, args}` and answered by
   # `handler.(cmd, args)` (`{:ok, result}` or `{:error, message}`).
@@ -24,7 +24,7 @@ defmodule GPUI.TestSupport.DevServer.FakeInspector do
 
     file =
       Keyword.get_lazy(opts, :file, fn ->
-        Path.join(GPUI.Inspector.Server.directory(), "test-#{app}.json")
+        Path.join(Hob.Inspector.Server.directory(), "test-#{app}.json")
       end)
 
     File.mkdir_p!(Path.dirname(file))
