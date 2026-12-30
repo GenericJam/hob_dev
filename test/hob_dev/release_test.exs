@@ -269,7 +269,7 @@ defmodule HobDev.ReleaseTest do
       assert {:ok, _result} = Release.run(:windows, app, dist, options, copy(app))
       assert %{"Café Notes-Setup.exe" => installer} = contents(dist)
       assert installer != "earlier"
-      assert length(File.ls!(dist)) == 2
+      assert [_installer, _zip] = File.ls!(dist)
     end
   end
 
