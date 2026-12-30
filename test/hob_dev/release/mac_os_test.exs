@@ -534,6 +534,34 @@ defmodule HobDev.Release.MacOSTest do
       assert tree(out) == before
     end
 
+    test "replaces a bundle that can't be deleted, and keeps one that can't be moved", %{
+      app: app,
+      out: out,
+      tmp_dir: dir
+    } do
+      on_exit(fn -> System.cmd("chmod", ["-R", "u+w", dir]) end)
+      {:ok, bundle} = MacOS.package(app, out)
+      File.write!(Path.join(bundle, "Contents/old"), "")
+      File.chmod!(Path.join(bundle, "Contents"), 0o555)
+
+      assert MacOS.package(app, out) == {:ok, bundle}
+      refute File.exists?(Path.join(bundle, "Contents/old"))
+      assert File.ls!(out) == ["Sample Notes.app"]
+
+      # Moving a folder into another one changes its `..`, so it has to be writable itself.
+      before = tree(out)
+      File.chmod!(bundle, 0o555)
+      assert {:error, "Can't replace " <> _rest} = MacOS.package(app, out)
+      File.chmod!(bundle, 0o755)
+      assert tree(out) == before
+    end
+
+    test "says so when the output folder can't be made", %{app: app, tmp_dir: dir} do
+      file = Path.join(dir, "file")
+      File.write!(file, "")
+      assert {:error, "Can't make the folder " <> _rest} = MacOS.package(app, file)
+    end
+
     test "can take the icon from the bundle it replaces", %{app: app, out: out} do
       {:ok, bundle} = MacOS.package(app, out)
       icon = Path.join(app.icons_dir, "icon.icns")
@@ -900,6 +928,11 @@ defmodule HobDev.Release.MacOSToolsTest do
       assert MacOS.sign(context.app, context.bundle, "-") ==
                {:error, "codesign failed (exit 1):\nrefused: #{refused}"}
     end
+  end
+
+  test "sign/4 says when there is no app to sign", context do
+    missing = context.bundle <> ".old"
+    assert MacOS.sign(context.app, missing, "-") == {:error, "There is no app at #{missing}."}
   end
 
   test "sign/4 refuses a release built for another system", context do

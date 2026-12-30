@@ -11,6 +11,8 @@ defmodule HobDev.Release.MacOS do
   What can go wrong comes back as `{:error, sentence}`, to be shown to the person as it is.
   """
 
+  require Logger
+
   alias HobDev.Release.{App, MachO}
 
   @typedoc """
@@ -362,20 +364,47 @@ defmodule HobDev.Release.MacOS do
     # The property list only to check its input before anything is written.
     with {:ok, _plist} <- info_plist(app, options),
          :ok <- check_input(app),
-         :ok <- keep_apart(app, output_dir, bundle) do
-      File.mkdir_p!(output_dir)
-
+         :ok <- keep_apart(app, output_dir, bundle),
+         :ok <- make_folder(output_dir) do
       # Beside the bundle, so that putting it in place is a rename.
       in_temporary_dir(output_dir, fn dir ->
         paths = layout(app, dir)
 
-        with :ok <- assemble(app, paths, options) do
-          File.rm_rf!(bundle)
-          File.rename!(paths.bundle, bundle)
-          {:ok, bundle}
-        end
+        with :ok <- assemble(app, paths, options),
+             :ok <- put_in_place(paths.bundle, bundle, Path.join(dir, "replaced")),
+             do: {:ok, bundle}
       end)
     end
+  end
+
+  defp make_folder(dir) do
+    case File.mkdir_p(dir) do
+      :ok -> :ok
+      {:error, reason} -> {:error, "Can't make the folder #{dir}: #{:file.format_error(reason)}."}
+    end
+  end
+
+  # Only renames, so that neither bundle is ever there in part. Deleting the old one first could
+  # stop halfway, at a file that belongs to root for example, and leave none that works.
+  defp put_in_place(new, bundle, aside) do
+    case File.rename(bundle, aside) do
+      :ok ->
+        with {:error, _sentence} = error <- move(new, bundle) do
+          File.rename!(aside, bundle)
+          error
+        end
+
+      {:error, :enoent} ->
+        move(new, bundle)
+
+      {:error, reason} ->
+        {:error, "Can't replace #{bundle}: #{:file.format_error(reason)}."}
+    end
+  end
+
+  defp move(new, bundle) do
+    with {:error, reason} <- File.rename(new, bundle),
+         do: {:error, "Can't put the app at #{bundle}: #{:file.format_error(reason)}."}
   end
 
   defp check_input(app) do
@@ -611,6 +640,7 @@ defmodule HobDev.Release.MacOS do
     bundle = Path.expand(bundle)
 
     with {:ok, _path} <- find_tool("codesign"),
+         :ok <- check_bundle(bundle),
          {:ok, steps} <- signing_steps(bundle) do
       in_temporary_dir(System.tmp_dir!(), fn dir ->
         file = Path.join(dir, "entitlements.plist")
@@ -624,6 +654,10 @@ defmodule HobDev.Release.MacOS do
              do: {:ok, Enum.map(steps, & &1.path)}
       end)
     end
+  end
+
+  defp check_bundle(bundle) do
+    if File.dir?(bundle), do: :ok, else: {:error, "There is no app at #{bundle}."}
   end
 
   defp signing_steps(bundle) do
@@ -820,7 +854,17 @@ defmodule HobDev.Release.MacOS do
     try do
       fun.(dir)
     after
-      File.rm_rf!(dir)
+      # Raising here would hide what `fun` found, or turn its success into a failure.
+      with {:error, _reason, _file} <- File.rm_rf(dir),
+           {:error, reason, file} <- rm_read_only(dir) do
+        Logger.warning("#{dir} is left over: can't delete #{file}: #{:file.format_error(reason)}")
+      end
     end
+  end
+
+  # A release can hold folders nobody may write to, and so can its copy.
+  defp rm_read_only(dir) do
+    System.cmd("chmod", ["-R", "u+rwX", dir], stderr_to_stdout: true)
+    File.rm_rf(dir)
   end
 end
