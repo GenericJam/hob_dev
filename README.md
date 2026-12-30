@@ -6,7 +6,7 @@ hob_dev is to hob what mob_dev is to mob.
 
 ## Status
 
-**Only packaging has begun.** There is no package on Hex and no `mix hob.*` task to run.
+**Only packaging and pushing have begun.** There is no package on Hex and no `mix hob.*` task to run.
 
 - `HobDev.Release.MacOS` makes a macOS app bundle from a finished `mix release`, with the steps to
   sign, notarize and wrap it. It works on a Mac with a signature for that Mac only. **Signing for
@@ -15,13 +15,16 @@ hob_dev is to hob what mob_dev is to mob.
 - `HobDev.Release.Windows` makes a folder, a zip and an installer from a finished `mix release`. **It
   has not run on Windows yet**; see
   [docs/release-windows.md](https://github.com/GenericJam/hob_dev/blob/main/docs/release-windows.md).
+- `HobDev.Host` and `HobDev.Push` send changed modules into a running VM, between two programs on one
+  machine, tested on Linux. **They don't reach another machine:** the host refuses to listen on
+  anything but loopback until it is decided how a target trusts one.
 
 Nothing else described on this page is implemented here yet.
 
 - The tools hob_dev will inherit work today, under their old names, in the GPUI fork that hob starts
   from: [GenericJam/gpui, `apps/gpui_dev`](https://github.com/GenericJam/gpui/tree/carascan/apps/gpui_dev).
   They will be imported here and renamed.
-- Developing for three systems from one machine is a plan. None of it is built, there or here.
+- Developing for three systems from one machine is a plan, apart from pushing on one machine.
 - The order of work is in the [roadmap](https://github.com/GenericJam/hob/issues/1): the import is
   step 2, one machine for three systems is step 5.
 
@@ -66,7 +69,7 @@ These exist in `gpui_dev` today and are to be carried over:
 
 ## One machine, three systems
 
-Planned, and not built anywhere yet.
+Planned. The first part exists, on one machine only: see Status.
 
 You edit on one machine. Each other system you support, a real computer or a virtual machine, runs a
 small host program. It has to run inside the logged-in desktop session, because a program started
@@ -82,8 +85,9 @@ Compiled Elixir modules are the same on every system, which is what makes this p
 is not.** A change to Rust code, or to a dependency with a NIF, still has to be built for each
 system, on the target or in CI. Pushing modules doesn't replace that.
 
-How a target decides whom to accept code from isn't designed yet. It has to be settled before the
-host program exists, since its purpose is to run code it is sent.
+How a target decides whom to accept code from across a network is an open question. The
+[decision record](https://github.com/GenericJam/hob_dev/blob/main/decisions/2026-12-30-pushing-to-other-machines.md)
+has the choices.
 
 ## Commands
 

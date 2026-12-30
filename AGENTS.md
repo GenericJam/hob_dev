@@ -4,7 +4,8 @@ You're in **hob_dev**, the development tools for hob, a desktop UI framework for
 GPUI. Read this before changing anything.
 
 **Most of the library isn't here yet.** The packagers in `lib/hob_dev/release/` are the first part;
-their pages in `docs/` say what has never run on the system it is for. The rest arrives when
+their pages in `docs/` say what has never run on the system it is for. `HobDev.Host` and `HobDev.Push`
+send modules to a running VM, over loopback only. The rest arrives when
 `apps/gpui_dev` is imported from the GPUI fork (step 2 of the
 [roadmap](https://github.com/GenericJam/hob/issues/1)). Don't add modules, tasks or stubs to stand in
 for it. The README describes the goal; its Status section says what exists.
@@ -38,6 +39,13 @@ Know which one to edit before you change anything.
 - **`mix ci` doesn't test the Windows launcher.** After changing `priv/windows_launcher`, run
   `cargo test --locked` there, and `cargo check --locked --target x86_64-pc-windows-gnu` for the part
   that only Windows runs.
+
+- **Never load a damaged module, in a test or an experiment.** The VM doesn't check code: one changed
+  byte made it take 51 GB and took the owner's desktop down. Test that it is refused before loading.
+- Limit the memory of anything that could grow without bound: fuzzing, damaged input, deliberate
+  breaks that may loop.
+- **`HobDev.Host` listens on loopback only.** Don't add a way around that before the question in
+  `decisions/2026-12-30-pushing-to-other-machines.md` is answered.
 
 ## Verify effects, not exit codes
 
