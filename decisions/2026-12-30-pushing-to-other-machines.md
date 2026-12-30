@@ -24,7 +24,10 @@ What was looked at first:
   safely; after a push, the target's `module_info(:md5)` is compared with the local one; the version of
   Elixir is checked because a mismatch once cost hours; a tool stops only processes it started.
 - **`mob_pair`** pairs two apps with a QR code, or with a code of eight characters that a person types
-  (SRP-6a), then uses TLS 1.3 with both certificates pinned. The host asks its user to allow it.
+  (SRP-6a). The host asks its user to allow it. Between two phones it then uses TLS 1.3 with both
+  certificates pinned. A code lasts five minutes and five wrong tries, and at most eight callers that
+  haven't shown who they are, two from one address, are let in at a time. (From its README and
+  DECISIONS.md.)
 - **The inspector in the GPUI fork** listens on `127.0.0.1` only, and wants a random token from a file
   that only its user can read.
 
@@ -44,7 +47,8 @@ Tested on Linux, over loopback, with two BEAMs. Not tried on Windows or macOS.
 - Each side has an Ed25519 key in a certificate it signed itself, and is known by the certificate's
   SHA-256. Connections are TLS 1.3 only, and each side checks the other's certificate against the
   fingerprint it has. A key the host doesn't know is refused by TLS, before the host's own code reads
-  anything from it. Session resumption is off, because a resumed session shows no certificate.
+  anything from it, unless a pairing is open. Session resumption is off, because a resumed session shows
+  no certificate.
 - In TLS 1.3 a client is connected before the server has looked at its certificate. So `HobDev.Push`
   sends no module until the host has answered its first message.
 - The host opens a pairing when its caller asks, and returns a code with its address, its fingerprint
@@ -53,17 +57,24 @@ Tested on Linux, over loopback, with two BEAMs. Not tried on Windows or macOS.
   time, with the one for the key it saw in the handshake.
 - A pairing takes one machine and ends with it, after five wrong proofs, or after five minutes. The
   host handles proofs one at a time, so two that arrive together can't both win.
-- The key and the list of trusted machines are files made readable by their owner only from the first
-  moment, and put in place whole. If one is damaged, the host doesn't start and leaves it alone: a new
-  key would make it a stranger to every machine, and an empty list would forget them all.
-  On Windows the files take the access list of their directory instead.
+- The key is in a file, and each trusted machine is a small file of its own, named after its fingerprint.
+  They are made readable by their owner only from the first moment, and put in place whole. The host keeps
+  no copy of the list: it looks at the files for every connection and every request. So a machine that is
+  forgotten is refused at once, also on an open connection, and by every host that uses the directory.
+- The host doesn't start if its key is damaged, as a new one would make it a stranger to every machine. It
+  doesn't start either if others can read the key or write to the directory. On Windows none of that is
+  checked, and the files take the access list of their directory.
+- The key and the pairing's secret are kept in a form that no log format prints, as a crash writes down the
+  state it happened in.
 
 ### What someone who isn't trusted can do
 
-- Open a connection. There are 16 at most, and one is ended after ten seconds if it hasn't shown a
-  trusted key and compatible versions by then. So a program on the same machine can keep others out by
-  holding all 16, for as long as it goes on.
-- Send a TLS handshake of at most 16 KiB.
+- Open a connection. The host has 16 sockets at most besides the one it listens on. One is shut down after
+  ten seconds if it hasn't shown a trusted key and compatible versions by then, and a caller that was
+  turned away has one second more to hang up. So a program on the same machine can keep others out by
+  coming back for all 16, for as long as it goes on, but it can't use up the VM's sockets.
+- Send a TLS handshake, in which no message may be larger than 16 KiB. What a whole handshake can take was
+  not measured. A connection with 16 KB of an unfinished one took about 77 KiB of the host's memory.
 - While a pairing is open: send one message of at most 128 bytes, asking to be paired. Five wrong ones
   end the pairing.
 
@@ -84,9 +95,13 @@ Tested on Linux, over loopback, with two BEAMs. Not tried on Windows or macOS.
 - Two kinds stay out of that step. A loaded module that calls `:erlang.load_nif/2` keeps its old version.
   A module with an `@on_load` function is loaded after the others, and may fail. In both cases the
   development machine gets an error that names them, and what was loaded.
+- A push names the modules it was made for, by a hash of their list. If another push came in between, the
+  host refuses it and changes nothing. Otherwise two machines, or two terminals, could leave a mixture that
+  neither of them built.
 - If the connection is lost before the answer, the development machine is told that the result isn't
   known. The next push compares again and sends what is missing.
-- Pushed modules are in memory only. When the host stops they are gone, and the next push sends all.
+- Pushed modules are in the VM's memory only, and so is the list of them. Both stay when the host stops and
+  is started again in the same VM, and are gone when the VM stops. The next push then sends all.
 
 **What the hashes protect against, and what not.** The VM believes what it loads. Erlang has no check that
 a module's code is sound. While this was being tested, modules with one changed byte and a matching hash
@@ -97,8 +112,11 @@ trusted can still take the host down, by mistake or on purpose, and more than th
 No test may load a damaged module; the tests check that one is refused before that.
 
 **Atoms.** The VM never frees one, and stops when its table is full. Reading a message makes none; module
-names stay text. Loading makes atoms of a module's name and the names in it, as it has to. The host counts
-them first, in the module's own table, and refuses a push that could fill more than nine tenths of the VM's.
+names stay text. Loading makes atoms of the names in a module, as it has to. The host counts them first,
+each name once: those in the modules' tables, in their literals, and in what `module_info/1` returns. It
+refuses a push that could fill more than nine tenths of the VM's table. What isn't covered: atoms that a
+module's code makes when it runs, as `String.to_atom/1` does. Modules compiled by OTP 27 or earlier are
+refused, because they keep these names in another form.
 
 **What counts as changed.** A hash of the module without four parts: the syntax tree, the
 documentation, notes for the compiler, and names of private functions. The VM doesn't read any of
@@ -146,14 +164,17 @@ code; you enter it on the development machine, once per target.
   *macOS:* it asks if its firewall is on. *Linux:* one firewall rule, if there is a firewall.
 - The code is 126 characters, to be copied and pasted between machines. For typing, `mob_pair`'s eight
   characters and its SRP-6a could be taken over.
-- *Someone on the same network* sees that a host is there, can hold its connections and so delay a push,
+- *Someone on the same network* sees that a host is there, can hold its 16 connections and so delay a push,
   and can spoil a pairing that is open. They can't push. If there is a mistake in the code that runs
   before a key is trusted, theirs is a machine that runs what it is sent.
-- To build: the option, a limit of connections per address, and the short code if wanted.
+- To build: the option, a limit of connections per address as `mob_pair` has, the question to the person at
+  the target whether to allow it, and the short code if wanted.
 
 ### 2. SSH, and the target listens on loopback for good
 
-The development machine opens an SSH tunnel to the target. Whoever can log in there can push.
+The development machine opens an SSH tunnel to the target. Whoever can log in there can reach the host, and
+is then paired with a code as now. Whoever can log in as the user the host runs as needs no code: the files
+that say who is trusted are theirs to change.
 
 - *Windows:* an administrator installs and starts the OpenSSH server, and adds your key. For an
   administrator's account the key goes in a separate file with its own permissions. *macOS:* turn on

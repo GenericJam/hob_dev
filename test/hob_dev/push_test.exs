@@ -463,6 +463,22 @@ defmodule HobDev.PushTest do
     Task.await_many(callers, 60_000)
   end
 
+  # OTP alone would keep it for five seconds, and a stranger would hold a place that much longer.
+  test "a caller that is turned away and stays has a second to hang up", %{vm: vm} = context do
+    Push.close(context.connection)
+    sockets = fn -> Target.call(vm, Probe, :count_sockets, []) end
+    wait_until(fn -> sockets.() == 1 end)
+
+    hold = [:binary, active: false, exit_on_close: false]
+    {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, context.target.port, hold)
+    :ok = :gen_tcp.send(socket, "GET / HTTP/1.1\r\n\r\n")
+    assert {:ok, <<21, _alert::binary>>} = :gen_tcp.recv(socket, 0, 30_000)
+
+    {microseconds, _done} = :timer.tc(fn -> wait_until(fn -> sockets.() == 1 end) end)
+    assert microseconds < 4_000_000
+    :gen_tcp.close(socket)
+  end
+
   # Until the task is done.
   defp most_sockets(vm, task, most) do
     most = max(most, Target.call(vm, Probe, :count_sockets, []))
