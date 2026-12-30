@@ -2,7 +2,8 @@ defmodule HobDev.Release.WindowsTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  alias HobDev.Release.App
+  import HobDev.Release.TestSupport
+
   alias HobDev.Release.Windows
 
   @moduletag :tmp_dir
@@ -14,15 +15,15 @@ defmodule HobDev.Release.WindowsTest do
 
   # As much of a release built on Windows as staging looks at, with the real elixir.bat.
   setup %{tmp_dir: tmp} do
-    release = Path.join(tmp, "rel/my_notes")
+    release = Path.join(tmp, "rel/sample_notes")
 
-    write(release, %{
+    write_tree!(release, %{
       "releases/start_erl.data" => "17.0 1.2.3",
       "releases/1.2.3/env.bat" => "@echo off\nrem the app's own\n",
       "releases/1.2.3/vm.args" => "+Q 65536\n",
       "releases/1.2.3/elixir.bat" =>
         File.read!(Application.app_dir(:elixir, "../../bin/elixir.bat")),
-      "bin/my_notes.bat" => "start",
+      "bin/sample_notes.bat" => "start",
       "erts-17.0/bin/erl.exe" => program(@unsigned),
       "erts-17.0/bin/beam.smp.dll" => "beam",
       "erts-17.0/bin/beam.smp.pdb" => "symbols",
@@ -30,7 +31,7 @@ defmodule HobDev.Release.WindowsTest do
       "erl_crash.dump" => "from trying it here"
     })
 
-    write(tmp, %{
+    write_tree!(tmp, %{
       "icons/icon.ico" => "icon",
       "hob_launcher.exe" => program("launcher"),
       "crt/msvcp140.dll" => "1",
@@ -38,29 +39,18 @@ defmodule HobDev.Release.WindowsTest do
       "crt/vcruntime140_1.dll" => "3"
     })
 
-    app = %App{
-      name: "Café Notes",
-      otp_app: "my_notes",
-      version: "1.2.3",
-      identifier: "com.example.my-notes",
-      publisher: "Example Co",
-      release_dir: release,
-      icons_dir: Path.join(tmp, "icons")
-    }
+    app =
+      sample_app(
+        name: "Café Notes",
+        release_dir: release,
+        icons_dir: Path.join(tmp, "icons")
+      )
 
     {:ok,
      app: app,
      folder: Path.join(tmp, "dist/Café Notes"),
      launcher: Path.join(tmp, "hob_launcher.exe"),
      crt: Path.join(tmp, "crt")}
-  end
-
-  defp write(root, files) do
-    for {name, contents} <- files do
-      path = Path.join(root, name)
-      File.mkdir_p!(Path.dirname(path))
-      File.write!(path, contents)
-    end
   end
 
   # A program's header as far as the entry that points at its signature, then `rest`.
@@ -96,11 +86,11 @@ defmodule HobDev.Release.WindowsTest do
       assert Enum.sort(Map.keys(staged)) == [
                "Café Notes.exe",
                "Café Notes.ico",
-               "bin/my_notes.bat",
+               "bin/sample_notes.bat",
                "erts-17.0/bin/beam.smp.dll",
                "erts-17.0/bin/erl.exe",
                "erts-17.0/bin/msvcp140.dll",
-               "erts-17.0/bin/my_notes.exe",
+               "erts-17.0/bin/sample_notes.exe",
                "erts-17.0/bin/vcruntime140.dll",
                "erts-17.0/bin/vcruntime140_1.dll",
                "launcher.cfg",
@@ -111,8 +101,8 @@ defmodule HobDev.Release.WindowsTest do
                "releases/start_erl.data"
              ]
 
-      assert staged["erts-17.0/bin/my_notes.exe"] == before["erts-17.0/bin/erl.exe"]
-      assert staged["releases/1.2.3/elixir.bat"] =~ "my_notes.exe"
+      assert staged["erts-17.0/bin/sample_notes.exe"] == before["erts-17.0/bin/erl.exe"]
+      assert staged["releases/1.2.3/elixir.bat"] =~ "sample_notes.exe"
       assert staged["releases/1.2.3/env.bat"] =~ ~r/DISTRIBUTION=none.*the app's own/s
       assert staged["releases/1.2.3/vm.args"] == "+Q 65536\n"
       assert contents(app.release_dir) == before
@@ -120,7 +110,9 @@ defmodule HobDev.Release.WindowsTest do
 
     test "a link in the release is followed, not cleaned out at its other end", context do
       %{app: app, folder: folder, tmp_dir: tmp} = context
-      write(tmp, %{"elsewhere/helper.pdb" => "precious", "elsewhere/helper.exe" => "helper"})
+
+      write_tree!(tmp, %{"elsewhere/helper.pdb" => "precious", "elsewhere/helper.exe" => "helper"})
+
       File.ln_s!(Path.join(tmp, "elsewhere"), Path.join(app.release_dir, "lib/notes-1.2.3/priv"))
 
       assert Windows.stage(app, folder, context.launcher, context.crt) == :ok
@@ -135,12 +127,12 @@ defmodule HobDev.Release.WindowsTest do
       stage = fn folder -> Windows.stage(app, folder, context.launcher, context.crt) end
 
       assert stage.(folder) == :ok
-      write(folder, %{"lib/notes-1.2.2/ebin/Elixir.Old.beam" => "stale"})
+      write_tree!(folder, %{"lib/notes-1.2.2/ebin/Elixir.Old.beam" => "stale"})
       assert stage.(folder) == :ok
       refute File.exists?(Path.join(folder, "lib/notes-1.2.2"))
 
       documents = Path.join(context.tmp_dir, "documents")
-      write(documents, %{"thesis.txt" => "years of work"})
+      write_tree!(documents, %{"thesis.txt" => "years of work"})
       assert {:error, message} = stage.(documents)
       assert message =~ "holds something else"
       assert contents(documents) == %{"thesis.txt" => "years of work"}
@@ -154,7 +146,7 @@ defmodule HobDev.Release.WindowsTest do
             app.release_dir,
             Path.join(app.release_dir, "dist"),
             Path.dirname(app.release_dir),
-            Path.join(tmp, "other/../rel/MY_NOTES")
+            Path.join(tmp, "other/../rel/SAMPLE_NOTES")
           ] do
         assert {:error, message} = Windows.stage(app, folder, context.launcher, context.crt)
         assert message =~ "overlap"
@@ -179,12 +171,12 @@ defmodule HobDev.Release.WindowsTest do
       assert refused.(%{app | name: "\n"}) =~ "name"
       assert refused.(%{app | icons_dir: "/nowhere"}) =~ "missing: /nowhere/icon.ico"
 
-      write(app.release_dir, %{"erts-17.0/bin/my_notes.exe" => "taken"})
-      assert refused.(app) =~ "my_notes.exe already"
-      File.rm!(in_release.("erts-17.0/bin/my_notes.exe"))
+      write_tree!(app.release_dir, %{"erts-17.0/bin/sample_notes.exe" => "taken"})
+      assert refused.(app) =~ "sample_notes.exe already"
+      File.rm!(in_release.("erts-17.0/bin/sample_notes.exe"))
 
-      File.rm!(in_release.("bin/my_notes.bat"))
-      assert refused.(app) =~ "missing: " <> in_release.("bin/my_notes.bat")
+      File.rm!(in_release.("bin/sample_notes.bat"))
+      assert refused.(app) =~ "missing: " <> in_release.("bin/sample_notes.bat")
 
       File.rm!(in_release.("erts-17.0/bin/erl.exe"))
       assert refused.(app) =~ "not a Windows release"
@@ -199,10 +191,10 @@ defmodule HobDev.Release.WindowsTest do
       room = 259 - 9 - 20 - 24 - 11 - 6
       longest = "lib/x/" <> String.duplicate("a", room)
 
-      write(app.release_dir, %{longest => ""})
+      write_tree!(app.release_dir, %{longest => ""})
       assert Windows.stage(app, context.folder, context.launcher, context.crt) == :ok
 
-      write(app.release_dir, %{(longest <> "b") => ""})
+      write_tree!(app.release_dir, %{(longest <> "b") => ""})
 
       assert {:error, message} =
                Windows.stage(app, context.folder, context.launcher, context.crt)
@@ -227,7 +219,7 @@ defmodule HobDev.Release.WindowsTest do
   describe "brand/3" do
     setup context do
       :ok = Windows.stage(context.app, context.folder, context.launcher, context.crt)
-      {:ok, program: Path.join(context.folder, "erts-17.0/bin/my_notes.exe")}
+      {:ok, program: Path.join(context.folder, "erts-17.0/bin/sample_notes.exe")}
     end
 
     # Writes its arguments beside itself, and the name into the program as Windows stores text.
@@ -324,7 +316,7 @@ defmodule HobDev.Release.WindowsTest do
 
   describe "sign/2" do
     test "passes the path as one argument and checks for the signature", context do
-      file = Path.join(context.tmp_dir, "My Notes; exit 1.exe")
+      file = Path.join(context.tmp_dir, "Sample Notes; exit 1.exe")
       signed = Path.join(context.tmp_dir, "signed.exe")
       File.write!(file, program(@unsigned))
       File.write!(signed, program("signed", 64))

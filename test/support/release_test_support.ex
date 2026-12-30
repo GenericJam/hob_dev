@@ -1,13 +1,13 @@
 defmodule HobDev.Release.TestSupport do
-  @moduledoc "Hand-made Mach-O files, releases and apps for the macOS packager's tests."
+  @moduledoc "Hand-made apps, releases, names and Mach-O files for the packagers' tests."
 
   use ExUnitProperties
 
   alias HobDev.Release.App
 
-  # A test that reads plists makes xmerl reachable with Mix.ensure_application!/1. Nothing in
+  # A test that reads XML makes xmerl reachable with Mix.ensure_application!/1. Nothing in
   # hob_dev itself needs it.
-  @compile {:no_warn_undefined, [:xmerl_scan, :xmerl_lib]}
+  @compile {:no_warn_undefined, [:xmerl_scan, :xmerl_lib, :xmerl_xpath]}
 
   @cpus %{x86_64: 0x01000007, arm64: 0x0100000C, i386: 7}
   @file_types %{object: 1, executable: 2, dylib: 6, bundle: 8, dsym: 10}
@@ -88,8 +88,7 @@ defmodule HobDev.Release.TestSupport do
   @doc "Reads a property list with xmerl. A dictionary becomes a map."
   @spec read_plist!(String.t()) :: term()
   def read_plist!(xml) do
-    {document, []} = :xmerl_scan.string(:binary.bin_to_list(xml), quiet: true)
-    {:plist, _attributes, content} = :xmerl_lib.simplify_element(document)
+    {:plist, _attributes, content} = xml |> read_xml!() |> :xmerl_lib.simplify_element()
     [value] = elements(content)
     plist_value(value)
   end
@@ -111,7 +110,43 @@ defmodule HobDev.Release.TestSupport do
 
   defp text(content), do: content |> Enum.concat() |> List.to_string()
 
-  @doc "Names with the characters that break quoting, escaping and paths."
+  @doc "Reads XML with xmerl, which raises if it is malformed."
+  @spec read_xml!(String.t()) :: tuple()
+  def read_xml!(xml) do
+    {root, []} = :xmerl_scan.string(:binary.bin_to_list(xml), quiet: true)
+    root
+  end
+
+  @doc "The texts or attribute values that an XPath finds."
+  @spec xml_values(tuple(), String.t()) :: [String.t()]
+  def xml_values(root, path) do
+    for found <- :xmerl_xpath.string(String.to_charlist(path), root) do
+      value =
+        case found do
+          {:xmlAttribute, _, _, _, _, _, _, _, value, _} -> value
+          {:xmlText, _, _, _, value, _} -> value
+        end
+
+      List.to_string(value)
+    end
+  end
+
+  @doc """
+  What an XML parser gives back for `text`: without the characters XML can't hold, and with every
+  line ending a line feed.
+  """
+  @spec representable(String.t()) :: String.t()
+  def representable(text) do
+    text = text |> String.replace_invalid("") |> String.replace(["\r\n", "\r"], "\n")
+
+    for <<char::utf8 <- text>>,
+        char in [?\t, ?\n] or
+          (char >= 0x20 and char not in 0xD800..0xDFFF and char not in [0xFFFE, 0xFFFF]),
+        into: "",
+        do: <<char::utf8>>
+  end
+
+  @doc "Text with the characters that break quoting, escaping and paths."
   @spec awkward_text() :: StreamData.t(String.t())
   def awkward_text do
     one_of([
@@ -139,5 +174,49 @@ defmodule HobDev.Release.TestSupport do
       ]),
       binary(max_length: 40)
     ])
+  end
+
+  # What means something to cmd.exe, PowerShell, Inno Setup, Pascal, XML or a file system.
+  @awkward ~w({ } {{ }} {# {#emit # ; " "" ' '' ’ “ & && ^ % %PATH% ! $ ` < > ]]> &amp; / \\ : * ?) ++
+             ~w(| . .. ~ = \( \)) ++
+             ["{app}", "\\ ", "CON", "nul.txt", "é", "日本", "😀", " "]
+
+  @doc "One line of text somebody could call an app or a company."
+  @spec one_line_text() :: StreamData.t(String.t())
+  def one_line_text do
+    [member_of(@awkward), string(:alphanumeric, max_length: 4), string(:printable, length: 1)]
+    |> one_of()
+    |> list_of(min_length: 1, max_length: 12)
+    |> map(&Enum.join/1)
+    |> filter(&(String.trim(&1) != "" and not (&1 =~ ~r/[\p{Cc}\p{Zl}\p{Zp}]/u)))
+  end
+
+  @spec identifier() :: StreamData.t(String.t())
+  def identifier do
+    string([?a..?z, ?0..?9], min_length: 1, max_length: 12)
+    |> list_of(min_length: 2, max_length: 4)
+    |> map(&Enum.join(&1, "."))
+  end
+
+  @doc "An app every packager takes, with awkward names."
+  @spec app() :: StreamData.t(App.t())
+  def app do
+    # com1 and lpt1 are the only names reserved on Windows that are this long.
+    otp_app =
+      {string(?a..?z, length: 1), string([?a..?z, ?0..?9, ?_], min_length: 3, max_length: 20)}
+      |> map(fn {first, rest} -> first <> rest end)
+      |> filter(&(not String.match?(&1, ~r/\A(com|lpt)[1-9]\z/)))
+
+    number = one_of([integer(0..20), integer(0..65_535)])
+
+    version =
+      map({number, number, number, member_of(["", "-rc.1", "-alpha.2+build.99", "+abc123"])}, fn
+        {major, minor, patch, rest} -> "#{major}.#{minor}.#{patch}#{rest}"
+      end)
+
+    [name: one_line_text(), publisher: one_line_text(), otp_app: otp_app, version: version]
+    |> Keyword.merge(identifier: identifier(), description: string(:printable, max_length: 40))
+    |> fixed_map()
+    |> map(&(&1 |> Map.to_list() |> sample_app()))
   end
 end

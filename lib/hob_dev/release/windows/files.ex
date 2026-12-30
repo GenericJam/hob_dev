@@ -4,7 +4,7 @@ defmodule HobDev.Release.Windows.Files do
   touches the disk; `HobDev.Release.Windows` does.
   """
 
-  alias HobDev.Release.App
+  alias HobDev.Release.{App, XML}
 
   # A file with one of these names, whatever its extension, is a device to Windows.
   @devices ~w(CON PRN AUX NUL) ++
@@ -405,14 +405,14 @@ defmodule HobDev.Release.Windows.Files do
   end
 
   defp manifest(app, version, publisher, opts) do
-    exe = xml(file_name(app))
-    name = xml(app.name)
+    exe = XML.escape(file_name(app))
+    name = XML.escape(app.name)
 
     # Device capabilities have to come last.
     capabilities =
-      Enum.map(opts[:capabilities], &~s(<Capability Name="#{xml(&1)}" />)) ++
+      Enum.map(opts[:capabilities], &~s(<Capability Name="#{XML.escape(&1)}" />)) ++
         [~s(<rescap:Capability Name="runFullTrust" />)] ++
-        Enum.map(opts[:device_capabilities], &~s(<DeviceCapability Name="#{xml(&1)}" />))
+        Enum.map(opts[:device_capabilities], &~s(<DeviceCapability Name="#{XML.escape(&1)}" />))
 
     """
     <?xml version="1.0" encoding="utf-8"?>
@@ -423,12 +423,12 @@ defmodule HobDev.Release.Windows.Files do
       IgnorableNamespaces="uap rescap">
       <Identity
         Name="#{opts[:identity_name]}"
-        Publisher="#{xml(publisher)}"
+        Publisher="#{XML.escape(publisher)}"
         Version="#{version}"
         ProcessorArchitecture="x64" />
       <Properties>
         <DisplayName>#{name}</DisplayName>
-        <PublisherDisplayName>#{xml(opts[:publisher_name])}</PublisherDisplayName>
+        <PublisherDisplayName>#{XML.escape(opts[:publisher_name])}</PublisherDisplayName>
         <Logo>Assets\\StoreLogo.png</Logo>
       </Properties>
       <Dependencies>
@@ -441,7 +441,7 @@ defmodule HobDev.Release.Windows.Files do
         <Application Id="App" Executable="#{exe}.exe" EntryPoint="Windows.FullTrustApplication">
           <uap:VisualElements
             DisplayName="#{name}"
-            Description="#{xml(description(app))}"
+            Description="#{XML.escape(description(app))}"
             BackgroundColor="transparent"
             Square150x150Logo="Assets\\Square150x150Logo.png"
             Square44x44Logo="Assets\\Square44x44Logo.png">
@@ -462,13 +462,5 @@ defmodule HobDev.Release.Windows.Files do
       [] -> name
       words -> Enum.join(words, " ")
     end
-  end
-
-  defp xml(text) do
-    text
-    |> String.replace("&", "&amp;")
-    |> String.replace("<", "&lt;")
-    |> String.replace(">", "&gt;")
-    |> String.replace("\"", "&quot;")
   end
 end
