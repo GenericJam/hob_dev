@@ -101,6 +101,9 @@ defmodule Mix.Tasks.Hob.ReleaseTest do
     assert output =~ "The app's identity/0 is invalid: application identity id must be"
     assert output =~ "There is no hob.exs"
 
+    # Mix can miss a file that changes again within the second.
+    File.rm_rf!(Path.join(root, "_build"))
+
     other =
       @identity |> String.replace("SampleNotes", "Other") |> String.replace(@id, "org.other")
 
