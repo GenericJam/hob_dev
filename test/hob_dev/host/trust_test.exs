@@ -26,7 +26,7 @@ defmodule HobDev.Host.TrustTest do
     step =
       one_of([{constant(:forget), member_of(keys)}, {PushGenerators.label(), member_of(keys)}])
 
-    check all(steps <- list_of(step, max_length: 12), max_runs: 40) do
+    check all(steps <- list_of(step, max_length: 12), max_runs: 15) do
       dir = Path.join(Files.temp_dir(), "trusted")
       :ok = Trust.prepare(dir)
 

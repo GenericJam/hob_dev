@@ -455,17 +455,20 @@ defmodule HobDev.HostTest do
       end)
     end
 
-    test "leaves no crash in the log when it is gone right after the handshake", %{dir: dir} do
+    test "leaves no crash in the log when it breaks off right after the handshake", %{dir: dir} do
       host = start(dir)
       _code = Host.open_pairing(host)
       port = Host.port(host)
+      stranger = Identity.generate()
 
       log =
         capture_log(fn ->
-          for _nth <- 1..300 do
-            {:ok, tls} = Wire.connect(port, Identity.generate(), linger: {true, 0})
-            :ssl.close(tls)
-          end
+          1..600
+          |> Task.async_stream(fn _nth -> break_off(port, stranger) end,
+            max_concurrency: @connections,
+            timeout: 60_000
+          )
+          |> Stream.run()
         end)
 
       refute log =~ "terminating"
@@ -688,6 +691,16 @@ defmodule HobDev.HostTest do
       Process.sleep(5)
       wait_until(condition)
     end
+  end
+
+  # Right behind the handshake comes something that isn't TLS, so the host's side of the connection may be
+  # gone by the time the host looks at it.
+  defp break_off(port, identity) do
+    socket = tcp(port)
+    options = Identity.tls_options(identity, fn _any -> true end)
+    {:ok, _tls} = :ssl.connect(socket, options, 30_000)
+    :gen_tcp.send(socket, <<23, 3, 3, 20::16, 0::160>>)
+    :gen_tcp.close(socket)
   end
 
   # Runs a test in which something has to be done before the host's clock runs out. On a machine that is
