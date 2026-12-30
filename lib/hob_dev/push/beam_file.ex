@@ -13,19 +13,26 @@ defmodule HobDev.Push.BeamFile do
   # With the two that are read here, the chunks every module has.
   @also_needed ["Code", "ExpT", "StrT"]
 
+  # Where the VM finds terms in a module, besides its literals.
+  @terms ["Attr", "CInf", "Meta"]
+
   # In characters. The VM raises when asked for a longer one.
   @longest_atom 255
 
   @doc """
-  The module's `name`, its `chunks` by their four letters, how many `atoms` loading it can add, and
+  The module's `name`, its `chunks` by their four letters, the names of the `atoms` it brings, and
   whether it is `native?`: whether it calls `:erlang.load_nif/2`.
+
+  The atoms are those in its table, in its literals, and in what `module_info/1` returns. Atoms that its
+  code makes when it runs can't be known. Modules compiled by OTP 27 or earlier, which wrote the table
+  and the literals in another way, are an error.
   """
   @spec read(binary()) ::
           {:ok,
            %{
              name: String.t(),
              chunks: %{String.t() => binary()},
-             atoms: pos_integer(),
+             atoms: MapSet.t(String.t()),
              native?: boolean()
            }}
           | {:error, :not_a_module}
@@ -33,9 +40,11 @@ defmodule HobDev.Push.BeamFile do
     with {:ok, chunks} <- chunks(rest, %{}),
          %{"AtU8" => <<count::signed-32, table::binary>>, "ImpT" => imports} <- chunks,
          true <- Enum.all?(@also_needed, &is_map_key(chunks, &1)),
-         {:ok, [name | _names] = atoms} <- atoms(table, count, []),
-         {:ok, native?} <- calls_load_nif(imports, atoms) do
-      {:ok, %{name: name, chunks: chunks, atoms: length(atoms), native?: native?}}
+         {:ok, [name | _names] = table} <- atoms(table, -count, []),
+         {:ok, native?} <- calls_load_nif(imports, table),
+         {:ok, literals} <- literals(chunks["LitT"]),
+         {:ok, atoms} <- atoms_in(literals ++ terms(chunks), MapSet.new(table)) do
+      {:ok, %{name: name, chunks: chunks, atoms: atoms, native?: native?}}
     else
       _damaged -> {:error, :not_a_module}
     end
@@ -62,18 +71,14 @@ defmodule HobDev.Push.BeamFile do
 
   defp chunks(_damaged, _chunks), do: :error
 
-  # OTP 28 and later write the number of atoms as a negative one, and lengths that can take two
-  # bytes. Modules compiled by an earlier release still load.
+  # A length of up to 15 bytes takes one byte, a longer one two.
   defp atoms(<<>>, 0, atoms), do: {:ok, Enum.reverse(atoms)}
 
-  defp atoms(<<size::4, 0::1, _tag::3, rest::binary>>, count, atoms) when count < 0,
-    do: atom(rest, size, count + 1, atoms)
-
-  defp atoms(<<high::3, 1::2, _tag::3, low, rest::binary>>, count, atoms) when count < 0,
-    do: atom(rest, high * 256 + low, count + 1, atoms)
-
-  defp atoms(<<size, rest::binary>>, count, atoms) when count > 0,
+  defp atoms(<<size::4, 0::1, _tag::3, rest::binary>>, count, atoms) when count > 0,
     do: atom(rest, size, count - 1, atoms)
+
+  defp atoms(<<high::3, 1::2, _tag::3, low, rest::binary>>, count, atoms) when count > 0,
+    do: atom(rest, high * 256 + low, count - 1, atoms)
 
   defp atoms(_damaged, _count, _atoms), do: :error
 
@@ -102,4 +107,93 @@ defmodule HobDev.Push.BeamFile do
   end
 
   defp calls_load_nif(_damaged, _atoms), do: :error
+
+  defp literals(nil), do: {:ok, []}
+  defp literals(<<0::32, count::32, table::binary>>), do: literals(table, count, [])
+  defp literals(_older_or_damaged), do: :error
+
+  defp literals(<<>>, 0, literals), do: {:ok, literals}
+
+  defp literals(<<size::32, literal::binary-size(size), rest::binary>>, count, literals)
+       when count > 0,
+       do: literals(rest, count - 1, [literal | literals])
+
+  defp literals(_damaged, _count, _literals), do: :error
+
+  defp terms(chunks), do: for(id <- @terms, term = chunks[id], term != "", do: term)
+
+  defp atoms_in(terms, atoms) do
+    Enum.reduce_while(terms, {:ok, atoms}, fn term, {:ok, atoms} ->
+      with <<131, term::binary>> <- term,
+           {:ok, atoms} <- walk(term, 1, atoms) do
+        {:cont, {:ok, atoms}}
+      else
+        _damaged -> {:halt, :error}
+      end
+    end)
+  end
+
+  # Through a term as `:erlang.term_to_binary/1` writes it, collecting the names of its atoms. The number
+  # is of the terms still to come: a list adds its elements to it and the walk goes on, so a deep term
+  # needs no more memory than a flat one, and a number that isn't true runs out of bytes.
+  defp walk(<<>>, 0, atoms), do: {:ok, atoms}
+
+  defp walk(<<tag, rest::binary>>, count, atoms) when count > 0 do
+    case {tag, rest} do
+      {?w, <<size, name::binary-size(size), rest::binary>>} ->
+        walk(rest, count - 1, MapSet.put(atoms, name))
+
+      {?v, <<size::16, name::binary-size(size), rest::binary>>} ->
+        walk(rest, count - 1, MapSet.put(atoms, name))
+
+      {?a, <<_integer, rest::binary>>} ->
+        walk(rest, count - 1, atoms)
+
+      {?b, <<_integer::32, rest::binary>>} ->
+        walk(rest, count - 1, atoms)
+
+      {?n, <<size, _sign, _big::binary-size(size), rest::binary>>} ->
+        walk(rest, count - 1, atoms)
+
+      {?o, <<size::32, _sign, _big::binary-size(size), rest::binary>>} ->
+        walk(rest, count - 1, atoms)
+
+      {?F, <<_float::64, rest::binary>>} ->
+        walk(rest, count - 1, atoms)
+
+      {?j, rest} ->
+        walk(rest, count - 1, atoms)
+
+      {?k, <<size::16, _bytes::binary-size(size), rest::binary>>} ->
+        walk(rest, count - 1, atoms)
+
+      {?m, <<size::32, _bytes::binary-size(size), rest::binary>>} ->
+        walk(rest, count - 1, atoms)
+
+      {?M, <<size::32, _bits, _bytes::binary-size(size), rest::binary>>} ->
+        walk(rest, count - 1, atoms)
+
+      {?h, <<size, rest::binary>>} ->
+        walk(rest, count - 1 + size, atoms)
+
+      {?i, <<size::32, rest::binary>>} ->
+        walk(rest, count - 1 + size, atoms)
+
+      # A list has its tail after its elements, a map a key and a value each time, and a function of
+      # another module that module, its name and its arity.
+      {?l, <<size::32, rest::binary>>} ->
+        walk(rest, count + size, atoms)
+
+      {?t, <<size::32, rest::binary>>} ->
+        walk(rest, count - 1 + 2 * size, atoms)
+
+      {?q, rest} ->
+        walk(rest, count + 2, atoms)
+
+      _damaged ->
+        :error
+    end
+  end
+
+  defp walk(_damaged, _count, _atoms), do: :error
 end

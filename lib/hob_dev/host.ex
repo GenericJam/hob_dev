@@ -8,28 +8,26 @@ defmodule HobDev.Host do
     a network isn't settled; `decisions/2026-12-30-pushing-to-other-machines.md` has the choices.
   - Both sides of a connection show a key (TLS 1.3). A key this host doesn't know is refused in the
     handshake, unless a pairing is open. Then it may send one message of at most 128 bytes, asking
-    to be paired (`HobDev.Host.Trust`).
-  - At most 16 connections are open at a time, and one has 10 seconds to show that it is trusted
+    to be paired (`HobDev.Host.Pairing`).
+  - At most 16 sockets are open at a time, and a caller has 10 seconds to show that it is trusted
     (`HobDev.Host.Connection`).
 
   A trusted machine can run any code here, as the user this program runs as. What is checked after
   that is for its own good: the versions, and the whole push before any of it is loaded
   (`HobDev.Host.Loader`).
 
-  Pushes are taken one at a time. What was pushed is in the VM's memory only and is gone when it stops.
+  Pushes are taken one at a time. What was pushed is in the VM's memory only: it stays when the host stops
+  and is gone when the VM does.
   """
 
   use GenServer
 
-  alias HobDev.Host.{Connection, Loader, Trust}
+  alias HobDev.Host.{Connection, Loader, Pairing, Trust}
   alias HobDev.Push.{Identity, PairingCode, Version}
 
   @connections 16
   @time_to_authenticate 10_000
   @send_timeout 30_000
-
-  # Large enough for a handshake with certificates of the kind used here, which are under 300 bytes.
-  @max_handshake 16 * 1024
 
   @type option ::
           {:dir, Path.t()}
@@ -41,8 +39,9 @@ defmodule HobDev.Host do
   @doc """
   Starts the host.
 
-  - `:dir` (required): the directory for its key and the keys it trusts. Both files are made when
-    needed. If one is damaged the host doesn't start.
+  - `:dir` (required): the directory for its key and the keys it trusts, made if it isn't there. Several
+    hosts may use one: they have the same key and trust the same machines. The host doesn't start if the
+    key is damaged, if others can read it, or if others can write to the directory.
   - `:ip`: the loopback address to listen on, `{127, 0, 0, 1}` if not given.
   - `:port`: the port; any free one if not given.
   - `:native`: the native library the app on this machine was built with.
@@ -64,12 +63,12 @@ defmodule HobDev.Host do
   def open_pairing(host), do: GenServer.call(host, :open_pairing)
 
   @doc "The machines this host takes code from: their fingerprints, and the names they gave."
-  @spec peers(GenServer.server()) :: %{String.t() => String.t()}
+  @spec peers(GenServer.server()) :: {:ok, %{String.t() => String.t()}} | {:error, File.posix()}
   def peers(host), do: GenServer.call(host, :peers)
 
   @doc """
-  Stops taking code from a machine, also on a connection it has open. An error means that this
-  couldn't be written down, and holds only until the host stops.
+  Stops taking code from a machine, also on a connection it has open, and by every host that uses the same
+  directory. An error means that the machine is still trusted.
   """
   @spec forget(GenServer.server(), String.t()) :: :ok | {:error, File.posix()}
   def forget(host, fingerprint), do: GenServer.call(host, {:forget, fingerprint})
@@ -89,19 +88,22 @@ defmodule HobDev.Host do
     {:ok, _started} = Application.ensure_all_started(:ssl)
     Process.flag(:trap_exit, true)
     dir = Keyword.fetch!(options, :dir)
-    trust_path = Path.join(dir, "trusted.json")
-    table = :ets.new(__MODULE__, [:protected, read_concurrency: true])
+    trust_dir = Path.join(dir, "trusted")
 
     with :ok <- check_loopback(options[:ip]),
+         :ok <- Trust.prepare(dir),
+         :ok <- Trust.prepare(trust_dir),
          {:ok, identity} <- Identity.load_or_create(Path.join(dir, "identity.json")),
-         {:ok, trust} <- Trust.load(trust_path),
-         {:ok, listener, port} <- listen(options[:ip], options[:port], identity, table) do
-      Trust.publish(trust, table)
+         {:ok, listener, port} <- listen(options[:ip], options[:port]) do
+      table = :ets.new(__MODULE__, [:protected, read_concurrency: true])
+      Connection.publish(table, nil)
 
       connection = %Connection{
         host: self(),
         listener: listener,
-        trust: table,
+        identity: identity,
+        trust_dir: trust_dir,
+        pairing: table,
         version: Version.current(options[:native]),
         time_to_authenticate: options[:time_to_authenticate]
       }
@@ -109,10 +111,7 @@ defmodule HobDev.Host do
       {:ok,
        %{
          address: {options[:ip], port},
-         identity: identity,
-         trust: trust,
-         trust_path: trust_path,
-         manifest: %{},
+         pairing: nil,
          connection: connection,
          connections: MapSet.new(1..@connections, fn _nth -> start_connection(connection) end)
        }}
@@ -127,26 +126,22 @@ defmodule HobDev.Host do
   defp check_loopback({0, 0, 0, 0, 0, 0, 0, 1}), do: :ok
   defp check_loopback(address), do: {:error, {:not_loopback, address}}
 
-  defp listen(ip, port, identity, table) do
-    trusted? = &(Trust.role(table, &1, now()) != :unknown)
-
-    options =
-      Identity.tls_options(identity, trusted?) ++
-        [
-          :binary,
-          ip: ip,
-          active: false,
-          nodelay: true,
-          reuseaddr: true,
-          fail_if_no_peer_cert: true,
-          max_handshake_size: @max_handshake,
-          send_timeout: @send_timeout,
-          send_timeout_close: true
-        ]
+  defp listen(ip, port) do
+    options = [
+      # A port, whatever the VM is configured to use: `HobDev.Host.Connection` monitors it.
+      {:inet_backend, :inet},
+      :binary,
+      ip: ip,
+      active: false,
+      nodelay: true,
+      reuseaddr: true,
+      send_timeout: @send_timeout,
+      send_timeout_close: true
+    ]
 
     # The address is matched, so that what the system did is checked and not only what was asked.
-    with {:ok, listener} <- :ssl.listen(port, options),
-         {:ok, {^ip, port}} <- :ssl.sockname(listener),
+    with {:ok, listener} <- :gen_tcp.listen(port, options),
+         {:ok, {^ip, port}} <- :inet.sockname(listener),
          do: {:ok, listener, port}
   end
 
@@ -157,64 +152,60 @@ defmodule HobDev.Host do
 
   @impl GenServer
   def handle_call(:port, _from, %{address: {_ip, port}} = state), do: {:reply, port, state}
-  def handle_call(:peers, _from, state), do: {:reply, state.trust.peers, state}
+
+  def handle_call(:peers, _from, state),
+    do: {:reply, Trust.peers(state.connection.trust_dir), state}
+
+  def handle_call({:forget, fingerprint}, _from, state),
+    do: {:reply, Trust.forget(state.connection.trust_dir, fingerprint), state}
 
   def handle_call(:open_pairing, _from, %{address: {ip, port}} = state) do
-    {secret, trust} = Trust.open_pairing(state.trust, now())
-    fingerprint = state.identity.fingerprint
-    code = %{address: ip, port: port, fingerprint: fingerprint, secret: secret}
-    {:reply, PairingCode.encode(code), put_trust(state, trust)}
+    secret = PairingCode.new_secret()
+    code = %{address: ip, port: port, fingerprint: fingerprint(state), secret: secret}
+    {:reply, PairingCode.encode(code), put_pairing(state, Pairing.open(secret, now()))}
   end
 
-  def handle_call({:forget, fingerprint}, _from, state) do
-    trust = Trust.forget(state.trust, fingerprint)
-    {:reply, Trust.save(trust, state.trust_path), put_trust(state, trust)}
-  end
+  # The code is used up whether or not the key can be written down.
+  def handle_call({:pair, {client, proof, label}}, _from, state) do
+    {result, pairing} = Pairing.check(state.pairing, fingerprint(state), client, proof, now())
 
-  def handle_call({:pair, request}, _from, state) do
-    case Trust.pair(state.trust, state.identity.fingerprint, request, now()) do
-      {:ok, trust} -> save_pairing(state, trust)
-      {{:error, text}, trust} -> {:reply, {:error, text}, put_trust(state, trust)}
-    end
+    reply =
+      with :ok <- result,
+           {:error, reason} <- Trust.add(state.connection.trust_dir, client, label),
+           do:
+             {:error, "the target couldn't write down the new key: #{:file.format_error(reason)}"}
+
+    {:reply, reply, put_pairing(state, pairing)}
   end
 
   # Asked here and not in the connection's process, so that nothing is taken from a machine once
   # `forget/2` has returned.
-  def handle_call({:request, fingerprint, request}, _from, state) do
-    if is_map_key(state.trust.peers, fingerprint),
+  def handle_call({:request, client, request}, _from, state) do
+    if Trust.trusted?(state.connection.trust_dir, client),
       do: answer(request, state),
       else: {:reply, :not_trusted, state}
   end
 
   defp answer({:manifest_request, %{}}, state),
-    do: {:reply, {:ok, {:manifest, state.manifest}}, state}
+    do: {:reply, {:ok, {:manifest, Loader.manifest()}}, state}
 
   # Hibernating drops the modules from this process's memory, which may otherwise keep them for long.
   defp answer({:push, push}, state) do
-    case Loader.apply_push(push, state.manifest) do
-      {:ok, outcome, manifest} ->
-        {:reply, {:ok, {:push_reply, outcome}}, %{state | manifest: manifest}, :hibernate}
+    reply =
+      case Loader.apply_push(push) do
+        {:ok, outcome} -> {:push_reply, outcome}
+        :outdated -> {:push_outdated, %{}}
+        {:refused, problems} -> {:push_refused, problems}
+      end
 
-      {:refused, problems} ->
-        {:reply, {:ok, {:push_refused, problems}}, state, :hibernate}
-    end
+    {:reply, {:ok, reply}, state, :hibernate}
   end
 
-  # The code is used up either way. A machine isn't trusted if that would be lost at the next start.
-  defp save_pairing(state, trust) do
-    case Trust.save(trust, state.trust_path) do
-      :ok ->
-        {:reply, :ok, put_trust(state, trust)}
+  defp fingerprint(state), do: state.connection.identity.fingerprint
 
-      {:error, reason} ->
-        text = "the target couldn't write down the new key: #{:file.format_error(reason)}"
-        {:reply, {:error, text}, put_trust(state, %{state.trust | pairing: nil})}
-    end
-  end
-
-  defp put_trust(state, trust) do
-    Trust.publish(trust, state.connection.trust)
-    %{state | trust: trust}
+  defp put_pairing(state, pairing) do
+    Connection.publish(state.connection.pairing, pairing)
+    %{state | pairing: pairing}
   end
 
   @impl GenServer
@@ -232,11 +223,14 @@ defmodule HobDev.Host do
     end
   end
 
+  # Whatever else runs in this VM may send something here by mistake. That shouldn't end the host.
+  def handle_info(_unexpected, state), do: {:noreply, state}
+
   # An exit with reason :normal doesn't end linked processes, and one of them may be serving.
   @impl GenServer
   def terminate(_reason, state) do
     Enum.each(state.connections, &Process.exit(&1, :shutdown))
-    :ssl.close(state.connection.listener)
+    :gen_tcp.close(state.connection.listener)
   end
 
   defp now, do: System.monotonic_time(:millisecond)

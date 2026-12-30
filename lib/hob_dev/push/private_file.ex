@@ -23,7 +23,7 @@ defmodule HobDev.Push.PrivateFile do
     staging = Path.join(dir, ".#{Path.basename(path)}.#{random}")
     new = Path.join(staging, "new")
 
-    with :ok <- ensure_dir(dir),
+    with :ok <- make_dir(dir),
          :ok <- File.mkdir(staging) do
       result =
         with :ok <- File.chmod(staging, 0o700),
@@ -36,12 +36,36 @@ defmodule HobDev.Push.PrivateFile do
     end
   end
 
-  # A directory that was already there keeps its mode: it may be one others need to enter.
-  defp ensure_dir(dir) do
+  @doc """
+  Makes a directory for its owner alone. One that is there keeps its mode, as others may have to enter
+  it.
+  """
+  @spec make_dir(Path.t()) :: :ok | {:error, File.posix()}
+  def make_dir(dir) do
     if File.dir?(dir) do
       :ok
     else
       with :ok <- File.mkdir_p(dir), do: File.chmod(dir, 0o700)
+    end
+  end
+
+  @doc "Refuses a directory that others can write to: they could put files of their own in it."
+  @spec check_unwritable(Path.t()) :: :ok | {:error, {:open_to_others | File.posix(), Path.t()}}
+  def check_unwritable(path), do: check(path, 0o022)
+
+  @doc "Refuses a file that others can read or write."
+  @spec check_private(Path.t()) :: :ok | {:error, {:open_to_others | File.posix(), Path.t()}}
+  def check_private(path), do: check(path, 0o077)
+
+  defp check(path, forbidden) do
+    case File.stat(path) do
+      {:ok, %{mode: mode}} ->
+        if :os.type() != {:win32, :nt} and Bitwise.band(mode, forbidden) != 0,
+          do: {:error, {:open_to_others, path}},
+          else: :ok
+
+      {:error, reason} ->
+        {:error, {reason, path}}
     end
   end
 end

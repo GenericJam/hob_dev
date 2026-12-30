@@ -3,7 +3,7 @@ defmodule HobDev.Push.ManifestTest do
   use ExUnitProperties
 
   alias HobDev.Push.{BeamFile, Manifest}
-  alias HobDev.TestSupport.{BeamFixture, Files}
+  alias HobDev.TestSupport.{BeamFixture, Files, PushGenerators}
 
   defp hash(beam) do
     {:ok, %{chunks: chunks}} = BeamFile.read(beam)
@@ -88,6 +88,12 @@ defmodule HobDev.Push.ManifestTest do
       check all(one <- chunks, other <- chunks, one != other) do
         refute Manifest.content_hash(one) == Manifest.content_hash(other)
       end
+    end
+  end
+
+  property "two manifests have the same digest only if they are the same" do
+    check all(one <- PushGenerators.manifest(), other <- PushGenerators.manifest()) do
+      assert Manifest.digest(one) == Manifest.digest(other) == (one == other)
     end
   end
 

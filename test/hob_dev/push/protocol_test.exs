@@ -30,7 +30,7 @@ defmodule HobDev.Push.ProtocolTest do
     <<start::binary, size::32>>
   end
 
-  defp sample(:push), do: {:push, %{modules: [], delete: []}}
+  defp sample(:push), do: {:push, %{base: <<0::256>>, modules: [], delete: []}}
   defp sample(:manifest_request), do: {:manifest_request, %{}}
   defp sample(:pair_request), do: {:pair_request, %{proof: <<0::256>>, label: "x"}}
 
@@ -96,7 +96,11 @@ defmodule HobDev.Push.ProtocolTest do
 
   property "reading a message makes no atom of a name in it" do
     check all(name <- string(:alphanumeric, min_length: 20), hash <- binary(length: 32)) do
-      push = %{modules: [%{name: name <> "1", sha256: hash, beam: ""}], delete: [name <> "2"]}
+      push = %{
+        base: <<0::256>>,
+        modules: [%{name: name <> "1", sha256: hash, beam: ""}],
+        delete: [name <> "2"]
+      }
 
       for message <- [{:push, push}, {:manifest, %{(name <> "3") => hash}}] do
         assert read(frame(message)) == {:ok, message, ""}
@@ -138,13 +142,19 @@ defmodule HobDev.Push.ProtocolTest do
 
   test "a push over the limit isn't written" do
     beam = :binary.copy(<<0>>, 64 * 1024 * 1024)
-    push = %{modules: [%{name: "Elixir.A", sha256: <<0::256>>, beam: beam}], delete: []}
+
+    push = %{
+      base: <<0::256>>,
+      modules: [%{name: "Elixir.A", sha256: <<0::256>>, beam: beam}],
+      delete: []
+    }
+
     assert {:error, {:too_large, size, 67_108_864}} = Protocol.encode({:push, push})
     assert size > 67_108_864
   end
 
   test "a list that says it is longer than any app is refused before it is read" do
-    assert Protocol.decode(:push, <<10_001::32, 0::800>>) == {:error, {:malformed, :push}}
+    assert Protocol.decode(:push, <<0::256, 10_001::32, 0::800>>) == {:error, {:malformed, :push}}
   end
 
   # The name would otherwise keep the push it came in in memory for as long as the host runs. OTP
@@ -152,7 +162,13 @@ defmodule HobDev.Push.ProtocolTest do
   test "a name that was read doesn't hold on to the message" do
     beam = :binary.copy(<<0>>, 100_000)
     name = "Elixir." <> String.duplicate("a", 80)
-    push = %{modules: [%{name: name, sha256: <<0::256>>, beam: beam}], delete: []}
+
+    push = %{
+      base: <<0::256>>,
+      modules: [%{name: name, sha256: <<0::256>>, beam: beam}],
+      delete: []
+    }
+
     {:ok, {:push, %{modules: [%{name: name}]}}, ""} = read(frame({:push, push}))
     assert :binary.referenced_byte_size(name) < 100
   end

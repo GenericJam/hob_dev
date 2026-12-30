@@ -49,7 +49,14 @@ defmodule HobDev.TestSupport.PushGenerators do
       ),
       message(:manifest_request, constant(%{})),
       message(:manifest, manifest()),
-      message(:push, fixed_map(%{modules: list_of(module, max_length: 3), delete: names})),
+      message(
+        :push,
+        fixed_map(%{
+          base: binary(length: 32),
+          modules: list_of(module, max_length: 3),
+          delete: names
+        })
+      ),
       message(
         :push_reply,
         fixed_map(%{
@@ -59,6 +66,7 @@ defmodule HobDev.TestSupport.PushGenerators do
         })
       ),
       message(:push_refused, named_texts),
+      message(:push_outdated, constant(%{})),
       message(:failure, text())
     ])
   end

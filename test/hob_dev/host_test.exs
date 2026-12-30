@@ -115,35 +115,62 @@ defmodule HobDev.HostTest do
       :ok = GenServer.stop(host)
 
       host = start(dir)
-      assert Host.peers(host) == %{identity.fingerprint => "laptop"}
+      assert Host.peers(host) == {:ok, %{identity.fingerprint => "laptop"}}
       assert {:ok, _connection} = Push.connect(%{target | port: Host.port(host)}, identity)
     end
 
-    test "stop the host from starting when damaged, and aren't replaced", %{dir: dir} do
-      {_target, _identity} = paired(start(dir))
+    test "stop the host from starting when the key is damaged, and aren't replaced", %{dir: dir} do
+      _paired = paired(start(dir))
+      path = Path.join(dir, "identity.json")
+      half = binary_part(File.read!(path), 0, 200)
+      File.write!(path, half)
 
-      for name <- ["identity.json", "trusted.json"] do
-        path = Path.join(dir, name)
-        good = File.read!(path)
-        half = binary_part(good, 0, div(byte_size(good), 2))
-        File.write!(path, half)
+      assert start_error(dir: dir) == {:damaged, path}
+      assert File.read!(path) == half
+    end
 
-        assert start_error(dir: dir) == {:damaged, path}
-        assert File.read!(path) == half
-        File.write!(path, good)
+    # Whoever can write there can make a file with a key of their own.
+    test "are refused in a directory that others can write to", %{dir: dir} do
+      host = start(dir)
+      :ok = GenServer.stop(host)
+
+      for path <- [dir, Path.join(dir, "trusted")] do
+        File.chmod!(path, 0o777)
+        assert start_error(dir: dir) == {:open_to_others, path}
+        File.chmod!(path, 0o700)
       end
+
+      File.chmod!(Path.join(dir, "identity.json"), 0o644)
+      assert {:open_to_others, _key} = start_error(dir: dir)
+    end
+
+    # Each host used to keep a copy of the list and write it back.
+    test "hold for every host that uses them", %{dir: dir} do
+      [one, two] = [start(dir), start(dir)]
+      {target, revoked} = paired(one)
+      at_two = %{target | port: Host.port(two)}
+      assert {:ok, connection} = Push.connect(at_two, revoked)
+
+      assert Host.forget(one, revoked.fingerprint) == :ok
+      assert Push.manifest(connection) == {:error, {:no_answer, :closed}}
+      assert Push.connect(at_two, revoked) == {:error, :not_trusted}
+
+      {_target, other} = paired(two)
+      expected = {:ok, %{other.fingerprint => "laptop"}}
+      for host <- [one, two, start(dir)], do: assert(Host.peers(host) == expected)
     end
 
     test "decide: a pairing that can't be written down isn't one", %{dir: dir} do
       host = start(dir)
       code = Host.open_pairing(host)
-      File.chmod!(dir, 0o500)
+      trusted = Path.join(dir, "trusted")
+      File.chmod!(trusted, 0o500)
       result = Push.pair(code, Identity.generate(), "laptop")
-      File.chmod!(dir, 0o700)
+      File.chmod!(trusted, 0o700)
 
       assert {:error, {:not_paired, text}} = result
       assert text =~ "couldn't write down"
-      assert Host.peers(host) == %{}
+      assert Host.peers(host) == {:ok, %{}}
       assert {:error, :not_trusted} = Push.pair(code, Identity.generate(), "laptop")
     end
   end
@@ -153,7 +180,7 @@ defmodule HobDev.HostTest do
       host = start(dir)
       {target, identity} = paired(host)
 
-      assert Host.peers(host) == %{identity.fingerprint => "laptop"}
+      assert Host.peers(host) == {:ok, %{identity.fingerprint => "laptop"}}
       assert {:ok, connection} = Push.connect(target, identity)
       assert connection.notes == []
     end
@@ -185,7 +212,7 @@ defmodule HobDev.HostTest do
             do: identity.fingerprint
 
       assert [fingerprint] = paired
-      assert Map.keys(Host.peers(host)) == [fingerprint]
+      assert Host.peers(host) == {:ok, %{fingerprint => "laptop"}}
     end
 
     test "closes after five wrong codes, for the right one too", %{dir: dir} do
@@ -202,7 +229,7 @@ defmodule HobDev.HostTest do
 
       assert List.last(texts) =~ "last attempt"
       assert Push.pair(code, Identity.generate(), "laptop") == {:error, :not_trusted}
-      assert Host.peers(host) == %{}
+      assert Host.peers(host) == {:ok, %{}}
     end
 
     test "doesn't take a proof made for another key", %{dir: dir} do
@@ -213,7 +240,7 @@ defmodule HobDev.HostTest do
 
       request = {:pair_request, %{proof: proof, label: "thief"}}
       assert {:ok, {:pair_reply, %{paired?: false}}} = ask(tls, request, :pair_reply)
-      assert Host.peers(host) == %{}
+      assert Host.peers(host) == {:ok, %{}}
     end
 
     test "lets an unknown key do nothing else", %{dir: dir} do
@@ -223,7 +250,7 @@ defmodule HobDev.HostTest do
       for message <- [
             {:hello, Version.current(nil)},
             {:manifest_request, %{}},
-            {:push, %{modules: [], delete: []}}
+            {:push, %{base: <<0::256>>, modules: [], delete: []}}
           ] do
         {:ok, tls} = Wire.connect(Host.port(host), Identity.generate())
         assert {:ok, {:failure, text}} = ask(tls, message, :failure)
@@ -300,6 +327,41 @@ defmodule HobDev.HostTest do
       end
     end
 
+    # Made as this program makes its own. All of these have the same name in them, so OTP takes the trusted
+    # certificate for the one that signed the other.
+    test "of another machine with a trusted one attached is refused on both sides", %{dir: dir} do
+      {target, identity} = paired(start(dir))
+      attacker = Identity.generate()
+      chain = [attacker.certificate, identity.certificate]
+
+      {:ok, tls} = Wire.connect(target.port, attacker, cert: chain)
+      assert {:error, {:tls_alert, {:unknown_ca, _text}}} = :ssl.recv(tls, 0, 10_000)
+
+      {port, impostor} =
+        Wire.start_fake(attacker, &:ssl.recv(&1, 0, 10_000),
+          cert: [attacker.certificate, target_certificate(target)]
+        )
+
+      assert Push.connect(%{target | port: port}, identity) == {:error, :wrong_key}
+      assert {:error, {:tls_alert, _alert}} = Task.await(impostor, 30_000)
+    end
+
+    # The answer reaches a client before, while or after it sends its first message.
+    test "that is refused is always reported as that", %{dir: dir} do
+      {target, _identity} = paired(start(dir))
+      stranger = Identity.generate()
+
+      results =
+        1..600
+        |> Task.async_stream(fn _nth -> Push.connect(target, stranger) end,
+          max_concurrency: 16,
+          timeout: 60_000
+        )
+        |> Enum.frequencies()
+
+      assert results == %{{:ok, {:error, :not_trusted}} => 600}
+    end
+
     test "that is forgotten is refused, also on a connection it has open", %{dir: dir} do
       host = start(dir)
       {target, identity} = paired(host)
@@ -311,7 +373,7 @@ defmodule HobDev.HostTest do
       assert Push.connect(target, identity) == {:error, :not_trusted}
 
       :ok = GenServer.stop(host)
-      assert Host.peers(start(dir)) == %{}
+      assert Host.peers(start(dir)) == {:ok, %{}}
     end
 
     # A resumed session shows no certificate, so the host would have nothing to check.
@@ -368,17 +430,43 @@ defmodule HobDev.HostTest do
     test "can keep others out only until its time is up", %{dir: dir} do
       host = start(dir, time_to_authenticate: 1_000)
       {target, identity} = paired(host)
-
-      silent =
-        for _nth <- 1..(@connections * 2) do
-          {:ok, socket} = :gen_tcp.connect(@localhost, target.port, [:binary, active: false])
-          socket
-        end
+      silent = for _nth <- 1..(@connections * 2), do: tcp(target.port)
 
       assert connections(host) <= @connections
       assert {:ok, _connection} = Push.connect(target, identity)
       assert connections(host) <= @connections
       Enum.each(silent, &:gen_tcp.close/1)
+    end
+
+    test "is told at once that a message of the handshake is too large", %{dir: dir} do
+      host = start(dir, time_to_authenticate: 60_000)
+      socket = tcp(Host.port(host))
+
+      # The start of a first message of 20,000 bytes. An answer means that the rest isn't waited for.
+      start_of_hello = <<1, 20_000::24, 0::800>>
+
+      :ok =
+        :gen_tcp.send(socket, <<22, 3, 1, byte_size(start_of_hello)::16, start_of_hello::binary>>)
+
+      assert {:ok, <<21, _alert::binary>>} = :gen_tcp.recv(socket, 0, 5_000)
+    end
+
+    # The host is held for longer than the clock allows. It used to trust the machine and not tell it.
+    test "is told that it is paired however long the host takes", %{dir: dir} do
+      host = start(dir, time_to_authenticate: 300)
+      code = Host.open_pairing(host)
+      :ok = :sys.suspend(host)
+      identity = Identity.generate()
+      pairing = Task.async(fn -> Push.pair(code, identity, "laptop") end)
+      wait_until(fn -> waiting_calls(host) == 1 end)
+
+      # Its clock starts after the other's, so when this one is cut off the other's time is up too.
+      later = tcp(port_in(code))
+      assert until_closed(:gen_tcp, later) == :closed
+      :ok = :sys.resume(host)
+
+      assert {:ok, _target} = Task.await(pairing)
+      assert Host.peers(host) == {:ok, %{identity.fingerprint => "laptop"}}
     end
 
     property "can send any bytes without harm to the host", %{dir: dir} do
@@ -408,7 +496,7 @@ defmodule HobDev.HostTest do
 
       # One that crashed would be replaced as well.
       refute log =~ "terminating"
-      assert Host.peers(host) == %{}
+      assert Host.peers(host) == {:ok, %{}}
     end
   end
 
@@ -456,10 +544,27 @@ defmodule HobDev.HostTest do
     assert text =~ "the target speaks protocol 2, this machine 1"
   end
 
+  test "a trusted machine isn't on the clock any more", %{dir: dir} do
+    host = start(dir, time_to_authenticate: 300)
+    {target, identity} = paired(host)
+    {:ok, connection} = Push.connect(target, identity)
+
+    # Its clock starts after the other's would have, so when it is cut off the other's time is up too.
+    assert until_closed(:gen_tcp, tcp(target.port)) == :closed
+    assert Push.manifest(connection) == {:ok, %{}}
+  end
+
+  test "a message that isn't for the host doesn't end it", %{dir: dir} do
+    host = start(dir)
+    send(host, :hello)
+    send(host, {:EXIT, self(), :normal})
+    assert {:ok, %{}} = Host.peers(host)
+  end
+
   test "the host stops when its listener is gone, instead of trying forever", %{dir: dir} do
     Process.flag(:trap_exit, true)
     {:ok, host} = Host.start_link(dir: dir)
-    :ssl.close(:sys.get_state(host).connection.listener)
+    :gen_tcp.close(:sys.get_state(host).connection.listener)
     assert_receive {:EXIT, ^host, {:shutdown, :listener_closed}}, 10_000
   end
 
@@ -472,24 +577,32 @@ defmodule HobDev.HostTest do
     assert {:error, {:connect, :econnrefused}} = Push.connect(target, identity)
   end
 
-  test "neither the key nor a pairing's secret shows in what a crash would log", %{dir: dir} do
-    host = start(dir)
-    {secret, _fingerprint} = secret(host)
-    state = :sys.get_state(host)
-    text = inspect(state, limit: :infinity, printable_limit: :infinity)
-
-    refute text =~ inspect(secret, limit: :infinity)
-    refute text =~ inspect(state.identity.key, limit: :infinity)
-  end
-
   test "the files are the owner's alone", %{dir: dir} do
     _paired = paired(start(dir))
 
-    for name <- File.ls!(dir) do
-      assert (File.stat!(Path.join(dir, name)).mode &&& 0o077) == 0
-    end
+    assert Enum.sort(File.ls!(dir)) == ["identity.json", "trusted"]
 
-    assert Enum.sort(File.ls!(dir)) == ["identity.json", "trusted.json"]
+    for path <- Path.wildcard(dir <> "/**") do
+      assert (File.stat!(path).mode &&& 0o077) == 0
+    end
+  end
+
+  defp tcp(port) do
+    {:ok, socket} = :gen_tcp.connect(@localhost, port, [:binary, active: false])
+    socket
+  end
+
+  defp port_in(code) do
+    {:ok, %{port: port}} = PairingCode.decode(code)
+    port
+  end
+
+  # What a target shows to anyone who connects.
+  defp target_certificate(%{port: port, fingerprint: fingerprint}) do
+    {:ok, tls} = Wire.connect(port, Identity.generate())
+    {:ok, certificate} = :ssl.peercert(tls)
+    ^fingerprint = Identity.fingerprint(certificate)
+    certificate
   end
 
   # The host is linked to its connections and to whoever started it.

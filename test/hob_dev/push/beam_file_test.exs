@@ -26,9 +26,23 @@ defmodule HobDev.Push.BeamFileTest do
       {:ok, {^module, [atoms: atoms, imports: imports]}} =
         :beam_lib.chunks(beam, [:atoms, :imports])
 
+      {:ok, {^module, terms}} =
+        :beam_lib.chunks(beam, [:literals, :attributes, :compile_info], [:allow_missing_chunks])
+
       assert read.name == Atom.to_string(module)
       assert read.chunks == Map.new(chunks, fn {id, data} -> {List.to_string(id), data} end)
-      assert read.atoms == length(atoms)
+      named = for {_index, atom} <- atoms, do: Atom.to_string(atom)
+
+      meant =
+        MapSet.union(
+          MapSet.new(named),
+          atoms_in(for {_chunk, held} <- terms, held != :missing_chunk, do: held)
+        )
+
+      assert MapSet.subset?(meant, read.atoms)
+
+      # What is left are names of parts and options that `:beam_lib` leaves out of its answer.
+      assert MapSet.size(MapSet.difference(read.atoms, meant)) < 10
       assert read.native? == {:erlang, :load_nif, 2} in imports
     end
   end
@@ -60,11 +74,26 @@ defmodule HobDev.Push.BeamFileTest do
     assert BeamFile.read(made_by_hand(longest <> "a")) == {:error, :not_a_module}
   end
 
-  defp made_by_hand(name) do
+  # `BeamFile` reads it, and the VM never does: it has no code.
+  defp made_by_hand(name, literals \\ []) do
     size = byte_size(name)
     length = <<div(size, 256)::3, 1::2, 0::3, rem(size, 256)>>
     atoms = <<-1::signed-32, length::binary, name::binary>>
     rest = [{~c"Code", ""}, {~c"ImpT", <<0::32>>}, {~c"ExpT", ""}, {~c"StrT", ""}]
+
+    table =
+      for literal <- literals, into: <<0::32, Enum.count(literals)::32>> do
+        bytes = with {:bytes, bytes} <- literal, do: bytes
+
+        bytes =
+          if is_binary(bytes) and match?({:bytes, _}, literal),
+            do: bytes,
+            else: :erlang.term_to_binary(literal)
+
+        <<byte_size(bytes)::32, bytes::binary>>
+      end
+
+    rest = [{~c"LitT", table} | rest]
     {:ok, beam} = :beam_lib.build_module([{~c"AtU8", atoms} | rest])
     beam
   end
@@ -126,4 +155,65 @@ defmodule HobDev.Push.BeamFileTest do
   rescue
     ArgumentError -> false
   end
+
+  property "finds the atoms in any term, and nothing else" do
+    check all(term <- term_with_atoms()) do
+      assert {:ok, %{atoms: atoms}} = BeamFile.read(made_by_hand("probe", [term]))
+      assert MapSet.equal?(atoms, MapSet.put(atoms_in(term), "probe"))
+    end
+  end
+
+  property "a term that ends early, or has a number that isn't true, is an error" do
+    check all(
+            term <- term_with_atoms(),
+            <<131, bytes::binary>> = :erlang.term_to_binary(term),
+            size <- integer(0..(byte_size(bytes) - 1))
+          ) do
+      beam = made_by_hand("probe", [{:bytes, <<131, binary_part(bytes, 0, size)::binary>>}])
+      assert BeamFile.read(beam) == {:error, :not_a_module}
+    end
+
+    for bytes <- [<<131, ?l, 0xFFFFFFFF::32, ?a, 1>>, <<131, ?t, 0xFFFFFFFF::32>>, <<131, 0>>, ""] do
+      assert BeamFile.read(made_by_hand("probe", [{:bytes, bytes}])) == {:error, :not_a_module}
+    end
+  end
+
+  defp term_with_atoms do
+    leaf =
+      one_of([
+        atom(:alphanumeric),
+        constant(String.to_atom(String.duplicate("ü", 200))),
+        integer(),
+        constant(2 ** 80),
+        constant(-(2 ** 3000)),
+        float(),
+        binary(),
+        bitstring(),
+        constant([1, 2, 3]),
+        constant(List.to_tuple(Enum.to_list(1..299) ++ [:last_of_many])),
+        constant(&Enum.map/2)
+      ])
+
+    tree(leaf, fn inner ->
+      one_of([
+        list_of(inner, max_length: 4),
+        map({inner, inner}, fn {head, tail} -> [head | tail] end),
+        map(list_of(inner, max_length: 4), &List.to_tuple/1),
+        map(list_of({inner, inner}, max_length: 3), &Map.new/1)
+      ])
+    end)
+  end
+
+  defp atoms_in(term) when is_atom(term), do: MapSet.new([Atom.to_string(term)])
+  defp atoms_in([head | tail]), do: MapSet.union(atoms_in(head), atoms_in(tail))
+  defp atoms_in(term) when is_tuple(term), do: term |> Tuple.to_list() |> atoms_in()
+  defp atoms_in(term) when is_map(term), do: term |> Map.to_list() |> atoms_in()
+
+  defp atoms_in(term) when is_function(term) do
+    {:module, module} = Function.info(term, :module)
+    {:name, name} = Function.info(term, :name)
+    MapSet.new([Atom.to_string(module), Atom.to_string(name)])
+  end
+
+  defp atoms_in(_other), do: MapSet.new()
 end

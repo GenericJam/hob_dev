@@ -11,17 +11,21 @@ defmodule HobDev.TestSupport.Wire do
   @doc "A TLS connection to `port` that shows `identity` and accepts whatever answers."
   def connect(port, identity, options \\ []) do
     options = [:binary, active: false, server_name_indication: :disable] ++ options
-    options = Identity.tls_options(identity, fn _any -> true end) ++ options
-    :ssl.connect(@localhost, port, options, @timeout)
+
+    options =
+      Keyword.merge(Identity.tls_options(identity, fn _any -> true end), Keyword.new(tl(options)))
+
+    :ssl.connect(@localhost, port, [:binary | options], @timeout)
   end
 
   @doc """
   Something that listens like a target but does what `serve` says with the first connection. It
   accepts any key. Returns its port, and a task with what `serve` returned, or the handshake's error.
   """
-  def start_fake(identity, serve) do
+  def start_fake(identity, serve, tls_options \\ []) do
     options = [:binary, ip: @localhost, active: false, fail_if_no_peer_cert: true]
-    options = Identity.tls_options(identity, fn _any -> true end) ++ options
+    tls_options = Keyword.merge(Identity.tls_options(identity, fn _any -> true end), tls_options)
+    options = options ++ tls_options
     {:ok, listener} = :ssl.listen(0, options)
     on_exit(fn -> :ssl.close(listener) end)
     {:ok, {_address, port}} = :ssl.sockname(listener)

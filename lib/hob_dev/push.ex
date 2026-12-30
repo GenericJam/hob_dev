@@ -10,8 +10,10 @@ defmodule HobDev.Push do
       {:ok, connection} = HobDev.Push.connect(target, identity)
       {:ok, %{loaded: _, deleted: _}} = HobDev.Push.push(connection, modules)
 
-  After an error the connection is closed, because an answer that comes late would be taken for the
-  answer to the next question. Connect again.
+  The connection stays open after `:ok` and after an answer that says no: `{:refused, _}`,
+  `{:incomplete, _, _}` and `:target_changed`. After every other error it is closed, because an answer
+  that comes late would be taken for the answer to the next question. Then connect again. A target has 16
+  places, so close a connection that isn't needed any more.
   """
 
   alias HobDev.Push.{Diff, Identity, Manifest, PairingCode, Protocol, Version}
@@ -45,10 +47,13 @@ defmodule HobDev.Push do
   - `{:not_paired, text}`: the target's reason.
   - `{:version_mismatch, texts}`: what differs, and what to do.
   - `{:too_large, size, max}`: the push is more than one message can hold. Nothing was sent.
+  - `:target_changed`: another push came between the look at the target and this one. It changed nothing.
+    Push again, if this machine's modules are the ones to have.
   - `{:refused, problems}`: the target found something wrong with these modules and changed nothing.
   - `{:incomplete, summary, problems}`: the target loaded what `summary` says, but not these.
   - `{:no_answer, reason}`: the connection failed after the question was sent. For a push that means
-    it isn't known whether it was loaded. Connect again and compare: a push sends what is missing.
+    it isn't known whether it was loaded. Connect again and compare: a push sends what is missing. For a
+    pairing, open another.
   """
   @type error ::
           :invalid_pairing_code
@@ -58,6 +63,7 @@ defmodule HobDev.Push do
           | {:not_paired, String.t()}
           | {:version_mismatch, [String.t()]}
           | {:too_large, pos_integer(), pos_integer()}
+          | :target_changed
           | {:refused, [Protocol.named_text()]}
           | {:incomplete, summary(), [Protocol.named_text()]}
           | {:no_answer, term()}
@@ -133,22 +139,24 @@ defmodule HobDev.Push do
     with {:ok, remote} <- manifest(connection) do
       case Diff.compute(remote, Manifest.hashes(modules)) do
         %Diff{send: [], delete: []} -> {:ok, %{loaded: [], deleted: []}}
-        %Diff{} = diff -> send_push(connection.socket, diff, modules)
+        %Diff{} = diff -> send_push(connection.socket, diff, Manifest.digest(remote), modules)
       end
     end
   end
 
-  defp send_push(socket, diff, modules) do
+  defp send_push(socket, diff, base, modules) do
     sent =
       for name <- diff.send do
         beam = modules[name].beam
         %{name: name, sha256: :crypto.hash(:sha256, beam), beam: beam}
       end
 
-    push = {:push, %{modules: sent, delete: diff.delete}}
+    push = {:push, %{base: base, modules: sent, delete: diff.delete}}
+    answers = [:push_reply, :push_refused, :push_outdated]
 
-    case request(socket, push, [:push_reply, :push_refused], @push_timeout) do
-      {:ok, %{} = reply} -> check_reply(reply, diff, modules)
+    case request(socket, push, answers, @push_timeout) do
+      {:ok, %{loaded: _} = reply} -> check_reply(reply, diff, modules)
+      {:ok, %{}} -> {:error, :target_changed}
       {:ok, problems} -> {:error, {:refused, problems}}
       {:error, _reason} = error -> error
     end
@@ -199,7 +207,8 @@ defmodule HobDev.Push do
   # shows up here, when the first answer doesn't come.
   defp first_request(socket, message, answer) do
     case request(socket, message, [answer], @reply_timeout) do
-      {:error, {:no_answer, :closed}} -> {:error, :not_trusted}
+      # `:einval` if the refusal was here before the question was sent.
+      {:error, {:no_answer, reason}} when reason in [:closed, :einval] -> {:error, :not_trusted}
       {:error, {:no_answer, {:tls_alert, _alert}}} -> {:error, :not_trusted}
       result -> result
     end

@@ -5,8 +5,8 @@ defmodule HobDev.PushTest do
 
   alias HobDev.{Host, Push}
   alias HobDev.Host.Loader
-  alias HobDev.Push.{Identity, Manifest, Protocol, Version}
-  alias HobDev.TestSupport.{BeamFixture, Files, Target, Wire}
+  alias HobDev.Push.{Identity, Manifest, PairingCode, Protocol, Version}
+  alias HobDev.TestSupport.{BeamFixture, Files, Probe, Target, Wire}
 
   @moduletag :capture_log
 
@@ -18,12 +18,11 @@ defmodule HobDev.PushTest do
     host = Target.start_host(vm)
     {target, identity} = Target.pair(vm, host)
 
-    %{
-      host: host,
-      target: target,
-      identity: identity,
-      connection: Target.connect({target, identity})
-    }
+    connection = Target.connect({target, identity})
+    # Modules stay in the VM when a host stops, so those of the test before are still here.
+    assert {:ok, _summary} = Push.push(connection, %{})
+
+    %{host: host, target: target, identity: identity, connection: connection}
   end
 
   # What this file rests on: two operating system processes, and no Erlang distribution, which would
@@ -130,7 +129,7 @@ defmodule HobDev.PushTest do
       # Pushing without asking whether it is connected gets no further.
       {:ok, tls} = Wire.connect(context.target.port, stranger)
       sent = Enum.map(modules, fn {name, entry} -> BeamFixture.sent({name, entry.beam}) end)
-      Protocol.send_message(tls, {:push, %{modules: sent, delete: []}})
+      Protocol.send_message(tls, push_of(sent))
       assert {:error, {:tls_alert, {:unknown_ca, _text}}} = :ssl.recv(tls, 0, 30_000)
 
       refute Target.loaded?(vm, hd(Map.keys(modules)))
@@ -184,7 +183,7 @@ defmodule HobDev.PushTest do
 
       Protocol.send_message(
         tls,
-        {:push, %{modules: [BeamFixture.sent({name, beam})], delete: []}}
+        push_of([BeamFixture.sent({name, beam})])
       )
 
       assert {:ok, {:hello_reply, %{accepted?: false, texts: [text]}}} =
@@ -214,7 +213,7 @@ defmodule HobDev.PushTest do
     end
 
     defp refused(context, more, delete \\ []) do
-      push = {:push, %{modules: [context.good | more], delete: delete}}
+      push = push_of([context.good | more], delete)
       :ok = Protocol.send_message(context.connection.socket, push)
       answers = [:push_refused, :push_reply]
       {:ok, reply} = Protocol.recv_message(context.connection.socket, answers, 60_000)
@@ -355,21 +354,151 @@ defmodule HobDev.PushTest do
     end
   end
 
-  # The VM stops when its table of atoms is full, and everything running in it is lost.
+  # The VM stops when its table of atoms is full, and everything running in it is lost. The module is sound,
+  # and the atoms are in a list in it, which the VM makes while loading.
   test "a push with more atoms than the VM has room for is refused" do
     vm = Target.start_vm(["+t", "40000"])
     connection = Target.connect(Target.pair(vm, Target.start_host(vm)))
     name = BeamFixture.unique_name("Atoms")
+    many = for nth <- 1..25_000, do: :"#{name}#{nth}"
 
-    # As text here, so that this VM doesn't get them either.
+    assert {:error, {:refused, [{^name, text}]}} =
+             Push.push(connection, BeamFixture.entries([BeamFixture.compile_value(name, many)]))
+
+    assert text =~ ~r/may add 250\d\d atoms/
+
+    few = BeamFixture.entries([BeamFixture.compile_value(name, Enum.take(many, 10))])
+    assert {:ok, %{loaded: [^name]}} = Push.push(connection, few)
+  end
+
+  test "a push made for what isn't there any more changes nothing", context do
+    names = [one, other] = for _nth <- 1..2, do: BeamFixture.unique_name("Between")
+
+    version = fn value ->
+      BeamFixture.modules(for name <- names, do: BeamFixture.value(name, value))
+    end
+
+    [first, second] = for value <- 1..2, do: version.(value)
+
+    {:ok, _summary} = Push.push(context.connection, first)
+    {:ok, seen} = Push.manifest(context.connection)
+    # From another terminal.
+    another = Target.connect({context.target, context.identity})
+    {:ok, _summary} = Push.push(another, second)
+
+    {name, beam} = BeamFixture.compile(BeamFixture.value(one, 3))
+    push = push_of([BeamFixture.sent({name, beam})], [], seen)
+    :ok = Protocol.send_message(context.connection.socket, push)
+
+    assert {:ok, {:push_outdated, %{}}} =
+             Protocol.recv_message(
+               context.connection.socket,
+               [:push_outdated, :push_reply],
+               30_000
+             )
+
+    assert {Target.value(context.vm, one), Target.value(context.vm, other)} == {2, 2}
+    assert Push.manifest(context.connection) == {:ok, Manifest.hashes(second)}
+
+    # What the client makes of that answer.
+    fake = fake_target(context.identity, {:push_outdated, %{}})
+    assert Push.push(fake, first) == {:error, :target_changed}
+  end
+
+  test "a running process never sees modules of two versions", %{vm: vm} = context do
+    names = for _nth <- 1..60, do: BeamFixture.unique_name("Together")
+    version = &BeamFixture.entries(for name <- names, do: BeamFixture.compile_value(name, &1))
+    [first | later] = for value <- 1..8, do: version.(value)
+
+    {:ok, _summary} = Push.push(context.connection, first)
+    ends = [Enum.min(names), Enum.max(names)] |> Enum.map(&String.to_atom/1)
+    watch = Target.call(vm, Probe, :start_watch, ends)
+    for modules <- later, do: assert({:ok, _summary} = Push.push(context.connection, modules))
+
+    assert {rounds, []} = Target.call(vm, Probe, :stop_watch, [watch])
+    assert rounds > 1000
+  end
+
+  # The modules are still there, so a push has to be able to change and delete them.
+  test "a host that is started again knows what was pushed", %{vm: vm} = context do
+    name = BeamFixture.unique_name("Still")
     modules = BeamFixture.modules([BeamFixture.value(name, 1)])
-    many = with_more_atoms(modules[name], 30_000)
+    {:ok, _summary} = Push.push(context.connection, modules)
+    Target.stop_host(vm, context.host)
 
-    assert {:error, {:refused, [{^name, text}]}} = Push.push(connection, %{name => many})
-    assert text =~ ~r/may add 300\d\d atoms/
-    assert Target.call(vm, :erlang, :system_info, [:atom_count]) < 40_000
+    connection = Target.connect(Target.pair(vm, Target.start_host(vm)))
+    assert Push.manifest(connection) == {:ok, Manifest.hashes(modules)}
+    assert Push.push(connection, %{}) == {:ok, %{loaded: [], deleted: [name]}}
+    refute Target.loaded?(vm, name)
+  end
 
-    assert {:ok, %{loaded: [^name]}} = Push.push(connection, modules)
+  # Bytes that aren't TLS are turned away at once, but the socket is there until the caller hangs up, and
+  # these don't.
+  test "callers that are turned away and stay can't take more than 16 sockets",
+       %{vm: vm} = context do
+    port = context.target.port
+    Push.close(context.connection)
+    hold = [:binary, active: false, exit_on_close: false]
+
+    callers =
+      for _nth <- 1..40 do
+        Task.async(fn ->
+          {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, hold, 60_000)
+          :gen_tcp.send(socket, "GET / HTTP/1.1\r\n\r\n")
+
+          receive do
+            :hang_up -> :gen_tcp.close(socket)
+          end
+        end)
+      end
+
+    # The listener and 16 more. That there are so many proves that the callers are there.
+    wait_until(fn -> Target.call(vm, Probe, :count_sockets, []) >= 17 end)
+    trusted = Task.async(fn -> Push.connect(context.target, context.identity) end)
+    assert most_sockets(vm, trusted, 0) == 17
+
+    # Places are given on all the same.
+    assert {:ok, _connection} = Task.await(trusted)
+    for caller <- callers, do: send(caller.pid, :hang_up)
+    Task.await_many(callers, 60_000)
+  end
+
+  # Until the task is done.
+  defp most_sockets(vm, task, most) do
+    most = max(most, Target.call(vm, Probe, :count_sockets, []))
+    if Process.alive?(task.pid), do: most_sockets(vm, task, most), else: most
+  end
+
+  # Erlang prints a crash in its own way when Elixir's Logger isn't running, as here.
+  test "neither the key nor a pairing's secret is in the log when the host crashes" do
+    vm = Target.start_vm()
+    dir = Files.temp_dir()
+    log = Path.join(dir, "log")
+    Target.call(vm, Probe, :log_to, [log])
+    host = Target.start_host(vm, dir: dir)
+    {:ok, code} = PairingCode.decode(Target.call(vm, Host, :open_pairing, [host]))
+
+    :peer.cast(vm, GenServer, :call, [host, :no_such_question])
+    wait_until(fn -> not Target.call(vm, Process, :alive?, [host]) end)
+    :ok = Target.call(vm, :logger_std_h, :filesync, [:file])
+    text = log |> File.read!() |> String.replace(~r/\s/, "")
+
+    # The state is in it.
+    assert text =~ "no_such_question"
+    assert text =~ code.fingerprint
+
+    %{"key" => key} = JSON.decode!(File.read!(Path.join(dir, "identity.json")))
+
+    for secret <- [Base.decode16!(key, case: :lower), code.secret] do
+      refute text =~ secret |> :binary.bin_to_list() |> Enum.join(",")
+    end
+  end
+
+  defp wait_until(condition) do
+    if not condition.() do
+      Process.sleep(5)
+      wait_until(condition)
+    end
   end
 
   test "what a target says it loaded is compared, not believed", context do
@@ -389,6 +518,18 @@ defmodule HobDev.PushTest do
     end
   end
 
+  test "a module the target didn't delete is reported", context do
+    reply = %{loaded: [], deleted: [], not_loaded: []}
+
+    connection =
+      fake_target(context.identity, {:push_reply, reply}, %{"Elixir.Gone" => <<0::256>>})
+
+    assert {:error, {:incomplete, %{deleted: []}, [{"Elixir.Gone", text}]}} =
+             Push.push(connection, %{})
+
+    assert text =~ "still has it"
+  end
+
   test "a target that hangs up before it answers a push leaves the result open", context do
     modules = BeamFixture.modules([BeamFixture.value(BeamFixture.unique_name("Open"), 1)])
     connection = fake_target(context.identity, nil)
@@ -399,13 +540,13 @@ defmodule HobDev.PushTest do
   end
 
   # Answers as a target does up to the push, and then says `reply`, or nothing.
-  defp fake_target(identity, reply) do
+  defp fake_target(identity, reply, manifest \\ %{}) do
     {port, _task} =
       Wire.start_fake(identity, fn tls ->
         {:ok, _hello} = Protocol.recv_message(tls, [:hello], 30_000)
         :ok = Protocol.send_message(tls, {:hello_reply, %{accepted?: true, texts: []}})
         {:ok, _request} = Protocol.recv_message(tls, [:manifest_request], 30_000)
-        :ok = Protocol.send_message(tls, {:manifest, %{}})
+        :ok = Protocol.send_message(tls, {:manifest, manifest})
         {:ok, _push} = Protocol.recv_message(tls, [:push], 30_000)
         if reply, do: Protocol.send_message(tls, reply)
         :ssl.close(tls)
@@ -415,37 +556,26 @@ defmodule HobDev.PushTest do
     Target.connect({target, identity})
   end
 
+  # A push as it travels, for a target that has the modules in `manifest`.
+  defp push_of(sent, delete \\ [], manifest \\ %{}),
+    do: {:push, %{base: Manifest.digest(manifest), modules: sent, delete: delete}}
+
   # `push/2` asks what the target has before it sends anything, and only the push is to be hit.
   defp push_after(connection, modules, meddle) do
     sent = for {name, entry} <- modules, do: BeamFixture.sent({name, entry.beam})
+    {:ok, manifest} = Push.manifest(connection)
     meddle.()
 
-    with :ok <- Protocol.send_message(connection.socket, {:push, %{modules: sent, delete: []}}),
+    with :ok <- Protocol.send_message(connection.socket, push_of(sent, [], manifest)),
          {:ok, reply} <-
            Protocol.recv_message(
              connection.socket,
-             [:push_reply, :push_refused, :failure],
+             [:push_reply, :push_refused, :push_outdated, :failure],
              60_000
            ) do
       {:ok, reply}
     else
       {:error, reason} -> {:error, {:no_answer, reason}}
     end
-  end
-
-  defp with_more_atoms(%{beam: beam} = entry, count) do
-    {:ok, _module, chunks} = :beam_lib.all_chunks(beam)
-    {_id, <<number::signed-32, table::binary>>} = List.keyfind(chunks, ~c"AtU8", 0)
-
-    more =
-      for nth <- 1..count, into: <<>> do
-        atom = "a" <> String.pad_leading("#{nth}", 7, "0")
-        # Eight bytes long, as OTP 28 and later write it.
-        <<8::4, 0::4, atom::binary>>
-      end
-
-    atoms = {~c"AtU8", <<number - count::signed-32, table::binary, more::binary>>}
-    {:ok, beam} = :beam_lib.build_module(List.keystore(chunks, ~c"AtU8", 0, atoms))
-    %{entry | beam: beam, hash: :crypto.hash(:sha256, beam)}
   end
 end

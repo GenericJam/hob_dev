@@ -38,12 +38,14 @@ defmodule HobDev.Push.Identity do
   @basic_constraints {2, 5, 29, 19}
   @key_usage {2, 5, 29, 15}
 
-  @derive {Inspect, except: [:key]}
   @enforce_keys [:certificate, :key, :fingerprint]
   defstruct [:certificate, :key, :fingerprint]
 
-  @typedoc "`certificate` and `key` are DER, `fingerprint` is lowercase hex."
-  @type t :: %__MODULE__{certificate: binary(), key: binary(), fingerprint: String.t()}
+  @typedoc """
+  `certificate` is DER and `fingerprint` lowercase hex. `key` is a function that returns the key's DER:
+  a crash prints the state it happened in, and no log format prints what is inside a function.
+  """
+  @type t :: %__MODULE__{certificate: binary(), key: (-> binary()), fingerprint: String.t()}
 
   @doc "Makes a new key and its certificate."
   @spec generate() :: t()
@@ -98,30 +100,42 @@ defmodule HobDev.Push.Identity do
   Reads the identity in `path`, making one if there is no file.
 
   A damaged file is an error and stays as it is. A new key in its place would make this machine a
-  stranger to every machine it is paired with, without anyone being told why.
+  stranger to every machine it is paired with, without anyone being told why. A file that others can read
+  or write is an error too: the key in it may not be this machine's alone.
   """
   @spec load_or_create(Path.t()) ::
-          {:ok, t()} | {:error, {:damaged | File.posix(), Path.t()}}
+          {:ok, t()} | {:error, {:damaged | :open_to_others | File.posix(), Path.t()}}
   def load_or_create(path) do
-    case File.read(path) do
-      {:ok, text} -> decode(text, path)
-      {:error, :enoent} -> create(path)
-      {:error, reason} -> {:error, {reason, path}}
+    case load(path) do
+      {:error, {:enoent, ^path}} -> create(path)
+      result -> result
     end
   end
 
-  # Two programs may start at once for the first time. The one that comes second takes the first's.
+  defp load(path) do
+    with :ok <- PrivateFile.check_private(path) do
+      case File.read(path) do
+        {:ok, text} -> decode(text, path)
+        {:error, reason} -> {:error, {reason, path}}
+      end
+    end
+  end
+
+  # Two programs may start at once for the first time. The one that comes second takes the first's. It
+  # looks once only: a link that leads nowhere is there and can't be read, however often one looks.
   defp create(path) do
     identity = generate()
 
     case PrivateFile.create(path, encode(identity)) do
       :ok -> {:ok, identity}
-      {:error, :eexist} -> load_or_create(path)
+      {:error, :eexist} -> load(path)
       {:error, reason} -> {:error, {reason, path}}
     end
   end
 
   defp encode(%__MODULE__{certificate: certificate, key: key}) do
+    key = key.()
+
     JSON.encode!(%{
       certificate: hex(certificate),
       key: hex(key),
@@ -148,7 +162,11 @@ defmodule HobDev.Push.Identity do
   defp hex(bytes), do: Base.encode16(bytes, case: :lower)
 
   defp new(certificate, key),
-    do: %__MODULE__{certificate: certificate, key: key, fingerprint: fingerprint(certificate)}
+    do: %__MODULE__{
+      certificate: certificate,
+      key: fn -> key end,
+      fingerprint: fingerprint(certificate)
+    }
 
   @doc "The SHA-256 of a certificate (DER), in lowercase hex."
   @spec fingerprint(binary()) :: String.t()
@@ -165,7 +183,7 @@ defmodule HobDev.Push.Identity do
     [
       versions: [:"tlsv1.3"],
       cert: identity.certificate,
-      key: {:ECPrivateKey, identity.key},
+      key: {:ECPrivateKey, identity.key.()},
       verify: :verify_peer,
       cacerts: [],
       verify_fun: {&verify(&1, &2, &3, &4, trusted?), nil},

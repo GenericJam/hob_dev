@@ -23,14 +23,21 @@ defmodule HobDev.Host.Loader do
 
   ## Atoms
 
-  A module can't be loaded without making atoms of its name and of the names in it. The VM never frees
-  an atom, and stops when its table of them is full. So the names are counted first, and none becomes
-  an atom unless all of them together would leave a tenth of the table free.
+  A module can't be loaded without making atoms of the names in it. The VM never frees an atom, and stops
+  when its table of them is full. So the names a push brings are counted first, each once: those in the
+  modules' own tables, in their literals, and in what `module_info/1` returns. None becomes an atom
+  unless all of them together would leave a tenth of the VM's table free. Atoms that a module makes when
+  its code runs, as `String.to_atom/1` does, can't be counted.
 
   ## What a push can't touch
 
   Only a module that came from a push is replaced or deleted. One that the VM has from anywhere else,
   or could load from a file, belongs to Erlang, Elixir or this program.
+
+  ## What is here
+
+  The list of pushed modules lives as long as they do, which is as long as the VM. A host that is started
+  again finds both.
   """
 
   alias HobDev.Push.{BeamFile, Diff, Manifest, Protocol}
@@ -44,15 +51,25 @@ defmodule HobDev.Host.Loader do
           not_loaded: [Protocol.named_text()]
         }
 
-  @doc """
-  Loads and deletes what a push asks for. `manifest` is what earlier pushes left here; the one
-  returned is what is here now.
+  @doc "The modules that pushes have left in this VM."
+  @spec manifest() :: Manifest.t()
+  def manifest, do: :persistent_term.get(__MODULE__, %{})
 
-  `{:refused, problems}` means that nothing was loaded or deleted.
+  @doc """
+  Loads and deletes what a push asks for.
+
+  `:outdated` means that the modules here aren't the ones the push was made for, because another came
+  first. `{:refused, problems}` means that something is wrong with it. In both cases nothing was loaded or
+  deleted.
   """
-  @spec apply_push(%{modules: [Protocol.sent_module()], delete: [String.t()]}, Manifest.t()) ::
-          {:ok, outcome(), Manifest.t()} | {:refused, [Protocol.named_text(), ...]}
-  def apply_push(%{modules: sent, delete: delete}, manifest) do
+  @spec apply_push(Protocol.push()) ::
+          {:ok, outcome()} | :outdated | {:refused, [Protocol.named_text(), ...]}
+  def apply_push(%{base: base} = push) do
+    manifest = manifest()
+    if Manifest.digest(manifest) == base, do: apply_push(push, manifest), else: :outdated
+  end
+
+  defp apply_push(%{modules: sent, delete: delete}, manifest) do
     with :ok <- each_once(Enum.map(sent, & &1.name) ++ delete),
          read = Enum.map(sent, &Map.put(&1, :read, BeamFile.read(&1.beam))),
          :ok <- find_problems(read, &damage/1),
@@ -88,7 +105,9 @@ defmodule HobDev.Host.Loader do
         not_loaded: not_loaded
       }
 
-      {:ok, outcome, Diff.apply_to(manifest, gone, Map.new(now_loaded, &{&1.name, &1.hash}))}
+      loaded = Map.new(now_loaded, &{&1.name, &1.hash})
+      :persistent_term.put(__MODULE__, Diff.apply_to(manifest, gone, loaded))
+      {:ok, outcome}
     end
   end
 
@@ -117,7 +136,7 @@ defmodule HobDev.Host.Loader do
         "what arrived isn't what was announced: the SHA-256 differs"
 
       read == {:error, :not_a_module} ->
-        "it isn't a compiled module"
+        "it isn't a compiled module, or one compiled by OTP 27 or earlier"
 
       elem(read, 1).name != name ->
         "the module inside has another name, #{elem(read, 1).name}"
@@ -132,7 +151,13 @@ defmodule HobDev.Host.Loader do
   defp room_for_atoms([first | _more] = read) do
     limit = :erlang.system_info(:atom_limit)
     used = :erlang.system_info(:atom_count)
-    added = Enum.sum_by(read, fn %{read: {:ok, %{atoms: atoms}}} -> atoms end)
+
+    added =
+      read
+      |> Enum.reduce(MapSet.new(), fn %{read: {:ok, %{atoms: atoms}}}, all ->
+        MapSet.union(all, atoms)
+      end)
+      |> MapSet.size()
 
     if used + added <= limit - div(limit, 10) do
       :ok

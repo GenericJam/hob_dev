@@ -32,10 +32,55 @@ defmodule HobDev.Push.IdentityTest do
              elem(tbs, 5)
   end
 
-  test "the key doesn't show when an identity is printed" do
+  test "the key doesn't show when an identity is printed, by Elixir or by Erlang" do
     identity = Identity.generate()
-    refute inspect(identity, limit: :infinity) =~ inspect(identity.key, limit: :infinity)
-    refute inspect(identity) =~ "key:"
+    bytes = identity.key.() |> :binary.bin_to_list() |> Enum.join(",")
+
+    for text <- [
+          inspect(identity, limit: :infinity),
+          :io_lib.format(~c"~tp ~w", [identity, identity])
+        ] do
+      text = text |> IO.chardata_to_string() |> String.replace(~r/\s/, "")
+      # Proves that the rest is there, and in the form the key would be in.
+      assert text =~ identity.certificate |> :binary.bin_to_list() |> Enum.join(",")
+      refute text =~ bytes
+    end
+  end
+
+  test "a file that others can read or write is refused", %{path: path} do
+    {:ok, _identity} = Identity.load_or_create(path)
+
+    for mode <- [0o640, 0o604, 0o620, 0o602] do
+      File.chmod!(path, mode)
+      assert Identity.load_or_create(path) == {:error, {:open_to_others, path}}
+    end
+  end
+
+  # It used to try for ever.
+  test "a link that leads nowhere is an error", %{path: path} do
+    File.ln_s!(path <> ".missing", path)
+    assert Identity.load_or_create(path) == {:error, {:enoent, path}}
+    assert {:ok, _link} = File.read_link(path)
+  end
+
+  # `:ssl` may ask about a certificate in more ways than a test can provoke.
+  test "a certificate is accepted in one case only" do
+    {verify, state} = Identity.tls_options(Identity.generate(), fn _any -> true end)[:verify_fun]
+    verify = &verify.(:certificate, "der", &1, state)
+
+    assert {:valid, _state} = verify.({:bad_cert, :selfsigned_peer})
+
+    for event <- [
+          :valid,
+          :valid_peer,
+          {:bad_cert, :unknown_ca},
+          {:bad_cert, :cert_expired},
+          {:bad_cert, :invalid_signature},
+          {:bad_cert, :max_path_length_reached},
+          {:extension, :any}
+        ] do
+      assert {:fail, _reason} = verify.(event)
+    end
   end
 
   # The file is an owner's own and nothing sends it, but it decides who this machine is.
@@ -70,6 +115,9 @@ defmodule HobDev.Push.IdentityTest do
   end
 
   property "a file of any bytes is refused", %{path: path} do
+    File.touch!(path)
+    File.chmod!(path, 0o600)
+
     check all(bytes <- binary()) do
       File.write!(path, bytes)
       assert Identity.load_or_create(path) == {:error, {:damaged, path}}
@@ -78,6 +126,7 @@ defmodule HobDev.Push.IdentityTest do
 
   test "a file that can't be read is an error", %{path: path} do
     File.mkdir!(path)
+    File.chmod!(path, 0o700)
     assert Identity.load_or_create(path) == {:error, {:eisdir, path}}
   end
 end

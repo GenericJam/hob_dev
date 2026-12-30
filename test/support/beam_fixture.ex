@@ -25,10 +25,25 @@ defmodule HobDev.TestSupport.BeamFixture do
     {Atom.to_string(module), beam}
   end
 
+  @doc "What `value/2` compiles to, but faster and without loading it, for tests that need hundreds."
+  def compile_value(name, value) do
+    forms = [
+      {:attribute, 1, :module, String.to_atom(name)},
+      {:attribute, 1, :export, [value: 0]},
+      {:function, 1, :value, 0, [{:clause, 1, [], [], [:erl_parse.abstract(value)]}]}
+    ]
+
+    {:ok, _module, beam} = :compile.forms(forms, [:binary])
+    {name, beam}
+  end
+
   @doc "Sources as `HobDev.Push.Manifest.from_dirs/1` returns compiled modules."
   def modules(sources) do
-    Map.new(sources, fn source ->
-      {name, beam} = compile(source)
+    sources |> Enum.map(&compile/1) |> entries()
+  end
+
+  def entries(compiled) do
+    Map.new(compiled, fn {name, beam} ->
       {:ok, %{chunks: chunks}} = BeamFile.read(beam)
       {:ok, {_module, md5}} = :beam_lib.md5(beam)
       {name, %{hash: Manifest.content_hash(chunks), md5: md5, beam: beam}}

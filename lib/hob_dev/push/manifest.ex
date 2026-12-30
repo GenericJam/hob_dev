@@ -42,6 +42,13 @@ defmodule HobDev.Push.Manifest do
   @spec hashes(modules()) :: t()
   def hashes(modules), do: Map.new(modules, fn {name, entry} -> {name, entry.hash} end)
 
+  @doc "One hash for a whole manifest, by which two machines know that they mean the same."
+  @spec digest(t()) :: <<_::256>>
+  def digest(manifest) do
+    entries = for {name, hash} <- Enum.sort(manifest), do: [<<byte_size(name)::16>>, name, hash]
+    :crypto.hash(:sha256, entries)
+  end
+
   @doc "The content hash of a module, from the chunks `HobDev.Push.BeamFile.read/1` returns."
   @spec content_hash(%{String.t() => binary()}) :: <<_::256>>
   def content_hash(chunks) do

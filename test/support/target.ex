@@ -51,8 +51,12 @@ defmodule HobDev.TestSupport.Target do
     # The process that `call/4` runs in is gone when it returns, and a link would end the host.
     {:ok, host} = call(vm, GenServer, :start, [Host, options])
     # A VM the test started itself is gone by now, and the host with it.
-    on_exit(fn -> if Process.alive?(vm), do: call(vm, GenServer, :stop, [host]) end)
+    on_exit(fn -> if Process.alive?(vm), do: stop_host(vm, host) end)
     host
+  end
+
+  def stop_host(vm, host) do
+    if call(vm, Process, :alive?, [host]), do: call(vm, GenServer, :stop, [host])
   end
 
   @doc "Pairs a new identity with a host in the other BEAM."

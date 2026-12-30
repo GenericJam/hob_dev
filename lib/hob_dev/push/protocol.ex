@@ -45,7 +45,8 @@ defmodule HobDev.Push.Protocol do
     push: {7, @max_payload},
     push_reply: {8, @max_listing},
     push_refused: {9, @max_listing},
-    failure: {10, 1024}
+    push_outdated: {10, 0},
+    failure: {11, 1024}
   }
 
   @by_code Map.new(@kinds, fn {kind, {code, max}} -> {code, {kind, max}} end)
@@ -63,6 +64,7 @@ defmodule HobDev.Push.Protocol do
           | :push
           | :push_reply
           | :push_refused
+          | :push_outdated
           | :failure
 
   @type named_text :: {name :: String.t(), text :: String.t()}
@@ -74,7 +76,7 @@ defmodule HobDev.Push.Protocol do
           | {:hello_reply, %{accepted?: boolean(), texts: [String.t()]}}
           | {:manifest_request, %{}}
           | {:manifest, Manifest.t()}
-          | {:push, %{modules: [sent_module()], delete: [String.t()]}}
+          | {:push, push()}
           | {:push_reply,
              %{
                loaded: [{String.t(), md5 :: <<_::128>>}],
@@ -82,7 +84,14 @@ defmodule HobDev.Push.Protocol do
                not_loaded: [named_text()]
              }}
           | {:push_refused, [named_text()]}
+          | {:push_outdated, %{}}
           | {:failure, String.t()}
+
+  @typedoc """
+  `base` is the `HobDev.Push.Manifest.digest/1` of the modules the target had when it was asked. The push
+  is only right for a target that still has these.
+  """
+  @type push :: %{base: <<_::256>>, modules: [sent_module()], delete: [String.t()]}
 
   @typedoc "`sha256` is of the bytes in `beam`."
   @type sent_module :: %{name: String.t(), sha256: <<_::256>>, beam: binary()}
@@ -199,14 +208,15 @@ defmodule HobDev.Push.Protocol do
   defp payload(:hello_reply, %{accepted?: accepted?, texts: texts}),
     do: [flag(accepted?), list(texts, &text/1)]
 
-  defp payload(:manifest_request, %{}), do: []
+  defp payload(kind, %{}) when kind in [:manifest_request, :push_outdated], do: []
 
   defp payload(:manifest, manifest) do
     list(manifest, fn {name, <<hash::binary-size(32)>>} -> [name(name), hash] end)
   end
 
-  defp payload(:push, %{modules: modules, delete: delete}) do
+  defp payload(:push, %{base: <<base::binary-size(32)>>, modules: modules, delete: delete}) do
     [
+      base,
       list(delete, &name/1),
       list(modules, fn %{name: name, sha256: <<sha256::binary-size(32)>>, beam: beam} ->
         [name(name), sha256, <<byte_size(beam)::32>>, beam]
@@ -265,7 +275,7 @@ defmodule HobDev.Push.Protocol do
          do: {:ok, %{accepted?: accepted?, texts: texts}, rest}
   end
 
-  defp body(:manifest_request, rest), do: {:ok, %{}, rest}
+  defp body(kind, rest) when kind in [:manifest_request, :push_outdated], do: {:ok, %{}, rest}
 
   defp body(:manifest, payload) do
     with {:ok, entries, rest} <- read_list(payload, &read_name_and(&1, 32)),
@@ -274,10 +284,10 @@ defmodule HobDev.Push.Protocol do
          do: {:ok, manifest, rest}
   end
 
-  defp body(:push, payload) do
-    with {:ok, delete, rest} <- read_list(payload, &read_name/1),
+  defp body(:push, <<base::binary-size(32), rest::binary>>) do
+    with {:ok, delete, rest} <- read_list(rest, &read_name/1),
          {:ok, modules, rest} <- read_list(rest, &read_module/1),
-         do: {:ok, %{modules: modules, delete: delete}, rest}
+         do: {:ok, %{base: base, modules: modules, delete: delete}, rest}
   end
 
   defp body(:push_reply, payload) do
