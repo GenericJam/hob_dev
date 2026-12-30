@@ -930,6 +930,17 @@ defmodule HobDev.Release.LinuxTest do
       end
     end
 
+    test "doesn't take a path from what lib/.<id>/temp links to", context do
+      prefix = Path.join(context.tmp_dir, "prefix")
+      file = "bin/.#{@id}.1234567890"
+      assert {_said, 0} = install(context.newer, [prefix])
+      put(prefix, file, "theirs", 0o644)
+      put(context.tmp_dir, "noted", Path.join(prefix, file) <> "\n", 0o644)
+      File.ln_s!(Path.join(context.tmp_dir, "noted"), Path.join(prefix, "lib/.#{@id}/temp"))
+      assert {_said, 0} = uninstall(prefix)
+      assert File.read!(Path.join(prefix, file)) == "theirs"
+    end
+
     test "a folder by the name of a file being put stays", context do
       prefix = Path.join(context.tmp_dir, "prefix")
       folder = "bin/.#{@id}.1234567890"
