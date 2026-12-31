@@ -9,25 +9,7 @@ defmodule Hob.DevServer.Targets do
   alias Hob.DevServer.Launcher.Output
   alias Hob.Inspector.Client
 
-  # Of the lines the launcher keeps, those shown.
-  @kept_lines 10_000
   @tail_lines 40
-
-  # Runs the command in the background and stops it (SIGTERM) when stdin reaches its end,
-  # which happens when this VM goes away however it ends; otherwise exits as it does.
-  # (A background job's stdin is /dev/null unless redirected: hence fd 3.)
-  @tie """
-  exec 3<&0
-  "$@" </dev/null 3<&- &
-  app=$!
-  (cat <&3; kill -TERM "$app") >/dev/null 2>&1 &
-  exec 3<&-
-  watcher=$!
-  wait "$app"
-  status=$?
-  kill "$watcher" 2>/dev/null
-  exit "$status"
-  """
 
   @doc "Starts the launcher (and the PubSub it reports on) for a task; returns the supervisor."
   @spec start_launcher() :: pid()
@@ -74,23 +56,6 @@ defmodule Hob.DevServer.Targets do
         {:error, "the app didn't start: " <> message}
     end
   end
-
-  @doc """
-  `command` (a string split like a shell would, or a list) wrapped so the app it starts
-  is stopped when this VM exits, even abruptly (Ctrl-C at the break prompt, a kill): the
-  app is signalled once the launcher's end of its standard input closes. On Windows,
-  where Ctrl-C reaches the whole console anyway, the command is left as it is.
-  """
-  @spec tied_to_this_vm(String.t() | [String.t()]) :: String.t() | [String.t()]
-  def tied_to_this_vm(command) do
-    case :os.type() do
-      {:win32, _} -> command
-      _unix -> ["sh", "-c", @tie, "hob-app" | argv(command)]
-    end
-  end
-
-  defp argv(command) when is_binary(command), do: OptionParser.split(command)
-  defp argv(command) when is_list(command), do: command
 
   @doc "An app already running with `HOB_INSPECT=1`: `file:` its endpoint file, or `app:`."
   @spec attach(keyword()) :: {:ok, map()} | {:error, String.t()}
@@ -170,8 +135,8 @@ defmodule Hob.DevServer.Targets do
 
   # The launched app's last lines of output.
   defp output_tail(handle, secrets) do
-    case Launcher.output(handle, nil, @kept_lines) do
-      {:ok, %{lines: lines}} -> Output.tail(lines, @tail_lines, secrets)
+    case Launcher.tail(handle, @tail_lines, secrets) do
+      {:ok, lines} -> lines
       {:error, _} -> []
     end
   end

@@ -6,7 +6,7 @@ defmodule Hob.DevServer.Launcher do
 
   use Supervisor
 
-  alias Hob.DevServer.Launcher.{App, WindowsElixir}
+  alias Hob.DevServer.Launcher.{App, Tie, WindowsElixir}
 
   @registry Hob.DevServer.Launcher.Registry
   @apps Hob.DevServer.Launcher.Apps
@@ -74,6 +74,15 @@ defmodule Hob.DevServer.Launcher do
           {:ok, map()} | {:error, String.t()}
   def output(handle, since \\ nil, limit \\ nil),
     do: with_app(handle, &App.output(&1, since, limit || 200))
+
+  @doc """
+  The last `count` lines of the application's output, with `secrets` masked. One longer than
+  the launcher keeps in one piece counts as several.
+  """
+  @spec tail(String.t(), pos_integer(), [String.t()]) ::
+          {:ok, [String.t()]} | {:error, String.t()}
+  def tail(handle, count, secrets),
+    do: with_app(handle, &{:ok, App.tail(&1, count, secrets)})
 
   @doc "Every launched application's info, oldest first."
   @spec list() :: [map()]
@@ -164,8 +173,15 @@ defmodule Hob.DevServer.Launcher do
          {:ok, executable} <- executable(program, cwd),
          {:ok, env} <- env(spec["env"]),
          {:ok, env} <- headless(env, spec["headless"]) do
-      {executable, args} = windows_batch(executable, args, env)
+      {executable, args} = platform_command(executable, args, env)
       {:ok, %{cwd: cwd, argv: argv, executable: executable, args: args, env: env}}
+    end
+  end
+
+  defp platform_command(executable, args, env) do
+    case :os.type() do
+      {:win32, _} -> windows_batch(executable, args, env)
+      _unix -> Tie.command(executable, args)
     end
   end
 
@@ -174,9 +190,6 @@ defmodule Hob.DevServer.Launcher do
   # again and break on quotes and parentheses.
   defp windows_batch(executable, args, env) do
     cond do
-      not match?({:win32, _}, :os.type()) ->
-        {executable, args}
-
       erl = WindowsElixir.command(executable, args, env) ->
         erl
 

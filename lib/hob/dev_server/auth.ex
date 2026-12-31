@@ -2,8 +2,8 @@ defmodule Hob.DevServer.Auth do
   @moduledoc false
   # Per-run access control for `mix hob.server`.
   #
-  # Every run has an access token (random unless `--token` or `HOB_DEV_TOKEN` names
-  # one). Agents and scripts send it as `Authorization: Bearer <token>`. A browser opens
+  # Every run has an access token (random unless `--token-file`, `HOB_DEV_TOKEN` or `--token`
+  # gives one). Agents and scripts send it as `Authorization: Bearer <token>`. A browser opens
   # the printed `/?token=...` URL once: that request stores a SHA-256 digest of the token
   # in the signed session cookie and redirects to `/` without the query string; later
   # requests and the LiveView socket present the session. The endpoint's

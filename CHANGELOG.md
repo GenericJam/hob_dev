@@ -11,6 +11,8 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   words, and send what you changed into the running app, which keeps its state. Tried on one Linux machine
   only. The page is
   [docs/push.md](https://github.com/GenericJam/hob_dev/blob/main/docs/push.md).
+- `mix hob.server --token-file PATH` reads the token from a file. Prefer it, or `HOB_DEV_TOKEN`, to
+  `--token`, which every user of the machine can read in the list of processes. (#28)
 
 ### Changed
 
@@ -25,6 +27,12 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   loads: 35 MB less in an app on macOS that was run with `mix run` before. (#26)
 - `mix hob.server` and the tasks that start an app: on a busy machine, a program that ended at once could crash
   the launcher instead of being reported.
+- On macOS and Linux, launched apps end with `mix hob.server`, `mix hob.smoke`, `mix hob.monkey` and
+  `mix hob.record`, also when these are killed: SIGTERM, then SIGKILL after 5 seconds. On Windows they still
+  keep running if the server is killed. (#28)
+- Launched apps no longer inherit `HOB_DEV_TOKEN` and `HOB_DEV_SERVER_FILE`. (#28)
+- A line of output that never ends no longer takes more and more memory: one of over 16 KB counts as
+  several. Output that isn't UTF-8 no longer makes the `output` tool and `mix hob.smoke` fail. (#28)
 - `mix hob.smoke` masks the values of `--secret` in the application's last output, which it prints when
   the application stops during a flow or doesn't start. (#30)
 - `mix hob.smoke` said that a flow passed whose application had logged an error, if the application has
