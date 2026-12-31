@@ -97,7 +97,7 @@ defmodule HobDev.TestSupport.Target do
   def pair(vm, host) do
     identity = Identity.generate()
     words = call(vm, Host, :open_pairing, [host])
-    {:ok, target} = Push.pair(call(vm, Host, :address, [host]), words, identity, "test")
+    {:ok, target, _system} = Push.pair(call(vm, Host, :address, [host]), words, identity, "test")
     {target, identity}
   end
 

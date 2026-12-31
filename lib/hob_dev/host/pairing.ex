@@ -49,6 +49,10 @@ defmodule HobDev.Host.Pairing do
     }
   end
 
+  @doc "How long a pairing is still open, in milliseconds."
+  @spec time_left(t(), integer()) :: non_neg_integer()
+  def time_left(pairing, now), do: max(pairing.closes_at - now, 0)
+
   @doc "Whether a pairing is open."
   @spec open?(t() | nil, integer()) :: boolean()
   def open?(pairing, now), do: pairing != nil and now < pairing.closes_at

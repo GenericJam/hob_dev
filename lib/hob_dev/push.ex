@@ -6,7 +6,7 @@ defmodule HobDev.Push do
       {:ok, identity} = HobDev.Push.Identity.load_or_create(path)
       {:ok, target} = HobDev.Push.pair({{192, 168, 1, 20}, 4040}, "ivory tunnel goat", identity, "laptop")
 
-      {:ok, modules} = HobDev.Push.Manifest.from_build("_build/dev", :my_app)
+      {:ok, modules} = HobDev.Push.Manifest.from_dirs(["_build/dev/lib/my_app/ebin"])
       {:ok, connection} = HobDev.Push.connect(target, identity)
       {:ok, %{loaded: _, deleted: _}} = HobDev.Push.push(connection, modules)
 
@@ -16,7 +16,7 @@ defmodule HobDev.Push do
   places, so close a connection that isn't needed any more.
   """
 
-  alias HobDev.Push.{Address, Diff, Identity, Manifest, PairingWords, Protocol, Srp, Version}
+  alias HobDev.Push.{Address, Build, Diff, Identity, Manifest, PairingWords, Protocol, Srp}
 
   @connect_timeout 15_000
   @reply_timeout 15_000
@@ -32,10 +32,19 @@ defmodule HobDev.Push do
           fingerprint: String.t()
         }
 
-  @typedoc "`notes` are differences between the two machines that don't prevent a push."
-  @type connection :: %{socket: :ssl.sslsocket(), notes: [String.t()]}
+  @typedoc """
+  `notes` are differences between the two machines that don't matter to a push. `missing` is what the app
+  needs there and a push can't bring. `apps` are those whose modules the target has from its own build.
+  """
+  @type connection :: %{
+          socket: :ssl.sslsocket(),
+          notes: [String.t()],
+          missing: [String.t()],
+          apps: [String.t()]
+        }
 
-  @type summary :: %{loaded: [String.t()], deleted: [String.t()]}
+  @typedoc "`left` are modules that are only there, in the target's own build. They stay."
+  @type summary :: %{loaded: [String.t()], deleted: [String.t()], left: [String.t()]}
 
   @typedoc """
   Why nothing was sent, or what became of it:
@@ -94,10 +103,11 @@ defmodule HobDev.Push do
   has typed the words, never again by itself. If words that were typed correctly are refused twice, stop:
   another machine may be answering in the target's place. Try on another network.
 
-  Keep the target that is returned: it is what `connect/3` needs, and the words work once.
+  Keep the target that is returned: it is what `connect/3` needs, and the words work once. The system it runs
+  on is returned too, for a name.
   """
   @spec pair({:inet.ip_address(), :inet.port_number()}, String.t(), Identity.t(), String.t()) ::
-          {:ok, target()} | {:error, error()}
+          {:ok, target(), Protocol.system()} | {:error, error()}
   def pair(address_and_port, words, identity, label) do
     # Arguments that match no clause are printed with the error, and the words would be among them.
     with {:ok, {address, port}} <- check_address(address_and_port),
@@ -107,8 +117,8 @@ defmodule HobDev.Push do
       result = prove(socket, words, identity, label)
       :ssl.close(socket)
 
-      with {:ok, fingerprint} <- result,
-           do: {:ok, %{address: address, port: port, fingerprint: fingerprint}}
+      with {:ok, fingerprint, system} <- result,
+           do: {:ok, %{address: address, port: port, fingerprint: fingerprint}, system}
     end
   end
 
@@ -123,9 +133,10 @@ defmodule HobDev.Push do
          exchange = %{host: host, client: identity.fingerprint, a: a, b: b},
          proof = Srp.client_proof(key, exchange, label),
          message = {:pair_proof, %{proof: proof, label: label}},
-         {:ok, %{proof: answer}} <- request(socket, message, [:pair_reply], @reply_timeout),
+         {:ok, %{proof: answer, system: system}} <-
+           request(socket, message, [:pair_reply], @reply_timeout),
          true <- :crypto.hash_equals(answer, Srp.host_proof(key, exchange, proof)) do
-      {:ok, host}
+      {:ok, host, system}
     else
       {:ok, %{refusal: refusal}} -> {:error, {:not_paired, refusal}}
       # Text from a machine that hasn't proved anything. It could be made to mislead whoever reads it.
@@ -149,17 +160,22 @@ defmodule HobDev.Push do
   @doc """
   Connects to a paired target and compares versions.
 
-  `native` names the native library the app was compiled against, if it has one.
+  `build` is the app that is going to be pushed. The target has to run the same.
   """
-  @spec connect(target(), Identity.t(), Version.native() | nil) ::
-          {:ok, connection()} | {:error, error()}
-  def connect(target, %Identity{} = identity, native \\ nil) do
+  @spec connect(target(), Identity.t(), Build.t()) :: {:ok, connection()} | {:error, error()}
+  def connect(target, %Identity{} = identity, build \\ %Build{}) do
     %{address: address, port: port, fingerprint: fingerprint} = target
 
     with {:ok, socket} <- open(address, port, identity, &(&1 == fingerprint)),
-         {:ok, reply} <- first_request(socket, {:hello, Version.current(native)}, [:hello_reply]) do
+         {:ok, reply} <- first_request(socket, {:hello, Build.version(build)}, [:hello_reply]) do
       if reply.accepted? do
-        {:ok, %{socket: socket, notes: reply.texts}}
+        {:ok,
+         %{
+           socket: socket,
+           notes: reply.texts,
+           missing: reply.missing,
+           apps: reply.apps
+         }}
       else
         :ssl.close(socket)
         {:error, {:version_mismatch, reply.texts}}
@@ -175,23 +191,27 @@ defmodule HobDev.Push do
     :ok
   end
 
-  @doc "What earlier pushes left on the target."
+  @doc "The app's modules as the target has them: of its own build, with what pushes changed since."
   @spec manifest(connection()) :: {:ok, Manifest.t()} | {:error, error()}
-  def manifest(%{socket: socket}),
+  def manifest(connection) do
+    with {:ok, %{modules: modules}} <- ask_manifest(connection), do: {:ok, modules}
+  end
+
+  defp ask_manifest(%{socket: socket}),
     do: request(socket, {:manifest_request, %{}}, [:manifest], @reply_timeout)
 
   @doc """
-  Makes the pushed modules on the target the ones in `modules`: sends those that are new or
-  changed, and deletes those that are gone from here.
+  Makes the app's modules on the target the ones in `modules`: sends those that are new or changed, and
+  deletes those that an earlier push brought and that are gone from here.
 
-  `:ok` means that the target now runs exactly these. It reports the MD5 of each module as its VM has
-  it after loading, and that is compared with the one here.
+  `:ok` means that the target now runs all of these. What else it has of its own build is in `left`. It
+  reports the MD5 of each module as its VM has it after loading, and that is compared with the one here.
   """
   @spec push(connection(), Manifest.modules()) :: {:ok, summary()} | {:error, error()}
   def push(connection, modules) do
-    with {:ok, remote} <- manifest(connection) do
-      case Diff.compute(remote, Manifest.hashes(modules)) do
-        %Diff{send: [], delete: []} -> {:ok, %{loaded: [], deleted: []}}
+    with {:ok, %{modules: remote, built: built}} <- ask_manifest(connection) do
+      case Diff.compute(remote, Manifest.hashes(modules), built) do
+        %Diff{send: [], delete: [], left: left} -> {:ok, %{loaded: [], deleted: [], left: left}}
         %Diff{} = diff -> send_push(connection.socket, diff, Manifest.digest(remote), modules)
       end
     end
@@ -228,7 +248,7 @@ defmodule HobDev.Push do
         Enum.map(silent, &{&1, "the target didn't say what became of it"}) ++
         Enum.map(diff.delete -- reply.deleted, &{&1, "the target still has it"})
 
-    summary = %{loaded: loaded, deleted: reply.deleted}
+    summary = %{loaded: loaded, deleted: reply.deleted, left: diff.left}
     if problems == [], do: {:ok, summary}, else: {:error, {:incomplete, summary, problems}}
   end
 

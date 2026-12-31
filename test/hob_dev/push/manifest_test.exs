@@ -28,8 +28,33 @@ defmodule HobDev.Push.ManifestTest do
       assert hash(first) == hash(second)
     end
 
-    # What a running program can see of its own module.
-    test "changes with code, attributes, line numbers and the source's path", %{name: name} do
+    # What differs between two checkouts, as `mix compile` in both shows: see `Mix.Tasks.Hob.PushTest`.
+    test "is the same for the same file in another folder", %{name: name} do
+      {:ok, _module, chunks} = :beam_lib.all_chunks(compile("def f, do: 1", "a.ex", name))
+
+      [first, second] =
+        for source <- [~c"/home/a/lib/a.ex", ~c"c:/b/lib/a.ex"] do
+          compiled = :erlang.term_to_binary(version: ~c"10", options: [], source: source)
+
+          {:ok, beam} =
+            :beam_lib.build_module(List.keyreplace(chunks, ~c"CInf", 0, {~c"CInf", compiled}))
+
+          beam
+        end
+
+      assert first != second
+      assert hash(first) == hash(second)
+    end
+
+    # It would name a file of the other machine.
+    test "is another one if the code itself has the folder", %{name: name} do
+      [first, second] =
+        for dir <- ["/home/a", "/mnt/b"], do: compile("def f, do: __DIR__", "#{dir}/a.ex", name)
+
+      refute hash(first) == hash(second)
+    end
+
+    test "changes with code, attributes and line numbers", %{name: name} do
       attribute =
         &"Module.register_attribute(__MODULE__, :tag, persist: true)\n@tag #{&1}\ndef f, do: 1"
 
@@ -37,8 +62,7 @@ defmodule HobDev.Push.ManifestTest do
             {compile("def f, do: 1", "a.ex", name), compile("def f, do: 2", "a.ex", name)},
             {compile(attribute.(1), "a.ex", name), compile(attribute.(2), "a.ex", name)},
             {compile("def f, do: g()\ndef g, do: raise(\"x\")", "a.ex", name),
-             compile("def f, do: g()\n\ndef g, do: raise(\"x\")", "a.ex", name)},
-            {compile("def f, do: 1", "a.ex", name), compile("def f, do: 1", "b.ex", name)}
+             compile("def f, do: g()\n\ndef g, do: raise(\"x\")", "a.ex", name)}
           ] do
         refute hash(first) == hash(second)
       end
@@ -47,7 +71,7 @@ defmodule HobDev.Push.ManifestTest do
     # The claim the hash rests on. The VM is asked, not the documentation. Modules without these parts are
     # what releases are made of. One with anything else changed must never be loaded in a test: the VM
     # doesn't check, and has taken all of a machine's memory.
-    test "leaves out only chunks the VM does without" do
+    test "leaves out, but for CInf, only chunks the VM does without" do
       name = BeamFixture.unique_name("Unread")
       source = "defmodule #{name} do\ndef f(x), do: g(x) + 1\ndefp g(x), do: x * 2\nend"
       {^name, beam} = BeamFixture.compile(source)
@@ -72,7 +96,7 @@ defmodule HobDev.Push.ManifestTest do
 
     property "changes with a change in any other chunk" do
       {:ok, %{chunks: chunks}} = BeamFile.read(compile("def f(x), do: x + 1"))
-      read = Map.keys(Map.drop(chunks, Manifest.unread_chunks()))
+      read = Map.keys(Map.drop(chunks, ["CInf" | Manifest.unread_chunks()]))
 
       check all(id <- member_of(read), more <- binary(min_length: 1)) do
         changed = Map.update!(chunks, id, &(&1 <> more))
@@ -97,7 +121,7 @@ defmodule HobDev.Push.ManifestTest do
     end
   end
 
-  describe "from_build" do
+  describe "the apps an app needs" do
     setup do
       %{dir: Files.temp_dir()}
     end
@@ -116,48 +140,44 @@ defmodule HobDev.Push.ManifestTest do
       File.write!(Path.join([dir, "lib", Atom.to_string(app), "ebin", "#{app}.app"]), text)
     end
 
-    test "follows what an app needs and leaves out what only an excluded one does", %{dir: dir} do
-      expected = [
-        build(dir, :my_app, [:kernel, :stdlib, :needed, :dev_only]),
-        build(dir, :needed, [:deeper, :my_app]),
-        build(dir, :deeper, [], included_applications: [:included]),
-        build(dir, :included, [])
-      ]
-
-      build(dir, :dev_only, [:for_dev_only])
-      build(dir, :for_dev_only, [])
+    test "are those its .app files name, as far as they are in the build", %{dir: dir} do
+      build(dir, :my_app, [:kernel, :stdlib, :needed])
+      build(dir, :needed, [:deeper, :my_app])
+      build(dir, :deeper, [], included_applications: [:included])
+      build(dir, :included, [])
       build(dir, :unrelated, [])
 
-      assert {:ok, modules} = Manifest.from_build(dir, :my_app, [:dev_only])
-      assert Enum.sort(Map.keys(modules)) == Enum.sort(expected)
+      assert Manifest.needed(dir, :my_app) == {:ok, [:deeper, :included, :my_app, :needed]}
     end
 
-    # An empty answer would delete every module on the target.
-    test "of an app that isn't there is an error, not an empty app", %{dir: dir} do
+    test "are an error for an app that isn't there", %{dir: dir} do
       build(dir, :my_app, [])
-      assert {:error, {path, :enoent}} = Manifest.from_build(dir, :my_ap)
+      assert {:error, {path, :enoent}} = Manifest.needed(dir, :my_ap)
       assert path =~ "my_ap/ebin"
     end
 
-    test "with an .app file that can't be read is an error", %{dir: dir} do
+    test "are an error if an .app file can't be read", %{dir: dir} do
       build(dir, :my_app, [])
       path = Path.join([dir, "lib", "my_app", "ebin", "my_app.app"])
 
       File.write!(path, "{application, my_app, [{applications, [:kernel]}]}.")
-      assert {:error, {^path, _reason}} = Manifest.from_build(dir, :my_app)
+      assert {:error, {^path, _reason}} = Manifest.needed(dir, :my_app)
 
       File.write!(path, "{application, other, []}.")
-      assert Manifest.from_build(dir, :my_app) == {:error, {path, :not_an_app_file}}
+      assert Manifest.needed(dir, :my_app) == {:error, {path, :not_an_app_file}}
 
       File.rm!(path)
-      assert Manifest.from_build(dir, :my_app) == {:error, {path, :enoent}}
+      assert Manifest.needed(dir, :my_app) == {:error, {path, :enoent}}
     end
 
-    test "with a damaged module is an error that names the file", %{dir: dir} do
+    test "with a damaged module can't be read, and the error names the file", %{dir: dir} do
       name = build(dir, :my_app, [])
-      path = Path.join([dir, "lib", "my_app", "ebin", name <> ".beam"])
+      ebin = Path.join([dir, "lib", "my_app", "ebin"])
+      assert {:ok, %{^name => _entry}} = Manifest.from_dirs([ebin])
+
+      path = Path.join(ebin, name <> ".beam")
       File.write!(path, "half")
-      assert Manifest.from_build(dir, :my_app) == {:error, {path, :not_a_module}}
+      assert Manifest.from_dirs([ebin]) == {:error, {path, :not_a_module}}
     end
   end
 end

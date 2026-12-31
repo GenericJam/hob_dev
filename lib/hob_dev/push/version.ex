@@ -1,17 +1,23 @@
 defmodule HobDev.Push.Version do
   @moduledoc """
-  What has to be the same on both machines before a module is sent.
+  What has to be the same on both machines before a module is sent, and what else has to be, for a push
+  to be all of the change.
 
   - The OTP release: code compiled for one may not load, or may misbehave, on another.
   - Elixir's major and minor version: compiled code calls functions inside Elixir that move
     between minor versions. A difference within a minor version is only pointed out.
   - The native library, when either side names one. Pushing modules can't change Rust code.
+  - The app: the target may be running another one.
+
+  A dependency that isn't given as a path isn't pushed, so one that is another one there, or missing, is
+  told as `missing`. The modules are sent all the same. If `mix.exs` is the same on both machines, a dependency
+  that the target doesn't have is left out there on purpose, for its system, and isn't told.
 
   The operating system and processor are expected to differ and aren't compared.
   """
 
   @enforce_keys [:otp, :elixir]
-  defstruct [:otp, :elixir, :native]
+  defstruct [:otp, :elixir, native: nil, app: nil, project: <<0::256>>, deps: %{}]
 
   @typedoc """
   `variant` is how the library was built, for example with or without the inspector, and
@@ -19,7 +25,15 @@ defmodule HobDev.Push.Version do
   """
   @type native :: %{version: String.t(), variant: String.t(), sources: String.t()}
 
-  @type t :: %__MODULE__{otp: String.t(), elixir: String.t(), native: native() | nil}
+  @typedoc "`app`, `project` and `deps` are those of `HobDev.Push.Build`."
+  @type t :: %__MODULE__{
+          otp: String.t(),
+          elixir: String.t(),
+          native: native() | nil,
+          app: String.t() | nil,
+          project: <<_::256>>,
+          deps: %{String.t() => <<_::256>>}
+        }
 
   @doc "The versions this VM runs, with the native library the caller names, if any."
   @spec current(native() | nil) :: t()
@@ -35,18 +49,54 @@ defmodule HobDev.Push.Version do
   Compares the target's versions with those of the machine that pushes. The texts are for the
   person pushing: what differs, and what to do about it.
   """
-  @spec check(t(), t()) :: {:ok, notes :: [String.t()]} | {:error, problems :: [String.t(), ...]}
+  @spec check(t(), t()) ::
+          {:ok, notes :: [String.t()], missing :: [String.t()]}
+          | {:error, problems :: [String.t(), ...]}
   def check(%__MODULE__{} = host, %__MODULE__{} = client) do
     {problems, notes} =
-      [otp(host.otp, client.otp), elixir(host.elixir, client.elixir)]
+      [app(host.app, client.app), otp(host.otp, client.otp), elixir(host.elixir, client.elixir)]
       |> Enum.concat(native(host.native, client.native))
       |> Enum.reject(&(&1 == :same))
       |> Enum.split_with(&match?({:problem, _text}, &1))
 
-    if problems == [], do: {:ok, texts(notes)}, else: {:error, texts(problems)}
+    if problems == [],
+      do: {:ok, texts(notes), missing(host, client)},
+      else: {:error, texts(problems)}
+  end
+
+  defp missing(host, client) do
+    for {name, hash} <- Enum.sort(client.deps),
+        text = dependency(name, hash, host, client),
+        do: text
+  end
+
+  defp dependency(name, hash, %{deps: deps} = host, client) do
+    case deps do
+      %{^name => ^hash} ->
+        nil
+
+      %{^name => _other} ->
+        "The dependency #{name} is another one there. Update the project on the target, run " <>
+          "`mix deps.get` in it and start it again"
+
+      %{} when host.project == client.project ->
+        nil
+
+      %{} ->
+        "The target has no dependency #{name}. Update the project on the target, run " <>
+          "`mix deps.get` in it and start it again"
+    end
   end
 
   defp texts(findings), do: Enum.map(findings, fn {_kind, text} -> text end)
+
+  defp app(same, same), do: :same
+
+  defp app(host, client) do
+    {:problem,
+     "The target runs #{host || "no app"}, and this project is #{client || "none"}. " <>
+       "Start `mix hob.host` in the same project there"}
+  end
 
   defp otp(same, same), do: :same
 

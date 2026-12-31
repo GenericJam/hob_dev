@@ -50,6 +50,15 @@ defmodule HobDev.Push.PrivateFile do
     end
   end
 
+  @doc "Makes a directory if it isn't there, and refuses one that others can write to."
+  @spec prepare_dir(Path.t()) :: :ok | {:error, {:open_to_others | File.posix(), Path.t()}}
+  def prepare_dir(dir) do
+    case make_dir(dir) do
+      :ok -> check_unwritable(dir)
+      {:error, reason} -> {:error, {reason, dir}}
+    end
+  end
+
   @doc """
   Refuses a directory that others can write to, as they could put files of their own in it.
 

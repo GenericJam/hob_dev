@@ -18,9 +18,9 @@ defmodule HobDev.Push.VersionTest do
     assert {:error, [text]} = Version.check(@version, %{@version | elixir: "1.19.5"})
     assert text =~ "the target runs 1.20.1, this machine 1.19.5"
 
-    assert {:ok, [patch]} = Version.check(@version, %{@version | elixir: "1.20.2"})
+    assert {:ok, [patch], []} = Version.check(@version, %{@version | elixir: "1.20.2"})
     assert patch =~ "this machine 1.20.2"
-    assert {:ok, [_note]} = Version.check(@version, %{@version | elixir: "1.20.0-rc.5"})
+    assert {:ok, [_note], []} = Version.check(@version, %{@version | elixir: "1.20.0-rc.5"})
   end
 
   test "each difference in the native library is a problem that says to build it again" do
@@ -40,6 +40,41 @@ defmodule HobDev.Push.VersionTest do
     assert text =~ "this machine named none"
   end
 
+  test "another app is a problem that names both" do
+    host = %{@version | app: "notes"}
+    assert {:error, [text]} = Version.check(host, %{@version | app: "calc"})
+    assert text =~ "The target runs notes, and this project is calc"
+    assert {:error, [_text]} = Version.check(host, @version)
+    assert {:error, [_text]} = Version.check(@version, host)
+  end
+
+  test "a dependency that is another one there is missing, and doesn't stop the push" do
+    [one, other] = [<<1::256>>, <<2::256>>]
+    host = %{@version | deps: %{"jason" => one, "for_windows" => one}}
+    client = %{@version | deps: %{"jason" => other, "for_linux" => one}}
+
+    assert {:ok, [], [text]} = Version.check(host, client)
+    assert text =~ "jason is another one there"
+    assert text =~ "mix deps.get"
+  end
+
+  # With the same mix.exs, it is one that only this system has.
+  test "a dependency the target doesn't have is missing only if mix.exs differs too" do
+    client = %{@version | deps: %{"new" => <<1::256>>}}
+    assert Version.check(@version, client) == {:ok, [], []}
+    assert {:ok, [], [text]} = Version.check(%{@version | project: <<1::256>>}, client)
+    assert text =~ "has no dependency new"
+  end
+
+  property "every dependency that both have and that differs is named, and no other" do
+    check all(host <- PushGenerators.deps(), client <- PushGenerators.deps()) do
+      {:ok, [], missing} = Version.check(%{@version | deps: host}, %{@version | deps: client})
+      differ = for {name, hash} <- client, host[name] not in [nil, hash], do: name
+      assert length(missing) == length(differ)
+      assert Enum.all?(Enum.zip(missing, Enum.sort(differ)), fn {text, name} -> text =~ name end)
+    end
+  end
+
   test "problems are reported together, without the notes" do
     client = %Version{otp: "28", elixir: "1.20.0", native: %{@native | sources: "def"}}
     assert {:error, [otp, native]} = Version.check(@version, client)
@@ -49,7 +84,7 @@ defmodule HobDev.Push.VersionTest do
 
   property "the same versions give neither a problem nor a note" do
     check all(version <- PushGenerators.version()) do
-      assert Version.check(version, version) == {:ok, []}
+      assert Version.check(version, version) == {:ok, [], []}
     end
   end
 
@@ -60,7 +95,13 @@ defmodule HobDev.Push.VersionTest do
             client <- PushGenerators.version(),
             host != client
           ) do
-      assert {_result, [_text | _more]} = Version.check(host, client)
+      texts =
+        case Version.check(host, client) do
+          {:ok, notes, []} -> notes
+          {:error, problems} -> problems
+        end
+
+      assert texts != []
     end
   end
 

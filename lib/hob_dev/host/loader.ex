@@ -31,8 +31,12 @@ defmodule HobDev.Host.Loader do
 
   ## What a push can't touch
 
-  Only a module that came from a push is replaced or deleted. One that the VM has from anywhere else,
-  or could load from a file, belongs to Erlang, Elixir or this program.
+  A module is replaced if a push brought it, or if it is one of the app's own build (`adopt/1`): the app
+  itself and its dependencies given as a path. One that the VM has from anywhere else, or could load from
+  another file, belongs to Erlang, Elixir, hob_dev or a dependency nobody edits here.
+
+  Only a module that a push brought is deleted, and only if the app's build has none of that name. The VM
+  would load that one's file again at the next call.
 
   ## What is here
 
@@ -45,15 +49,56 @@ defmodule HobDev.Host.Loader do
   # Stands where the VM keeps the path of a module's file, and marks the module as pushed.
   @origin ~c"pushed by hob_dev"
 
+  @typedoc """
+  The modules of the app's own build, by name: the file each is loaded from, and its content hash. The hash is
+  zeros if the VM runs something else than what is in the file.
+  """
+  @type built :: %{String.t() => %{file: Path.t(), hash: <<_::256>>}}
+
   @type outcome :: %{
           loaded: [{String.t(), <<_::128>>}],
           deleted: [String.t()],
           not_loaded: [Protocol.named_text()]
         }
 
-  @doc "The modules that pushes have left in this VM."
-  @spec manifest() :: Manifest.t()
-  def manifest, do: :persistent_term.get(__MODULE__, %{})
+  @doc """
+  Takes the modules in the given `ebin` directories for the app's own, and loads them all.
+
+  Under Mix the VM loads a module when it is first called, from the file as it is then. Someone may have
+  compiled again by that time. Loaded now, what the VM runs is what is said here.
+  """
+  @spec adopt([Path.t()]) :: {:ok, built()} | {:error, {Path.t(), term()}}
+  def adopt(dirs) do
+    with {:ok, read} <- read_each(dirs) do
+      # One whose @on_load function fails stays out, and is found again when it is called.
+      :code.ensure_modules_loaded(for {_dir, name, _entry} <- read, do: String.to_atom(name))
+
+      {:ok,
+       for {dir, name, entry} <- read, into: %{} do
+         module = String.to_existing_atom(name)
+         as_built? = not loaded?(module) or running_md5(module) == entry.md5
+         hash = if as_built?, do: entry.hash, else: <<0::256>>
+         {name, %{file: Path.join(dir, name <> ".beam"), hash: hash}}
+       end}
+    end
+  end
+
+  defp read_each(dirs) do
+    Enum.reduce_while(dirs, {:ok, []}, fn dir, {:ok, read} ->
+      case Manifest.from_dirs([dir]) do
+        {:ok, modules} -> {:cont, {:ok, for({name, e} <- modules, do: {dir, name, e}) ++ read}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  @doc "The app's modules in this VM: those of its own build, with what pushes have changed since."
+  @spec manifest(built()) :: Manifest.t()
+  def manifest(built) do
+    built |> Map.new(fn {name, %{hash: hash}} -> {name, hash} end) |> Map.merge(pushed())
+  end
+
+  defp pushed, do: :persistent_term.get(__MODULE__, %{})
 
   @doc """
   Loads and deletes what a push asks for.
@@ -62,21 +107,20 @@ defmodule HobDev.Host.Loader do
   first. `{:refused, problems}` means that something is wrong with it. In both cases nothing was loaded or
   deleted.
   """
-  @spec apply_push(Protocol.push()) ::
+  @spec apply_push(Protocol.push(), built()) ::
           {:ok, outcome()} | :outdated | {:refused, [Protocol.named_text(), ...]}
-  def apply_push(%{base: base} = push) do
-    manifest = manifest()
-    if Manifest.digest(manifest) == base, do: apply_push(push, manifest), else: :outdated
+  def apply_push(%{base: base} = push, built) do
+    if Manifest.digest(manifest(built)) == base, do: load(push, built, pushed()), else: :outdated
   end
 
-  defp apply_push(%{modules: sent, delete: delete}, manifest) do
+  defp load(%{modules: sent, delete: delete}, built, pushed) do
     with :ok <- each_once(Enum.map(sent, & &1.name) ++ delete),
          read = Enum.map(sent, &Map.put(&1, :read, BeamFile.read(&1.beam))),
          :ok <- find_problems(read, &damage/1),
          :ok <- room_for_atoms(read),
          modules = Enum.map(read, &describe/1),
-         :ok <- find_problems(modules, &ownership/1),
-         :ok <- find_problems(delete, &unknown(&1, manifest)),
+         :ok <- find_problems(modules, &ownership(&1, built)),
+         :ok <- find_problems(delete, &undeletable(&1, built, pushed)),
          deleted = Enum.map(delete, &String.to_existing_atom/1),
          :ok <- find_problems(Enum.map(modules, & &1.module) ++ deleted, &lingering/1),
          {stuck, loadable} = Enum.split_with(modules, &(&1.native? and loaded?(&1.module))),
@@ -88,7 +132,9 @@ defmodule HobDev.Host.Loader do
       not_loaded =
         Enum.map(
           stuck,
-          &{&1.name, "it calls native code; restart the target to run the new version"}
+          &{&1.name,
+           "it calls native code, which a running program can't replace. Update the project on the " <>
+             "target, build it there and start it again"}
         ) ++
           Enum.map(
             failed,
@@ -106,7 +152,7 @@ defmodule HobDev.Host.Loader do
       }
 
       loaded = Map.new(now_loaded, &{&1.name, &1.hash})
-      :persistent_term.put(__MODULE__, Diff.apply_to(manifest, gone, loaded))
+      :persistent_term.put(__MODULE__, Diff.apply_to(pushed, gone, loaded))
       {:ok, outcome}
     end
   end
@@ -176,16 +222,29 @@ defmodule HobDev.Host.Loader do
     %{module: String.to_atom(name), name: name, beam: beam, hash: hash, native?: native?}
   end
 
-  defp ownership(%{module: module}) do
+  defp ownership(%{module: module, name: name}, built) do
     case :code.which(module) do
       :non_existing -> nil
       @origin -> nil
-      _elsewhere -> "it belongs to Erlang, Elixir or the target's own program, not to an app"
+      file -> if not own_file?(file, built[name]), do: "it isn't the app's: #{origin(file)}"
     end
   end
 
-  defp unknown(name, manifest) do
-    if not is_map_key(manifest, name), do: "it can't be deleted: no push put it here"
+  # Also `:preloaded` and `:cover_compiled`, which are no files.
+  defp own_file?(file, %{file: own}) when is_list(file),
+    do: Path.expand(List.to_string(file)) == Path.expand(own)
+
+  defp own_file?(_file, _not_built), do: false
+
+  defp origin(file) when is_list(file), do: "the target has it from #{file}"
+  defp origin(other), do: "on the target it is #{other}"
+
+  defp undeletable(name, built, pushed) do
+    cond do
+      is_map_key(built, name) -> "it can't be deleted: it is in the target's own build"
+      not is_map_key(pushed, name) -> "it can't be deleted: no push put it here"
+      true -> nil
+    end
   end
 
   # A VM keeps two versions of a module, the new one and the one before it. Loading a third would

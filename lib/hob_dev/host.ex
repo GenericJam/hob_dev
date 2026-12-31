@@ -25,7 +25,7 @@ defmodule HobDev.Host do
   require Logger
 
   alias HobDev.Host.{Connection, Loader, Pairing, Trust}
-  alias HobDev.Push.{Address, Identity, PairingWords, Version}
+  alias HobDev.Push.{Address, Build, Identity, PairingWords}
 
   @connections 16
   @time_to_authenticate 10_000
@@ -35,8 +35,25 @@ defmodule HobDev.Host do
           {:dir, Path.t()}
           | {:ip, :inet.ip_address() | :network}
           | {:port, :inet.port_number()}
-          | {:native, Version.native()}
+          | {:build, Build.t()}
+          | {:notify, pid()}
           | {:time_to_authenticate, pos_integer()}
+
+  @typedoc """
+  What `:notify` is told, as `{HobDev.Host, event}`. The names are those that machines gave themselves.
+  """
+  @type event ::
+          {:paired, label :: String.t()}
+          | {:pairing_over, :last_try | :time_over | :not_saved}
+          | {:pushed, label :: String.t(), Loader.outcome()}
+
+  @doc "Where a host that is started by a person keeps its key and the keys it trusts."
+  @spec default_dir() :: Path.t()
+  def default_dir, do: Path.join(:filename.basedir(:user_data, "hob_dev"), "host")
+
+  @doc "Where the trusted keys are in a host's directory, for `HobDev.Host.Trust`."
+  @spec trust_dir(Path.t()) :: Path.t()
+  def trust_dir(dir), do: Path.join(dir, "trusted")
 
   @doc """
   Starts the host.
@@ -51,7 +68,9 @@ defmodule HobDev.Host do
     nothing remembers it. An address in 100.64.0.0/10, as Tailscale gives, has to be named: internet providers
     use these too, and there the others are strangers.
   - `:port`: the port; any free one if not given.
-  - `:native`: the native library the app on this machine was built with.
+  - `:build`: the app that runs in this VM. Its modules are loaded, and pushes may replace them. Without it a
+    push can only bring modules this VM doesn't have.
+  - `:notify`: a process that is told of `t:event/0`.
   - `:time_to_authenticate`: how long a caller has to show that it is trusted, in milliseconds.
   """
   @spec start_link([option()]) :: GenServer.on_start()
@@ -89,7 +108,8 @@ defmodule HobDev.Host do
     options =
       Keyword.validate!(options, [
         :dir,
-        :native,
+        :notify,
+        build: %Build{},
         ip: {127, 0, 0, 1},
         port: 0,
         time_to_authenticate: @time_to_authenticate
@@ -99,12 +119,13 @@ defmodule HobDev.Host do
     {:ok, _started} = Application.ensure_all_started(:ssl)
     Process.flag(:trap_exit, true)
     dir = Keyword.fetch!(options, :dir)
-    trust_dir = Path.join(dir, "trusted")
+    trust_dir = trust_dir(dir)
 
     with {:ok, ip} <- Address.to_listen_on(options[:ip], Address.own()),
          :ok <- Trust.prepare(dir),
          :ok <- Trust.prepare(trust_dir),
          {:ok, identity} <- Identity.load_or_create(Path.join(dir, "identity.json")),
+         {:ok, built} <- Loader.adopt(Map.values(options[:build].dirs)),
          {:ok, listener, port} <- listen(ip, options[:port]) do
       connection = %Connection{
         host: self(),
@@ -113,13 +134,16 @@ defmodule HobDev.Host do
         identity: identity,
         trust_dir: trust_dir,
         table: Connection.new_table(),
-        version: Version.current(options[:native]),
+        version: Build.version(options[:build]),
+        apps: Map.keys(options[:build].dirs),
         time_to_authenticate: options[:time_to_authenticate]
       }
 
       {:ok,
        %{
          address: {ip, port},
+         built: built,
+         notify: options[:notify],
          pairing: nil,
          connection: connection,
          connections: MapSet.new(1..@connections, fn _nth -> start_connection(connection) end)
@@ -170,7 +194,10 @@ defmodule HobDev.Host do
 
   def handle_call(:open_pairing, _from, state) do
     words = PairingWords.generate()
-    {:reply, words, put_pairing(state, Pairing.open(words, now()))}
+    now = now()
+    pairing = Pairing.open(words, now)
+    Process.send_after(self(), {:pairing_closes, pairing.id}, Pairing.time_left(pairing, now))
+    {:reply, words, put_pairing(state, pairing)}
   end
 
   # The words are used up whether or not the key can be written down.
@@ -186,31 +213,54 @@ defmodule HobDev.Host do
         {:error, :not_saved}
       end
 
+    case reply do
+      :ok ->
+        notify(state, {:paired, label})
+
+      {:error, reason} when reason in [:last_try, :time_over, :not_saved] ->
+        notify(state, {:pairing_over, reason})
+
+      {:error, _still_open} ->
+        :ok
+    end
+
     {:reply, reply, put_pairing(state, pairing)}
   end
 
   # Asked here and not in the connection's process, so that nothing is taken from a machine once
   # `forget/2` has returned.
   def handle_call({:request, client, request}, _from, state) do
-    if Trust.trusted?(state.connection.trust_dir, client),
-      do: answer(request, state),
-      else: {:reply, :not_trusted, state}
+    case Trust.label(state.connection.trust_dir, client) do
+      nil -> {:reply, :not_trusted, state}
+      label -> answer(request, label, state)
+    end
   end
 
-  defp answer({:manifest_request, %{}}, state),
-    do: {:reply, {:ok, {:manifest, Loader.manifest()}}, state}
+  defp answer({:manifest_request, %{}}, _label, state) do
+    manifest = %{modules: Loader.manifest(state.built), built: Map.keys(state.built)}
+    {:reply, {:ok, {:manifest, manifest}}, state}
+  end
 
   # Hibernating drops the modules from this process's memory, which may otherwise keep them for long.
-  defp answer({:push, push}, state) do
+  defp answer({:push, push}, label, state) do
     reply =
-      case Loader.apply_push(push) do
-        {:ok, outcome} -> {:push_reply, outcome}
-        :outdated -> {:push_outdated, %{}}
-        {:refused, problems} -> {:push_refused, problems}
+      case Loader.apply_push(push, state.built) do
+        {:ok, outcome} ->
+          notify(state, {:pushed, label, outcome})
+          {:push_reply, outcome}
+
+        :outdated ->
+          {:push_outdated, %{}}
+
+        {:refused, problems} ->
+          {:push_refused, problems}
       end
 
     {:reply, {:ok, reply}, state, :hibernate}
   end
+
+  defp notify(%{notify: nil}, _event), do: :ok
+  defp notify(%{notify: pid}, event), do: send(pid, {__MODULE__, event})
 
   defp put_pairing(state, pairing) do
     Connection.publish(state.connection.table, pairing)
@@ -233,6 +283,12 @@ defmodule HobDev.Host do
     else
       {:noreply, state}
     end
+  end
+
+  # The timer of a pairing that is over, or that another has replaced, matches nothing here.
+  def handle_info({:pairing_closes, id}, %{pairing: %{id: id}} = state) do
+    notify(state, {:pairing_over, :time_over})
+    {:noreply, put_pairing(state, nil)}
   end
 
   # Whatever else runs in this VM may send something here by mistake. That shouldn't end the host.

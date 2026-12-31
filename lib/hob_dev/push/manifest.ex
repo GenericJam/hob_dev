@@ -4,27 +4,29 @@ defmodule HobDev.Push.Manifest do
 
   ## The content hash
 
-  Two builds of a module get the same hash when the VM can't tell them apart. It covers every chunk
-  of the `.beam` file except four, which the VM's loader never reads:
+  Two builds of a module get the same hash when they do the same. It covers every chunk of the `.beam`
+  file except five. Four are never read by the VM's loader:
 
   - `Dbgi`, the source as a syntax tree, for debuggers and `:cover`;
   - `Docs`, the documentation;
   - `ExCk`, notes for Elixir's compiler;
   - `LocT`, the names of private functions, for tools that take code apart.
 
-  So a changed `@doc` alone isn't a reason to load a module again. A program could only notice by
-  opening the module's `.beam` file, and a pushed module has no file on the target.
+  The fifth is `CInf`: with what compiler and options the module was built, and from which file, as a
+  whole path. That is another one in each checkout, so with it two machines would never have the same
+  module. Only `module_info(:compile)` shows it, and nothing the module does depends on it.
 
-  Everything else counts, also what looks like noise. `CInf` has the compiler options and the path
-  of the source, which `module_info(:compile)` returns. `Line` has the line numbers in stack traces.
-  `Attr` has the attributes in `module_info(:attributes)`, which `:beam_lib.md5/1` leaves out. A
-  chunk this list doesn't know counts too.
+  Everything else counts, also what looks like noise. `Line` has the line numbers in stack traces, and the
+  file's path within the project. `Attr` has the attributes in `module_info(:attributes)`, which
+  `:beam_lib.md5/1` leaves out. A chunk this list doesn't know counts too. So does a path that the code
+  itself holds, as with `__DIR__`: such a module isn't the same in two checkouts.
   """
 
   alias HobDev.Push.BeamFile
 
   @unread_chunks ["Dbgi", "Docs", "ExCk", "LocT"]
-  @domain "hob-beam-v1\0"
+  @left_out ["CInf" | @unread_chunks]
+  @domain "hob-beam-v2\0"
 
   @typedoc "The content hash of each module, by name: `\"Elixir.MyApp.Window\"`."
   @type t :: %{String.t() => <<_::256>>}
@@ -34,7 +36,7 @@ defmodule HobDev.Push.Manifest do
 
   @type modules :: %{String.t() => entry()}
 
-  @doc "The chunks the content hash leaves out."
+  @doc "The chunks that the VM never reads."
   @spec unread_chunks() :: [String.t()]
   def unread_chunks, do: @unread_chunks
 
@@ -53,7 +55,7 @@ defmodule HobDev.Push.Manifest do
   @spec content_hash(%{String.t() => binary()}) :: <<_::256>>
   def content_hash(chunks) do
     parts =
-      for {id, data} <- Enum.sort(chunks), id not in @unread_chunks do
+      for {id, data} <- Enum.sort(chunks), id not in @left_out do
         [id, <<byte_size(data)::64>>, data]
       end
 
@@ -94,32 +96,33 @@ defmodule HobDev.Push.Manifest do
   end
 
   @doc """
-  Reads the modules of `app` and of every app it needs at run time, from a Mix build directory such
-  as `_build/dev`.
+  Which apps `app` needs at run time, itself included, of those in a Mix build directory such as
+  `_build/dev`.
 
-  It follows the `.app` files. An app that isn't in the build is taken for one of Erlang's or
-  Elixir's, which the target has. In a development build the `.app` file also names dependencies
-  marked `only: :dev`; name those in `exclude`, and what only they need is left out too.
+  It follows the `.app` files. An app that isn't in the build is one of Erlang's or Elixir's. So a
+  dependency with `runtime: false`, as hob_dev is, isn't among them.
   """
-  @spec from_build(Path.t(), atom(), [atom()]) :: {:ok, modules()} | {:error, {Path.t(), term()}}
-  def from_build(build_path, app, exclude \\ []) do
-    ebin = fn name -> Path.join([build_path, "lib", Atom.to_string(name), "ebin"]) end
+  @spec needed(Path.t(), atom()) :: {:ok, [atom()]} | {:error, {Path.t(), term()}}
+  def needed(build_path, app) do
+    ebin = &ebin(build_path, &1)
 
-    # Without this, a misspelled name would be an app without modules, and pushing it would delete
-    # every module on the target.
+    # Without this, a misspelled name would be an app without modules.
     if File.dir?(ebin.(app)) do
-      with {:ok, apps} <- needed([app], MapSet.new(), ebin, exclude),
-           do: apps |> Enum.map(ebin) |> from_dirs()
+      with {:ok, apps} <- needed([app], MapSet.new(), ebin), do: {:ok, Enum.sort(apps)}
     else
       {:error, {ebin.(app), :enoent}}
     end
   end
 
-  defp needed([], seen, _ebin, _exclude), do: {:ok, seen}
+  @doc "Where the compiled modules of an app are in a Mix build directory."
+  @spec ebin(Path.t(), atom()) :: Path.t()
+  def ebin(build_path, app), do: Path.join([build_path, "lib", Atom.to_string(app), "ebin"])
 
-  defp needed([app | rest], seen, ebin, exclude) do
-    if app in seen or app in exclude or not File.dir?(ebin.(app)) do
-      needed(rest, seen, ebin, exclude)
+  defp needed([], seen, _ebin), do: {:ok, seen}
+
+  defp needed([app | rest], seen, ebin) do
+    if app in seen or not File.dir?(ebin.(app)) do
+      needed(rest, seen, ebin)
     else
       path = Path.join(ebin.(app), "#{app}.app")
 
@@ -130,7 +133,7 @@ defmodule HobDev.Push.Manifest do
             Keyword.get(properties, :applications, []) ++
               Keyword.get(properties, :included_applications, [])
 
-          needed(next ++ rest, MapSet.put(seen, app), ebin, exclude)
+          needed(next ++ rest, MapSet.put(seen, app), ebin)
 
         {:ok, _other} ->
           {:error, {path, :not_an_app_file}}

@@ -19,7 +19,7 @@ defmodule HobDev.Push.Protocol do
   alias HobDev.Push.{Manifest, Srp, Version}
 
   @magic "HOBP"
-  @version 2
+  @version 3
   @header_size 10
 
   # Real builds of large apps had up to 3,700 modules and 48 MiB of them.
@@ -40,9 +40,9 @@ defmodule HobDev.Push.Protocol do
     pair_start: {1, 256},
     pair_challenge: {2, 272},
     pair_proof: {3, 98},
-    pair_reply: {4, 33},
-    hello: {5, 4096},
-    hello_reply: {6, 8192},
+    pair_reply: {4, 34},
+    hello: {5, 256 * 1024},
+    hello_reply: {6, 512 * 1024},
     manifest_request: {7, 0},
     manifest: {8, @max_listing},
     push: {9, @max_payload},
@@ -62,6 +62,9 @@ defmodule HobDev.Push.Protocol do
     not_saved: 6
   }
   @refusal_by_code Map.new(@refusals, fn {refusal, code} -> {code, refusal} end)
+
+  @systems %{other: 0, linux: 1, macos: 2, windows: 3}
+  @system_by_code Map.new(@systems, fn {system, code} -> {code, system} end)
 
   @by_code Map.new(@kinds, fn {kind, {code, max}} -> {code, {kind, max}} end)
 
@@ -96,17 +99,19 @@ defmodule HobDev.Push.Protocol do
   @type refusal ::
           :no_pairing | :time_over | :other_words | :wrong_words | :last_try | :not_saved
 
+  @type system :: :linux | :macos | :windows | :other
+
   @type named_text :: {name :: String.t(), text :: String.t()}
 
   @type message ::
           {:pair_start, %{a: binary()}}
           | {:pair_challenge, %{salt: <<_::128>>, b: binary()}}
           | {:pair_proof, %{proof: <<_::256>>, label: String.t()}}
-          | {:pair_reply, %{proof: <<_::256>>} | %{refusal: refusal()}}
+          | {:pair_reply, %{proof: <<_::256>>, system: system()} | %{refusal: refusal()}}
           | {:hello, Version.t()}
-          | {:hello_reply, %{accepted?: boolean(), texts: [String.t()]}}
+          | {:hello_reply, hello_reply()}
           | {:manifest_request, %{}}
-          | {:manifest, Manifest.t()}
+          | {:manifest, %{modules: Manifest.t(), built: [String.t()]}}
           | {:push, push()}
           | {:push_reply,
              %{
@@ -117,6 +122,17 @@ defmodule HobDev.Push.Protocol do
           | {:push_refused, [named_text()]}
           | {:push_outdated, %{}}
           | {:failure, String.t()}
+
+  @typedoc """
+  `texts` are the notes, or the problems if not `accepted?`. `missing` is what a push can't bring.
+  `apps` are those whose modules the target has from its own build and lets a push replace.
+  """
+  @type hello_reply :: %{
+          accepted?: boolean(),
+          apps: [String.t()],
+          texts: [String.t()],
+          missing: [String.t()]
+        }
 
   @typedoc """
   `base` is the `HobDev.Push.Manifest.digest/1` of the modules the target had when it was asked. The push
@@ -146,6 +162,10 @@ defmodule HobDev.Push.Protocol do
   @doc "Every reason not to pair."
   @spec refusals() :: [refusal()]
   def refusals, do: Map.keys(@refusals)
+
+  @doc "Every system a target may say it runs on."
+  @spec systems() :: [system()]
+  def systems, do: Map.keys(@systems)
 
   @doc "The size of a frame's header in bytes."
   @spec header_size() :: pos_integer()
@@ -241,24 +261,40 @@ defmodule HobDev.Push.Protocol do
   defp payload(:pair_proof, %{proof: <<proof::binary-size(32)>>, label: label}),
     do: [proof, string(label, @max_label)]
 
-  defp payload(:pair_reply, %{proof: <<proof::binary-size(32)>>}), do: [flag(true), proof]
+  defp payload(:pair_reply, %{proof: <<proof::binary-size(32)>>, system: system}),
+    do: [flag(true), proof, Map.fetch!(@systems, system)]
 
   defp payload(:pair_reply, %{refusal: refusal}),
     do: [flag(false), Map.fetch!(@refusals, refusal)]
 
-  defp payload(:hello, %Version{native: nil} = version), do: [versions(version), 0]
-
-  defp payload(:hello, %Version{native: native} = version) do
-    [versions(version), 1, text(native.version), text(native.variant), text(native.sources)]
+  defp payload(:hello, %Version{project: <<project::binary-size(32)>>} = version) do
+    [
+      text(version.otp),
+      text(version.elixir),
+      optional(version.native, &[text(&1.version), text(&1.variant), text(&1.sources)]),
+      optional(version.app, &name/1),
+      project,
+      list(version.deps, fn {name, <<hash::binary-size(32)>>} -> [name(name), hash] end)
+    ]
   end
 
-  defp payload(:hello_reply, %{accepted?: accepted?, texts: texts}),
-    do: [flag(accepted?), list(texts, &text/1)]
+  defp payload(:hello_reply, reply) do
+    [
+      flag(reply.accepted?),
+      list(reply.apps, &name/1),
+      list(reply.texts, &text/1),
+      list(reply.missing, &text/1)
+    ]
+  end
 
   defp payload(kind, %{}) when kind in [:manifest_request, :push_outdated], do: []
 
-  defp payload(:manifest, manifest) do
-    list(manifest, fn {name, <<hash::binary-size(32)>>} -> [name(name), hash] end)
+  defp payload(:manifest, %{modules: modules, built: built}) do
+    built = MapSet.new(built)
+
+    list(modules, fn {name, <<hash::binary-size(32)>>} ->
+      [name(name), flag(name in built), hash]
+    end)
   end
 
   defp payload(:push, %{base: <<base::binary-size(32)>>, modules: modules, delete: delete}) do
@@ -282,7 +318,9 @@ defmodule HobDev.Push.Protocol do
   defp payload(:push_refused, problems), do: list(problems, &named_text/1)
   defp payload(:failure, text), do: text(text)
 
-  defp versions(%Version{otp: otp, elixir: elixir}), do: [text(otp), text(elixir)]
+  defp optional(nil, _encode), do: flag(false)
+  defp optional(value, encode), do: [flag(true) | encode.(value)]
+
   defp named_text({name, text}), do: [name(name), text(text)]
   defp name(name), do: string(name, @max_name)
   defp text(text), do: text |> String.byte_slice(0, @max_text) |> string(@max_text)
@@ -311,8 +349,9 @@ defmodule HobDev.Push.Protocol do
          do: {:ok, %{proof: proof, label: label}, rest}
   end
 
-  defp body(:pair_reply, <<1, proof::binary-size(32), rest::binary>>),
-    do: {:ok, %{proof: proof}, rest}
+  defp body(:pair_reply, <<1, proof::binary-size(32), code, rest::binary>>)
+       when is_map_key(@system_by_code, code),
+       do: {:ok, %{proof: proof, system: @system_by_code[code]}, rest}
 
   defp body(:pair_reply, <<0, code, rest::binary>>) when is_map_key(@refusal_by_code, code),
     do: {:ok, %{refusal: @refusal_by_code[code]}, rest}
@@ -320,23 +359,42 @@ defmodule HobDev.Push.Protocol do
   defp body(:hello, payload) do
     with {:ok, otp, rest} <- read_text(payload),
          {:ok, elixir, rest} <- read_text(rest),
-         {:ok, native, rest} <- read_native(rest),
-         do: {:ok, %Version{otp: otp, elixir: elixir, native: native}, rest}
+         {:ok, native, rest} <- read_optional(rest, &read_native/1),
+         {:ok, app, rest} <- read_optional(rest, &read_name/1),
+         <<project::binary-size(32), rest::binary>> <- rest,
+         {:ok, deps, rest} <- read_map(rest, &read_name_and(&1, 32)) do
+      {:ok,
+       %Version{
+         otp: otp,
+         elixir: elixir,
+         native: native,
+         app: app,
+         project: project,
+         deps: deps
+       }, rest}
+    else
+      _wrong -> :error
+    end
   end
 
   defp body(:hello_reply, payload) do
     with {:ok, accepted?, rest} <- read_flag(payload),
+         {:ok, apps, rest} <- read_list(rest, &read_name/1),
          {:ok, texts, rest} <- read_list(rest, &read_text/1),
-         do: {:ok, %{accepted?: accepted?, texts: texts}, rest}
+         {:ok, missing, rest} <- read_list(rest, &read_text/1) do
+      reply = %{accepted?: accepted?, apps: apps, texts: texts, missing: missing}
+      {:ok, reply, rest}
+    end
   end
 
   defp body(kind, rest) when kind in [:manifest_request, :push_outdated], do: {:ok, %{}, rest}
 
   defp body(:manifest, payload) do
-    with {:ok, entries, rest} <- read_list(payload, &read_name_and(&1, 32)),
-         manifest = Map.new(entries),
-         true <- map_size(manifest) == length(entries),
-         do: {:ok, manifest, rest}
+    with {:ok, entries, rest} <- read_map(payload, &read_module_hash/1) do
+      built = for {name, {true, _hash}} <- entries, do: name
+      modules = Map.new(entries, fn {name, {_built?, hash}} -> {name, hash} end)
+      {:ok, %{modules: modules, built: built}, rest}
+    end
   end
 
   defp body(:push, <<base::binary-size(32), rest::binary>>) do
@@ -356,16 +414,25 @@ defmodule HobDev.Push.Protocol do
   defp body(:failure, payload), do: read_text(payload)
   defp body(_kind, _too_short), do: :error
 
-  defp read_native(<<0, rest::binary>>), do: {:ok, nil, rest}
+  defp read_optional(<<0, rest::binary>>, _read), do: {:ok, nil, rest}
+  defp read_optional(<<1, rest::binary>>, read), do: read.(rest)
+  defp read_optional(_other, _read), do: :error
 
-  defp read_native(<<1, rest::binary>>) do
-    with {:ok, version, rest} <- read_text(rest),
+  defp read_native(payload) do
+    with {:ok, version, rest} <- read_text(payload),
          {:ok, variant, rest} <- read_text(rest),
          {:ok, sources, rest} <- read_text(rest),
          do: {:ok, %{version: version, variant: variant, sources: sources}, rest}
   end
 
-  defp read_native(_other), do: :error
+  defp read_module_hash(payload) do
+    with {:ok, name, rest} <- read_name(payload),
+         {:ok, built?, <<hash::binary-size(32), rest::binary>>} <- read_flag(rest) do
+      {:ok, {name, {built?, hash}}, rest}
+    else
+      _wrong -> :error
+    end
+  end
 
   defp read_module(payload) do
     with {:ok, name, <<sha256::binary-size(32), size::32, rest::binary>>} <- read_name(payload),
@@ -403,6 +470,14 @@ defmodule HobDev.Push.Protocol do
   defp read_flag(<<0, rest::binary>>), do: {:ok, false, rest}
   defp read_flag(<<1, rest::binary>>), do: {:ok, true, rest}
   defp read_flag(_other), do: :error
+
+  # A name that is there twice would leave open which of the two counts.
+  defp read_map(payload, read) do
+    with {:ok, entries, rest} <- read_list(payload, read),
+         map = Map.new(entries),
+         true <- map_size(map) == length(entries),
+         do: {:ok, map, rest}
+  end
 
   defp read_list(<<count::32, rest::binary>>, read) when count <= @max_modules,
     do: read_items(count, rest, read, [])
