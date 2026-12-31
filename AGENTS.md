@@ -70,8 +70,8 @@ Know which one to edit before you change anything.
 
 `test/e2e` starts real hob apps with real windows. `mix ci` and CI leave these out: they need
 `hob_native`'s Rust library and hob's examples, which the `hob` dependency doesn't bring. Run them after
-changing the launcher, the tasks, the tools or the pinned hob, with a checkout of
-[hob](https://github.com/GenericJam/hob) at the commit `mix.exs` names:
+changing the launcher, the tasks, the tools or the version of hob, with a checkout of
+[hob](https://github.com/GenericJam/hob) at the tag of the version in `mix.lock`:
 
 ```bash
 # Needs Rust, and takes minutes the first time.
@@ -94,9 +94,9 @@ The rest is written for all three; hob ran it on Linux and macOS, never on Windo
 
 ### The hob dependency
 
-`mix.exs` pins `hob` to a commit of its repository, because hob isn't on Hex. `HOB_CHECKOUT=../hob` before
-any `mix` command uses that checkout instead, for a change that needs both. Merge hob's half first, then
-move `@hob_ref`, run `mix deps.update hob` and the end-to-end tests. CI knows only the pinned commit.
+hob comes from Hex. `HOB_CHECKOUT=../hob` before any `mix` command uses that checkout instead, for a
+change that needs both. Merge and publish hob's half first, then ask for that version in `mix.exs`, run
+`mix deps.update hob` and the end-to-end tests. CI knows only what is on Hex.
 
 `HobDev.*` must not use `hob`: the packagers and the push code work without it.
 
@@ -117,6 +117,16 @@ move `@hob_ref`, run `mix deps.update hob` and the end-to-end tests. CI knows on
   passes for the wrong reason.
 - Confirm a surprising result with something you didn't build.
 - When a published number turns out wrong, correct it where it was published and say what was wrong.
+
+## Publishing a release
+
+1. Set `@version` in `mix.exs`, name the version in `CHANGELOG.md` and in the install lines of the
+   README and `docs/dev-server.md`, and merge that with green CI.
+2. Tag that commit of `main`: `git tag v<version> && git push origin v<version>`. A tag is never moved.
+3. `gh workflow run hex.yml -R GenericJam/hob_dev --ref v<version>`. It refuses anything but the tag of
+   the version. Hex may hold the package until an owner approves it under **Staged releases** on
+   https://hex.pm/dashboard; the workflow waits for an hour and can be started again.
+4. Try it in a new app that names only packages from Hex.
 
 ## Before you commit
 

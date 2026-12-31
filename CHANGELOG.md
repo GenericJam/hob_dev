@@ -5,6 +5,10 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0-rc.1] - 2026-12-31
+
+The first version on Hex. It needs hob 0.1.0-rc.1.
+
 ### Added
 
 - The development server from hob's repository: `mix hob.server` (MCP and dashboard), `hob.smoke`,
@@ -42,3 +46,6 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The packagers looked for it under the name it had before the rename.
 - `HobDev.Host` on macOS refused a trusted machine while a few other callers waited. 128 can wait
   now, instead of 5.
+
+[Unreleased]: https://github.com/GenericJam/hob_dev/compare/v0.1.0-rc.1...HEAD
+[0.1.0-rc.1]: https://github.com/GenericJam/hob_dev/releases/tag/v0.1.0-rc.1

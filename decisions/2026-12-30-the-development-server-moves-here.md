@@ -1,7 +1,7 @@
 # The development server moves here, with hob as a pinned git dependency
 
 - Date: 2026-12-30
-- Status: accepted
+- Status: accepted; the git dependency is superseded by 2026-12-31-hob-comes-from-hex.md
 
 ## Context
 

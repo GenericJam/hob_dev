@@ -56,7 +56,7 @@ The app's own code can still call `Node.start/2`, which works if some program ha
 - The licence texts are those of Erlang, Elixir and the packages in the release. The packages' come from
   the project's `deps`, so call `package/3` from the project, with Mix running. `warnings` names each
   package without a licence file. What the text doesn't cover, your app's own licence among it, is in
-  [the decision record](../decisions/2026-12-30-licence-notices.md).
+  [the decision record](https://github.com/GenericJam/hob_dev/blob/main/decisions/2026-12-30-licence-notices.md).
 - The packaged copy leaves out what a run left in the release (`tmp`, `erl_crash.dump`), debugging
   emulators and hob's inspector builds. Libraries and Erlang's own programs are stripped; other
   programs aren't. The release itself isn't changed.

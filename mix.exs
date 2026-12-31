@@ -1,11 +1,8 @@
 defmodule HobDev.MixProject do
   use Mix.Project
 
-  @version "0.1.0-dev"
+  @version "0.1.0-rc.1"
   @source_url "https://github.com/GenericJam/hob_dev"
-
-  # hob isn't on Hex yet. To move to a newer one: change the commit, `mix deps.update hob`.
-  @hob_ref "c70a476a75462fd5b55ce9b8640f72dba98e04c1"
 
   def project do
     [
@@ -70,7 +67,7 @@ defmodule HobDev.MixProject do
   defp hob do
     case System.get_env("HOB_CHECKOUT") do
       unset when unset in [nil, ""] ->
-        {:hob, git: "https://github.com/GenericJam/hob.git", ref: @hob_ref, sparse: "apps/hob"}
+        {:hob, "~> 0.1.0-rc.1"}
 
       checkout ->
         {:hob, path: Path.join(Path.expand(checkout), "apps/hob")}
@@ -95,7 +92,7 @@ defmodule HobDev.MixProject do
   defp docs do
     [
       main: "readme",
-      source_url_pattern: @source_url <> "/blob/main/%{path}#L%{line}",
+      source_url_pattern: @source_url <> "/blob/v#{@version}/%{path}#L%{line}",
       extras: [
         "README.md": [title: "hob_dev"],
         "docs/dev-server.md": [title: "Server, smoke, monkey and recorder"],

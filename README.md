@@ -6,14 +6,13 @@ hob_dev is to hob what mob_dev is to mob.
 
 ## Status
 
-**The development server, packaging, and the functions for pushing to another machine exist.** There
-is no package on Hex.
+**The development server, packaging, and the functions for pushing to another machine exist.** The
+first version, 0.1.0-rc.1, is for trying it out: names can still change.
 
 - `mix hob.server`, `hob.smoke`, `hob.monkey`, `hob.record` and `hob.gen.flow_test` start, drive and
   test hob apps on this machine; see
   [docs/dev-server.md](https://github.com/GenericJam/hob_dev/blob/main/docs/dev-server.md). They came
-  from hob's repository. They are written for Linux, Windows and macOS, but **since the move they have
-  run on Linux only.**
+  from hob's repository. Since the move they have run on Linux and macOS, **but not on Windows**.
 - `mix hob.release` checks an app, builds its production release and makes the packages for the system
   it runs on, with the three packagers below. It has run on Linux, with an app that opens no window.
   **It hasn't run on macOS or Windows**; see
@@ -55,15 +54,16 @@ hob_dev is a separate package, so none of it ends up in what your users install.
 hob. The [decision record](https://github.com/GenericJam/hob_dev/blob/main/decisions/2026-12-30-hob-dev-is-a-separate-development-package.md)
 says why, and what went wrong when an earlier project broke the rule.
 
-Neither hob nor hob_dev is on Hex, so an app depends on the repository:
+Add it to the dependencies of your app, next to hob:
 
 ```elixir
-{:hob_dev, git: "https://github.com/GenericJam/hob_dev.git", branch: "main", only: :dev, runtime: false},
+{:hob_dev, "~> 0.1.0-rc.1", only: :dev, runtime: false},
 # The HTTP server of `mix hob.server`; the other tasks don't need it.
 {:bandit, "~> 1.5", only: :dev}
 ```
 
-The app's own `:hob` needs `override: true`, because hob_dev names one too.
+If your app takes `:hob` from a folder or from git, that line needs `override: true`, because hob_dev
+names hob too.
 
 ## What it inherits
 
