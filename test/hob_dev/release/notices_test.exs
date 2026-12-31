@@ -6,7 +6,7 @@ defmodule HobDev.Release.NoticesTest do
   import HobDev.TestSupport.Files, only: [temp_dir: 0]
 
   alias HobDev.Release.Notices
-  alias HobDev.Release.Notices.{Package, Runtime, Text}
+  alias HobDev.Release.Notices.{Files, Package, Runtime, Text}
 
   @moduletag :tmp_dir
 
@@ -26,7 +26,9 @@ defmodule HobDev.Release.NoticesTest do
 
           [{:ours, path: "ours"}, {:theirs, path: "theirs"}, {:mixed, path: "mixed"}] ++
             [{:part, git}, {:sparse, Keyword.put(git, :subdir, "apps/sparse")}] ++
-            [{:above, Keyword.put(git, :subdir, "apps/above")}]
+            [{:above, Keyword.put(git, :subdir, "apps/above")}, {:in_path, path: "in_path"}] ++
+            [{:in_git, Keyword.put(git, :subdir, "apps/in_git")}] ++
+            [{:over_git, Keyword.put(git, :subdir, "apps/over_git")}]
         end
       end
       """,
@@ -42,6 +44,14 @@ defmodule HobDev.Release.NoticesTest do
       "deps/part/apps/part/README.md" => "",
       "deps/sparse/apps/sparse/README.md" => "",
       "deps/sidecar/README.md.license" => "SPDX-License-Identifier: CC0-1.0",
+      "deps/in_deps/LICENSE" => "The licence in deps",
+      "deps/in_deps/c_src/zoo/COPYING" => "The licence further down",
+      "deps/in_deps/hex_metadata.config" => metadata("1.0.0", ["In-Metadata"]),
+      "in_path/LICENSE" => "The licence in a path dependency",
+      "deps/in_git/apps/in_git/LICENSE" => "The licence in a repository",
+      "deps/in_git/LICENSE" => "The licence of the whole repository",
+      "deps/over_git/apps/LICENSE" => "The licence above in a repository",
+      "deps/over_git/apps/over_git/README.md" => "",
       "secret.txt" => "A secret of this computer",
       "deps/linked/LICENSE" => {:link, "../../secret.txt"},
       "deps/linked/COPYING" => {:link, "nowhere"},
@@ -50,8 +60,8 @@ defmodule HobDev.Release.NoticesTest do
       "deps/inside/docs/mit.txt" => "The licence behind a link",
       "deps/above/LICENSE" => {:link, "../../secret.txt"},
       "deps/above/apps/above/README.md" => "",
-      "deps/large/LICENSE" => String.duplicate("a", Package.largest() + 1),
-      "deps/largest/LICENSE" => String.duplicate("a", Package.largest()),
+      "deps/large/LICENSE" => String.duplicate("a", Files.largest() + 1),
+      "deps/largest/LICENSE" => String.duplicate("a", Files.largest()),
       "deps/read_me/LICENSES_README" => "The licences are in LICENSES",
       "deps/read_me/LICENSES/README.md" => "Read these licences",
       "deps/both/LICENSE" => "\uFEFF\r\n  The licence of both\r\nin two lines\r\n",
@@ -92,7 +102,10 @@ defmodule HobDev.Release.NoticesTest do
 
   # As much of a release as the notices are made from: `names` are the folders in lib/.
   defp release(dir, names, files \\ %{}) do
-    listed = for name <- names, into: %{}, do: {"lib/#{name}/ebin/x.app", ""}
+    listed =
+      for name <- names,
+          into: %{},
+          do: {"lib/#{name}/ebin/#{hd(String.split(name, "-"))}.app", ""}
 
     write_tree!(
       dir,
@@ -225,20 +238,17 @@ defmodule HobDev.Release.NoticesTest do
                  "and what was fetched of that has none above it either."
     end
 
-    test "never reads a link that leads out of its package, and says so", context do
+    test "names a link that leads out of its package, or nowhere, as left out", context do
       release = release(context.tmp_dir, ~w(sample-1.0.0 linked-1.0.0 above-1.0.0))
       {text, warnings} = collect(context.mix, release)
       refute text =~ "A secret of this computer"
       refute text =~ "The licence of theirs"
 
-      for file <-
-            ["above 1.0.0: LICENSE"] ++
-              Enum.map(~w(COPYING LICENSE LICENSES), &"linked 1.0.0: #{&1}"),
-          do:
-            assert(
-              ("#{file} is a link, and not a relative one to a file in the package, " <>
-                 "so it was left out.") in warnings
-            )
+      assert "linked 1.0.0: COPYING isn't a file that can be read, and was left out." in warnings
+
+      for file <- ["above 1.0.0: LICENSE", "linked 1.0.0: LICENSE", "linked 1.0.0: LICENSES"] do
+        assert "#{file} is a link that leads out of the package, so it was left out." in warnings
+      end
 
       assert Enum.any?(warnings, &(&1 =~ "linked 1.0.0 comes without a licence file"))
     end
@@ -268,7 +278,12 @@ defmodule HobDev.Release.NoticesTest do
     end
 
     test "names the release that has a start script, of several .rel files", context do
-      files = %{"releases/1.0.0/aaa.rel" => "", "releases/1.0.0/start.rel" => ""}
+      files = %{
+        "releases/1.0.0/aaa.rel" => "",
+        "releases/1.0.0/start.rel" => "",
+        "releases/1.0.0/folder.rel/file" => ""
+      }
+
       release = release(context.tmp_dir, ["sample-1.0.0"], files)
 
       assert {:error, message} = :peer.call(context.mix, Notices, :collect, [release])
@@ -340,21 +355,26 @@ defmodule HobDev.Release.NoticesTest do
     test "names what in lib/ isn't an application", %{mix: mix, tmp_dir: tmp} do
       release = release(tmp, ["sample-1.0.0"], %{"lib/extra/file" => ""})
       {_text, warnings} = collect(mix, release)
-      assert warnings == ["lib/extra in the release isn't named in the notices."]
+      assert warnings == [not_named("extra")]
     end
+
+    defp not_named(name),
+      do: "lib/#{name} isn't an application in the release, so the notices don't name it."
 
     test "takes only folders for applications, and their names from the .app file", context do
       files = %{
         "lib/stray-1.0.0" => "a file",
         "lib/my-odd-app-1.0-rc.1/ebin/my-odd-app.app" => "",
-        "lib/no-app-file-1.0.0/README.md" => ""
+        "lib/no_app_file-1.0.0/README.md" => "",
+        "lib/folder-1.0.0/ebin/folder.app/file" => "",
+        "lib/unversioned-/ebin/unversioned.app" => ""
       }
 
       {text, warnings} = collect(context.mix, release(context.tmp_dir, ["sample-1.0.0"], files))
       assert named(text) == ["erts #{@erts}", "my-odd-app 1.0-rc.1"]
 
-      for name <- ["no-app-file-1.0.0", "stray-1.0.0"],
-          do: assert("lib/#{name} in the release isn't named in the notices." in warnings)
+      for name <- ~w(folder-1.0.0 no_app_file-1.0.0 stray-1.0.0 unversioned-),
+          do: assert(not_named(name) in warnings)
     end
 
     test "is an error without a release", %{tmp_dir: tmp} do
@@ -384,6 +404,163 @@ defmodule HobDev.Release.NoticesTest do
       licence = String.trim(File.read!(Path.join(Mix.Project.deps_paths().plug, "LICENSE")))
       assert notices.text =~ licence
     end
+  end
+
+  describe "what is read" do
+    # Every place that a file is read from: the root it has to be in, its path from there, and what
+    # the notices have of it.
+    defp places do
+      [
+        {:project, "deps/in_deps", "LICENSE", "The licence in deps"},
+        {:project, "deps/in_deps", "c_src/zoo/COPYING", "The licence further down"},
+        {:project, "deps/in_deps", "hex_metadata.config", "In-Metadata"},
+        {:project, "in_path", "LICENSE", "The licence in a path dependency"},
+        {:project, "deps/in_git", "apps/in_git/LICENSE", "The licence in a repository"},
+        {:project, "deps/over_git", "apps/LICENSE", "The licence above in a repository"},
+        {:release, "", "lib/shipped-1.0.0/LICENSE", "The licence in the release"},
+        {:release, "", "lib/shipped-1.0.0/ebin/shipped.app", "- shipped 1.0.0"},
+        {:release, "", @hob_notices, "The notices of hob"},
+        {:release, "", "lib/crypto-5.10/priv/lib/crypto.so", "contains OpenSSL 9.9.9"},
+        {:release, "", "erts-#{@erts}/bin/beam.smp", "contains zlib"},
+        {:release, "", "releases/start_erl.data", "sample 1.0.0 contains"},
+        {:release, "", "releases/1.0.0/sample.rel", "sample 1.0.0 contains"}
+      ]
+    end
+
+    # Every way to have one link on the way to `file` in `root`: what becomes the link, where the
+    # thing itself goes, and whether that may be read. The root may be a link to anywhere.
+    defp links(root, file, elsewhere) do
+      names = Path.split(file)
+
+      below =
+        for count <- 1..length(names),
+            {moved, read?} <- [{Path.join(root, "moved"), true}, {elsewhere, false}],
+            do: {Path.join([root | Enum.take(names, count)]), moved, read?}
+
+      [{root, elsewhere, true} | below]
+    end
+
+    test "is only what is inside its root, wherever on the way to it a link is", context do
+      dir = temp_dir()
+
+      release =
+        release(
+          Path.join(dir, "release"),
+          ~w(sample-1.0.0 shipped-1.0.0 hob_native-0.1.0 crypto-5.10) ++
+            ~w(in_deps-1.0.0 in_path-1.0.0 in_git-1.0.0 over_git-1.0.0),
+          %{
+            "lib/shipped-1.0.0/LICENSE" => "The licence in the release",
+            "lib/crypto-5.10/priv/lib/crypto.so" => "OpenSSL 9.9.9 1 Jan 2035\0OPENSSLDIR: x",
+            "erts-#{@erts}/bin/beam.smp" => " inflate 1.3.2 Copyright 1995-2026 Mark Adler ",
+            @hob_notices => "The notices of hob"
+          }
+        )
+
+      {text, warnings} = collect(context.mix, release)
+      for {_in, _root, _file, found} <- places(), do: assert(text =~ found)
+
+      for {where, root, file, found} <- places(),
+          root = Path.join(%{project: context.project, release: release}[where], root),
+          {link, moved, read?} <- links(root, file, Path.join(dir, "elsewhere")),
+          target = Path.relative_to(moved, Path.dirname(link), force: true) do
+        File.rename!(link, moved)
+        File.ln_s!(target, link)
+        result = :peer.call(context.mix, Notices, :collect, [release], 30_000)
+        File.rm!(link)
+        File.rename!(moved, link)
+        case = "#{link} -> #{target}"
+
+        case result do
+          {:ok, notices} ->
+            assert notices.text =~ found == read?, case
+
+            assert read? or notices.warnings -- warnings != [],
+                   case <> " is passed over in silence"
+
+          {:error, message} ->
+            assert not read? and message =~ "There is no release", case
+        end
+      end
+
+      assert {^text, ^warnings} = collect(context.mix, release)
+    end
+
+    test "isn't a linked folder of a package, which is named unless it is in the package",
+         context do
+      dir = temp_dir()
+
+      files = %{
+        "lib/shipped-1.0.0/priv" => {:link, "../../shared"},
+        "lib/shipped-1.0.0/c_src" => {:link, "/"},
+        "lib/shipped-1.0.0/copy" => {:link, "real"},
+        "lib/shipped-1.0.0/circle" => {:link, "."},
+        "lib/shipped-1.0.0/real/COPYING" => "The licence further down",
+        "shared/LICENSE" => "The licence elsewhere in the release"
+      }
+
+      {text, warnings} = collect(context.mix, release(dir, ~w(sample-1.0.0 shipped-1.0.0), files))
+      assert count(text, "The licence further down") == 1
+      refute text =~ "The licence elsewhere"
+
+      assert [_no_source, c_src, priv] = warnings
+      assert c_src =~ "shipped 1.0.0: c_src is a link that leads out"
+      assert priv =~ "shipped 1.0.0: priv isn't a file that can be read, and was left out."
+    end
+
+    property "is what the system finds inside the root, and nothing that it finds outside",
+             %{tmp_dir: tmp} do
+      name = member_of(~w(a b))
+      path = list_of(name, min_length: 1, max_length: 3)
+
+      target =
+        {member_of([:relative, :root, :outside]), list_of(member_of(~w(a b . ..)), max_length: 4)}
+
+      check all(entries <- list_of({path, one_of([constant(:file), target])}, max_length: 8)) do
+        base = Path.join(tmp, "#{System.unique_integer([:positive])}")
+        root = Path.join(base, "root")
+        # Not to be taken for the root because its name starts the same.
+        outside = Path.join(base, "root-outside")
+        write_tree!(outside, %{"a" => "out", "b/a" => "out", "b/b/a" => "out"})
+        File.mkdir_p!(root)
+        File.ln_s!("root", Path.join(base, "link"))
+        for {names, entry} <- entries, do: put(entry, names, root, outside)
+
+        for one <- ["a", "b"], two <- ["", "a", "b"], three <- ["", "a", "b"] do
+          file = Path.join([one, two, three])
+          read = Files.open(Path.join(base, "link"), file, &IO.binread(&1, :eof))
+
+          case File.read(Path.join(root, file)) do
+            {:ok, "in"} -> assert read == {:ok, "in"}
+            {:ok, "out"} -> assert read == {:error, :outside}
+            # The system takes no `file/.`, which is harmless here.
+            {:error, _reason} -> assert read != {:ok, "out"}
+          end
+        end
+
+        File.rm_rf!(base)
+      end
+    end
+
+    # Nothing where something is already, or below a link or a file.
+    defp put(entry, names, root, outside) do
+      path = Path.join([root | names])
+      folders = names |> Enum.scan(&Path.join(&2, &1)) |> Enum.drop(-1)
+
+      if Enum.all?(folders, &(File.lstat(Path.join(root, &1)) |> free_or_folder?())) do
+        File.mkdir_p!(Path.dirname(path))
+
+        case {File.lstat(path), entry} do
+          {{:ok, _stat}, _entry} -> :ok
+          {_free, :file} -> File.write!(path, "in")
+          {_free, {:relative, parts}} -> File.ln_s!(Path.join(["." | parts]), path)
+          {_free, {:root, parts}} -> File.ln_s!(Path.join([root | parts]), path)
+          {_free, {:outside, parts}} -> File.ln_s!(Path.join([outside | parts]), path)
+        end
+      end
+    end
+
+    defp free_or_folder?({:ok, %{type: type}}), do: type == :directory
+    defp free_or_folder?({:error, _reason}), do: true
   end
 
   describe "what is compiled into Erlang" do
@@ -601,6 +778,13 @@ defmodule HobDev.Release.NoticesTest do
       assert Package.plain("Copyright" <> <<0x81>>) == :error
     end
 
+    test "refuses control characters, however they are written" do
+      for character <- [0x00, 0x1B, 0x7F, 0x80, 0x9F],
+          do: assert(Package.plain(<<"Copyright", character::utf8>>) == :error)
+
+      assert Package.plain("Page\f\tone\u00A0©") == {:ok, "Page\f\tone\u00A0©"}
+    end
+
     property "what isn't UTF-8 never becomes control characters" do
       check all(bytes <- list_of(integer(0x80..0xFF)), bytes = "a" <> :binary.list_to_bin(bytes)) do
         with false <- String.valid?(bytes), {:ok, text} <- Package.plain(bytes) do
@@ -617,7 +801,7 @@ defmodule HobDev.Release.NoticesTest do
         entries = [{"version", version}, {"licenses", licences}]
         config = for entry <- entries, do: :io_lib.format("~0p.~n", [entry])
         File.write!(Path.join(tmp, "hex_metadata.config"), config)
-        package = Package.read(tmp, [], Path.join(tmp, "none"), :all)
+        package = Package.read({tmp, ""}, [], {tmp, "none"}, :all)
         refute (package.declared || "") =~ "\n"
         assert package.version == nil or is_binary(package.version)
       end

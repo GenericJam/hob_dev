@@ -9,7 +9,7 @@ defmodule HobDev.Release.Notices do
 
   require Logger
 
-  alias HobDev.Release.Notices.{Package, Runtime, Text}
+  alias HobDev.Release.Notices.{Files, Package, Runtime, Text}
 
   # The notices that hob's own build makes for its native library, below that package's folder.
   @hob_notices "priv/THIRD_PARTY_NOTICES.md"
@@ -49,7 +49,9 @@ defmodule HobDev.Release.Notices do
           without_mix(project, packages) ++
           Enum.flat_map(packages, &elem(&1, 1)) ++
           taken_for_own(private) ++
-          for(other <- others, do: "lib/#{other} in the release isn't named in the notices.")
+          for other <- others do
+            "lib/#{other} isn't an application in the release, so the notices don't name it."
+          end
 
       {:ok, %{text: text, warnings: warnings}}
     end
@@ -77,13 +79,11 @@ defmodule HobDev.Release.Notices do
 
   # The release's own name and version, from the file that lists what is in it.
   defp release(dir) do
-    with {:ok, start} <- File.read(Path.join(dir, "releases/start_erl.data")),
+    with {:ok, start} <- Files.open(dir, "releases/start_erl.data", &IO.binread(&1, :eof)),
          [_erts, version] <- String.split(start),
-         folder = Path.join([dir, "releases", version]),
-         {:ok, files} <- File.ls(folder),
-         [_ | _] = names <-
-           for(file <- files, Path.extname(file) == ".rel", do: Path.rootname(file)),
-         true <- File.dir?(Path.join(dir, "lib")) do
+         folder = Path.join("releases", version),
+         [_ | _] = names <- named(dir, folder, ".rel"),
+         {:ok, :directory} <- Files.type(dir, "lib") do
       case own_name(names, dir) do
         [name] ->
           {:ok, name, version}
@@ -91,7 +91,7 @@ defmodule HobDev.Release.Notices do
         _none_or_several ->
           {:error,
            "Can't tell which release is in #{dir}: #{folder} has " <>
-             "#{names |> Enum.sort() |> Enum.map_join(", ", &(&1 <> ".rel"))}. " <>
+             "#{Enum.map_join(names, ", ", &(&1 <> ".rel"))}. " <>
              "Delete the folder and run mix release again."}
       end
     else
@@ -104,45 +104,47 @@ defmodule HobDev.Release.Notices do
 
   defp own_name(names, dir) do
     Enum.filter(names, fn name ->
-      Enum.any?([name, name <> ".bat"], &File.regular?(Path.join([dir, "bin", &1])))
+      Enum.any?(
+        [name, name <> ".bat"],
+        &(Files.type(dir, Path.join("bin", &1)) == {:ok, :regular})
+      )
     end)
   end
 
   # `lib/` rather than the release's list: it is what gets shipped.
   defp applications(dir) do
-    lib = Path.join(dir, "lib")
+    {:ok, entries} = Files.list(dir, "lib")
 
     {applications, others} =
-      lib
-      |> File.ls!()
-      |> Enum.sort()
-      |> Enum.map(&(application(lib, &1) || &1))
+      entries
+      |> Enum.map(fn {folder, _type} -> application(dir, folder) || folder end)
       |> Enum.split_with(&is_tuple/1)
 
     {applications, others}
   end
 
-  # The .app file has the name; where the version starts can't be seen in `my-app-1.0-rc.1`.
-  # Without one, only a folder that can be read in one way counts.
-  defp application(lib, folder) do
-    named =
-      for file <- list_files(Path.join([lib, folder, "ebin"])),
-          Path.extname(file) == ".app",
-          name = Path.rootname(file),
-          String.starts_with?(folder, name <> "-"),
-          do: {name, String.replace_prefix(folder, name <> "-", "")}
-
-    case {named, Regex.run(~r/\A([a-z]\w*)-(\d.*)\z/, folder)} do
-      {[application | _], _match} -> application
-      {[], [_all, name, version]} -> if File.dir?(Path.join(lib, folder)), do: {name, version}
-      {[], nil} -> nil
-    end
+  # By the .app file, which every application has: where the version starts can't be seen in
+  # `my-app-1.0-rc.1`.
+  defp application(dir, folder) do
+    Enum.find_value(named(dir, Path.join(["lib", folder, "ebin"]), ".app"), fn name ->
+      case String.split(folder, name <> "-", parts: 2) do
+        ["", version] when version != "" -> {name, version}
+        _another -> nil
+      end
+    end)
   end
 
-  defp list_files(folder) do
-    case File.ls(folder) do
-      {:ok, files} -> Enum.sort(files)
-      {:error, _reason} -> []
+  # The names of the files in `folder` that end in `extension`, without that.
+  defp named(dir, folder, extension) do
+    case Files.list(dir, folder) do
+      {:ok, entries} ->
+        for {file, _type} <- entries,
+            Path.extname(file) == extension,
+            Files.type(dir, Path.join(folder, file)) == {:ok, :regular},
+            do: Path.rootname(file)
+
+      {:error, _reason} ->
+        []
     end
   end
 
@@ -202,9 +204,9 @@ defmodule HobDev.Release.Notices do
       applications
       |> Enum.map(fn {name, version} = application ->
         source = source(name, project)
-        shipped = Path.join([release_dir, "lib", "#{name}-#{version}"])
-        above = above(source, name, project)
-        found = Package.read(source.folder, above, shipped, depth(name))
+        {place, above} = places(source, name, project)
+        shipped = {release_dir, "lib/#{name}-#{version}"}
+        found = Package.read(place, above, shipped, depth(name))
         {application, source.path?, Map.put(found, :above?, above != [])}
       end)
       |> Enum.split_with(fn {{name, _version}, path?, found} ->
@@ -225,17 +227,23 @@ defmodule HobDev.Release.Notices do
     {described ++ inside, Enum.map(private, &elem(&1, 0))}
   end
 
-  # A git dependency can be a folder of its repository, with the licence at the top of that.
-  defp above(%{path?: false, folder: folder}, name, %{deps: deps}) when folder != nil do
-    top = Path.join(deps, name)
+  # Where a package's source is, and the folders of the same repository above it: a git dependency
+  # can be a folder of its repository, with the licence at the top of that.
+  defp places(%{folder: nil}, _name, _project), do: {nil, []}
 
-    folder
-    |> Stream.iterate(&Path.dirname/1)
-    |> Enum.take_while(&String.starts_with?(&1, top <> "/"))
-    |> Enum.map(&Path.dirname/1)
+  defp places(%{path?: path?, folder: folder}, name, project) do
+    root = Path.join(project.deps, name)
+
+    if not path? and String.starts_with?(folder, root <> "/") do
+      names = folder |> Path.relative_to(root) |> Path.split()
+      [below | above] = for count <- length(names)..0//-1, do: {root, below(names, count)}
+      {below, above}
+    else
+      {{folder, ""}, []}
+    end
   end
 
-  defp above(_source, _name, _project), do: []
+  defp below(names, count), do: names |> Enum.take(count) |> Enum.join("/")
 
   # hob's notices have the licences of what is compiled into its library, which are also among its
   # sources.
@@ -271,17 +279,19 @@ defmodule HobDev.Release.Notices do
           "#{label}: #{file} isn't plain text and was left out."
 
         :too_large ->
-          "#{label}: #{file} is larger than #{div(Package.largest(), 1_000_000)} MB and was left out."
+          "#{label}: #{file} is larger than #{div(Files.largest(), 1_000_000)} MB and was left out."
 
-        :link ->
-          "#{label}: #{file} is a link, and not a relative one to a file in the package, " <>
-            "so it was left out."
+        :outside ->
+          "#{label}: #{file} is a link that leads out of the package, so it was left out."
+
+        :missing ->
+          "#{label}: #{file} isn't a file that can be read, and was left out."
       end
     end
   end
 
   defp hob_notices("hob_native", version, release_dir) do
-    case Package.read_text(Path.join([release_dir, "lib", "hob_native-#{version}"]), @hob_notices) do
+    case Package.read_text(release_dir, Path.join("lib/hob_native-#{version}", @hob_notices)) do
       {:ok, text} ->
         {[{@hob_notices, text}], []}
 

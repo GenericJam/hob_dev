@@ -42,9 +42,15 @@ Where the texts are, checked for OTP 29.1.2 and Elixir 1.20.1:
   dependency that is one folder of its repository gets the licence from above it, if that was fetched:
   with `sparse:` it isn't. For `hob_native` only its own licence and its notices are taken, as those already
   cover what is further down.
-- **A link that leads out of its package isn't read,** nor one with an absolute path. The text goes into
-  a published app, and the link could lead to anything on the computer that builds it. It is named in a
-  warning, and so is a file larger than 5 MB. Linked folders aren't looked into.
+- **One module opens files, and only inside a folder that is trusted.** The text goes into a published
+  app, and a package or a release can bring a link to anything on the computer that builds it. So
+  `Notices.Files` follows every link itself, also those in the folders on the way, and refuses what is
+  really outside the root, with a warning. The roots are the release, for everything in it; the folder of
+  a package in `deps/` or of a path dependency; and for a git dependency its whole repository. A root may
+  itself be a link: people link `deps/<name>` to a checkout, and the author's own `deps` folder and
+  `mix.exs` are trusted. The first versions checked links where a file was read, and two reviews each
+  found a way round that.
+- **A file larger than 5 MB is left out,** with a warning.
 - **Old licence files are read as Windows-1252** when they aren't UTF-8, which also covers Latin-1.
 - **What is the app's own:** the application of Mix's project, all of an umbrella, and the application
   with the release's name if Mix doesn't know it for a dependency. They are named as not covered. So is

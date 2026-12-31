@@ -6,7 +6,7 @@ defmodule HobDev.Release.Notices.Runtime do
   `priv/notices`. They were gathered from the sources of the versions below.
   """
 
-  alias HobDev.Release.Notices.Text
+  alias HobDev.Release.Notices.{Files, Text}
 
   @otp "29.1.2"
   @erts "17.1.1"
@@ -95,7 +95,8 @@ defmodule HobDev.Release.Notices.Runtime do
   @doc "Erlang's `applications` and its runtime system in the release, with warnings."
   @spec erlang(Path.t(), [{String.t(), String.t()}]) :: {[Text.item()], [String.t()]}
   def erlang(release_dir, applications) do
-    runtime = for "erts-" <> version <- Enum.sort(File.ls!(release_dir)), do: {"erts", version}
+    {:ok, entries} = Files.list(release_dir, "")
+    runtime = for {"erts-" <> version, _type} <- entries, do: {"erts", version}
 
     others =
       for {"erts", version} <- runtime, version != @erts do
@@ -152,30 +153,32 @@ defmodule HobDev.Release.Notices.Runtime do
   # have OpenSSL inside, others use the system's. The strings are in the libraries' own code, not
   # in Erlang's, which has OpenSSL's version either way.
   defp compiled_in({"erts", version}, release_dir) do
-    emulators =
-      [release_dir, "erts-" <> version, "bin"]
-      |> binaries()
-      |> Enum.filter(&(&1 |> Path.basename() |> String.starts_with?("beam")))
+    {emulators, warnings} = binaries(release_dir, "erts-#{version}/bin", "beam")
 
-    if Enum.any?(emulators, &match_in(&1, ~r/inflate \d[\d.]* Copyright/)),
-      do: {[@zlib], []},
-      else: {[], []}
+    if Enum.any?(emulators, &match_in(release_dir, &1, ~r/inflate \d[\d.]* Copyright/)),
+      do: {[@zlib], warnings},
+      else: {[], warnings}
   end
 
   defp compiled_in({"crypto", version}, release_dir) do
-    [release_dir, "lib", "crypto-" <> version, "priv/lib"]
-    |> binaries()
-    |> Enum.find(&match_in(&1, ~r/OPENSSLDIR: /))
-    |> openssl("crypto " <> version)
+    {libraries, warnings} = binaries(release_dir, "lib/crypto-#{version}/priv/lib", "")
+
+    case Enum.find(libraries, &match_in(release_dir, &1, ~r/OPENSSLDIR: /)) do
+      nil ->
+        {[], warnings}
+
+      library ->
+        banner = ~r/OpenSSL ((\d+)\.\d+\.\d+[\w.-]*) +\d+ \w+ \d{4}/
+        {parts, more} = release_dir |> match_in(library, banner) |> openssl("crypto " <> version)
+        {parts, warnings ++ more}
+    end
   end
 
   defp compiled_in(_application, _release_dir), do: {[], []}
 
-  defp openssl(nil, _application), do: {[], []}
-
-  defp openssl(library, application) do
+  defp openssl(match, application) do
     {version, major} =
-      case match_in(library, ~r/OpenSSL ((\d+)\.\d+\.\d+[\w.-]*) +\d+ \w+ \d{4}/) do
+      case match do
         [_all, version, major] -> {version, String.to_integer(major)}
         nil -> {nil, 0}
       end
@@ -196,9 +199,14 @@ defmodule HobDev.Release.Notices.Runtime do
     end
   end
 
-  defp match_in(file, pattern) do
-    file
-    |> File.stream!(@piece)
+  defp match_in(release_dir, file, pattern) do
+    {:ok, match} = Files.open(release_dir, file, &match_in_device(&1, pattern), :infinity)
+    match
+  end
+
+  defp match_in_device(device, pattern) do
+    device
+    |> IO.binstream(@piece)
     |> Enum.reduce_while({"", nil}, fn piece, {before, nil} ->
       bytes = before <> piece
 
@@ -210,27 +218,39 @@ defmodule HobDev.Release.Notices.Runtime do
     |> elem(1)
   end
 
-  # Not their debug symbols, which are large and not shipped.
-  defp binaries(folder) do
-    folder = Path.join(folder)
+  # The files in `folder` whose name starts with `prefix`, and warnings for what leads out of the
+  # release. Not their debug symbols, which are large and not shipped.
+  defp binaries(release_dir, folder, prefix) do
+    {files, outside} =
+      case Files.list(release_dir, folder) do
+        {:ok, entries} ->
+          files =
+            for {name, _type} <- entries,
+                String.starts_with?(name, prefix),
+                Path.extname(name) != ".pdb",
+                file = Path.join(folder, name),
+                do: {file, Files.type(release_dir, file)}
 
-    case File.ls(folder) do
-      {:ok, names} ->
-        for name <- Enum.sort(names),
-            Path.extname(name) != ".pdb",
-            path = Path.join(folder, name),
-            File.regular?(path),
-            do: path
+          {for({file, {:ok, :regular}} <- files, do: file),
+           for({file, {:error, :outside}} <- files, do: file)}
 
-      {:error, _reason} ->
-        []
-    end
+        {:error, :outside} ->
+          {[], [folder]}
+
+        {:error, :missing} ->
+          {[], []}
+      end
+
+    {files,
+     for file <- outside do
+       "#{file} leads out of the release through a link, so the notices don't say what is " <>
+         "compiled into it."
+     end}
   end
 
   defp text(file) do
-    :hob_dev
-    |> Application.app_dir(Path.join("priv/notices", file))
-    |> File.read!()
-    |> String.trim_trailing()
+    root = Application.app_dir(:hob_dev, "priv/notices")
+    {:ok, text} = Files.open(root, file, &IO.binread(&1, :eof))
+    String.trim_trailing(text)
   end
 end
