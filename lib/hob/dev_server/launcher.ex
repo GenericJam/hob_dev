@@ -39,15 +39,16 @@ defmodule Hob.DevServer.Launcher do
   variables), `headless` (`true` runs it with `HOB_HEADLESS=1`: windows the user never
   sees and their mouse and keyboard can't reach), `name` (the handle; `app-N` otherwise),
   `timeout` (ms to wait for the endpoint). Returns the application's info; its `status`
-  is still `starting` when the wait timed out. `restart/2` keeps all of these. The error of
-  an application that didn't start has its last output, with `secrets` masked.
+  is still `starting` when the wait timed out. `restart/2` keeps all of these, and `secrets`. The
+  error of an application that didn't start has its last output, with these masked, and so
+  has `tail/2`.
   """
   @spec launch(map(), [String.t()]) :: {:ok, map()} | {:error, String.t()}
   def launch(spec, secrets \\ []) do
     with {:ok, run} <- run_spec(spec),
          {:ok, handle} <- free_handle(spec["name"]),
-         {:ok, pid} <- start_app(handle, run) do
-      App.await_ready(pid, spec["timeout"] || @default_timeout, secrets)
+         {:ok, pid} <- start_app(handle, run, secrets) do
+      App.await_ready(pid, spec["timeout"] || @default_timeout)
     end
   end
 
@@ -61,7 +62,7 @@ defmodule Hob.DevServer.Launcher do
     with_app(handle, fn pid ->
       with {:ok, _stopped} <- App.stop(pid),
            :ok <- App.start_again(pid) do
-        App.await_ready(pid, timeout || @default_timeout, [])
+        App.await_ready(pid, timeout || @default_timeout)
       end
     end)
   end
@@ -76,13 +77,16 @@ defmodule Hob.DevServer.Launcher do
     do: with_app(handle, &App.output(&1, since, limit || 200))
 
   @doc """
-  The last `count` lines of the application's output, with `secrets` masked. One longer than
-  the launcher keeps in one piece counts as several.
+  The last `count` lines of the application's output, also one that hasn't ended, with the
+  secrets it was launched with masked. One longer than the launcher keeps in one piece counts
+  as several.
   """
-  @spec tail(String.t(), pos_integer(), [String.t()]) ::
-          {:ok, [String.t()]} | {:error, String.t()}
-  def tail(handle, count, secrets),
-    do: with_app(handle, &{:ok, App.tail(&1, count, secrets)})
+  @spec tail(String.t(), pos_integer()) :: {:ok, [String.t()]} | {:error, String.t()}
+  def tail(handle, count), do: with_app(handle, &{:ok, App.tail(&1, count)})
+
+  @doc "`lines` about the application, with the secrets it was launched with masked."
+  @spec mask(String.t(), [String.t()]) :: {:ok, [String.t()]} | {:error, String.t()}
+  def mask(handle, lines), do: with_app(handle, &{:ok, App.mask(&1, lines)})
 
   @doc "Every launched application's info, oldest first."
   @spec list() :: [map()]
@@ -138,8 +142,11 @@ defmodule Hob.DevServer.Launcher do
     :exit, {:noproc, _} -> {:error, "no launched app #{inspect(handle)}"}
   end
 
-  defp start_app(handle, run) do
-    child = {App, handle: handle, run: run, name: {:via, Registry, {@registry, handle}}}
+  # In a function, the secrets can't be read in a log, a crash report or what `inspect/1` gives of
+  # the application, its supervisor or this call.
+  defp start_app(handle, run, secrets) do
+    name = {:via, Registry, {@registry, handle}}
+    child = {App, handle: handle, run: run, secrets: fn -> secrets end, name: name}
 
     case DynamicSupervisor.start_child(@apps, child) do
       {:ok, pid} -> {:ok, pid}

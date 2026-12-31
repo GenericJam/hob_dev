@@ -258,6 +258,20 @@ defmodule Mix.Tasks.Hob.SmokeTest do
     end
   end
 
+  test "a secret without a value is refused before anything starts", %{tmp: tmp, flows: flows} do
+    flow!(flows, "any", [%{cmd: "settle", args: %{}}])
+    System.put_env("HOB_SECRET_EMPTY", "")
+    on_exit(fn -> System.delete_env("HOB_SECRET_EMPTY") end)
+
+    for {option, field} <- [{"password=", "password"}, {"empty", "empty"}] do
+      assert_raise Mix.Error, ~r/--secret #{field} has no value/, fn ->
+        smoke(["--secret", option, flows], tmp)
+      end
+    end
+
+    refute output() =~ "Launching"
+  end
+
   test "a secret is masked in the last step of a trace the app was recording when it stopped",
        %{tmp: tmp, flows: flows} do
     dir = Path.join(Hob.Inspector.Trace.root(), "own-#{System.unique_integer([:positive])}")

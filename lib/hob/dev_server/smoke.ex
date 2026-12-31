@@ -271,14 +271,20 @@ defmodule Hob.DevServer.Smoke do
 
   @doc "Whether the app's `run_flow` reply is a pass."
   @spec passed?(map() | nil) :: boolean()
-  def passed?(%{"passed" => true} = report), do: not Enum.any?(findings(report), &failure?/1)
+  def passed?(%{"passed" => true} = report), do: failures(report) == []
   def passed?(_report), do: false
 
   defp findings(report), do: get_in(report, ["health", "findings"]) || []
+  defp failures(report), do: Enum.filter(findings(report), &failure?(&1, report))
 
-  # Any level but those that are none: hob 0.1.0-rc.1 masks a flow's secrets in the report's own
-  # words as well, so with the secret `failure` it calls an error `[masked]`, and the flow passed.
-  defp failure?(%{"level" => level}), do: level not in ["warning", "note"]
+  # Only hob 0.1.0-rc.1 needs more than the first line. It masks a flow's secrets in the report's own
+  # words as well: with the secret `failure` it calls an error `[masked]`, and the flow passed. So
+  # there any level counts as a failure that isn't known to be none, also a masked `warning`: better
+  # a flow that fails wrongly than one that passes wrongly. Health that wasn't checked has only a note.
+  # The other lines can go once hob_dev requires hob 0.1.0-rc.2 (GenericJam/hob#82).
+  defp failure?(%{"level" => "failure"}, _report), do: true
+  defp failure?(_finding, %{"health" => %{"checked" => false}}), do: false
+  defp failure?(%{"level" => level}, _report), do: level not in ["warning", "note"]
 
   @doc "Why one flow failed, as lines, or `[]`."
   @spec failure_lines(result()) :: [String.t()]
@@ -301,7 +307,7 @@ defmodule Hob.DevServer.Smoke do
       end
 
     health =
-      for finding <- findings(report), failure?(finding), do: "health: #{finding["message"]}"
+      for finding <- failures(report), do: "health: #{finding["message"]}"
 
     case step ++ health do
       [] -> ["failed"]
@@ -312,8 +318,9 @@ defmodule Hob.DevServer.Smoke do
   @doc "Health findings that don't fail the run, as lines."
   @spec notes(result()) :: [String.t()]
   def notes(result) do
-    for finding <- findings(result[:report]),
-        not failure?(finding),
+    report = result[:report]
+
+    for finding <- findings(report) -- failures(report),
         do: "#{finding["level"]}: #{finding["message"]}"
   end
 
@@ -401,12 +408,15 @@ defmodule Hob.DevServer.Smoke do
 
   defp health_cell(:not_run, _report), do: "-"
 
-  defp health_cell(_status, %{"health" => %{"checked" => checked, "findings" => findings}}) do
-    failures = Enum.count(findings, &failure?/1)
+  defp health_cell(
+         _status,
+         %{"health" => %{"checked" => checked, "findings" => findings}} = report
+       ) do
+    failures = length(failures(report))
     warnings = Enum.count(findings, &(&1["level"] == "warning"))
 
     cond do
-      not checked -> "not checked"
+      not checked and failures == 0 -> "not checked"
       failures + warnings == 0 -> "ok"
       true -> "#{failures} failure(s), #{warnings} warning(s)"
     end

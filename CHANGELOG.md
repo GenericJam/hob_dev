@@ -41,7 +41,9 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `mix hob.smoke` masks the values of `--secret` in the application's last output, which it prints when
   the application stops during a flow or doesn't start. (#30)
 - `mix hob.smoke` said that a flow passed whose application had logged an error, if the application has
-  hob 0.1.0-rc.1 and a secret is also a word of its report, such as `failure`. (#30)
+  hob 0.1.0-rc.1 and a secret is also a word of its report, such as `failure`. With the secret `warning`,
+  a logged warning now fails the flow there. (#30)
+- `mix hob.smoke` refuses a `--secret` without a value. (#30)
 
 ## [0.1.0-rc.1] - 2026-12-31
 

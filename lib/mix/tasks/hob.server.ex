@@ -77,7 +77,7 @@ defmodule Mix.Tasks.Hob.Server do
   defp read_token!(path) do
     token =
       case File.read(path) do
-        {:ok, text} -> String.trim(text)
+        {:ok, text} -> String.replace(text, ~r/\r?\n\z/, "")
         {:error, reason} -> Mix.raise("can't read #{path}: #{:file.format_error(reason)}")
       end
 
@@ -93,7 +93,8 @@ defmodule Mix.Tasks.Hob.Server do
     if not match?({:win32, _}, :os.type()) and (File.stat!(path).mode &&& 0o077) != 0,
       do:
         Mix.shell().error(
-          "Other users may be able to read the token in #{path}. This changes that: chmod 600 #{path}"
+          "Other users may be able to read the token in #{path}. This changes that: chmod 600 " <>
+            "'#{String.replace(path, "'", "'\\''")}'"
         )
   end
 

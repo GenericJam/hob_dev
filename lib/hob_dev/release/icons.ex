@@ -65,15 +65,17 @@ defmodule HobDev.Release.Icons do
   @doc "What to know about the picture in the project at `root`, as sentences."
   @spec warnings(Path.t()) :: [String.t()]
   def warnings(root) do
-    picture = root |> Path.join(@source) |> File.read!()
-    digest = :sha256 |> :crypto.hash(picture) |> Base.encode16(case: :lower)
-
-    if digest in @defaults,
-      do: [
+    with {:ok, picture} <- root |> Path.join(@source) |> File.read(),
+         digest = :sha256 |> :crypto.hash(picture) |> Base.encode16(case: :lower),
+         true <- digest in @defaults do
+      [
         "The app has the icon of every new hob project. This installs your own picture: " <>
           "mix hob.icon --source PATH --platforms"
-      ],
-      else: []
+      ]
+    else
+      # Another picture, or none, which `problems/3` reports.
+      _own_or_none -> []
+    end
   end
 
   defp made(:macos, folder, _identifier), do: [Path.join(folder, "icon.icns")]

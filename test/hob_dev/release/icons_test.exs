@@ -81,6 +81,9 @@ defmodule HobDev.Release.IconsTest do
 
     write_tree!(root, %{"priv/branding/icon.png" => picture <> "\0"})
     assert Icons.warnings(root) == []
+
+    File.rm!(Path.join(root, "priv/branding/icon.png"))
+    assert Icons.warnings(root) == []
   end
 
   test "without a picture there is one thing to do, not two", %{tmp_dir: root} do

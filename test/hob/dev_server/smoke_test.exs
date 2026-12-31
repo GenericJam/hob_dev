@@ -66,6 +66,23 @@ defmodule Hob.DevServer.SmokeTest do
     assert xml =~ "no caf? &amp; here</failure>"
   end
 
+  # The levels as hob 0.1.0-rc.1 masks them with a secret that is a part of one.
+  test "a flow fails on a level nobody knows, but not if its health wasn't checked" do
+    flow = fn checked, level ->
+      health = %{"checked" => checked, "findings" => [%{"level" => level, "message" => "said"}]}
+      report = %{"passed" => true, "health" => health, "executed" => 1, "steps" => 1}
+      status = if Smoke.passed?(report), do: :passed, else: :failed
+      result = %{name: "f", file: "f.json", status: status, report: report}
+      [_header, line] = Smoke.summary_lines([result])
+      {status, line =~ "not checked"}
+    end
+
+    assert flow.(true, "[masked]") == {:failed, false}
+    assert flow.(true, "warning") == {:passed, false}
+    assert flow.(false, "[masked]te") == {:passed, true}
+    assert flow.(false, "failure") == {:failed, false}
+  end
+
   test "slugs are never dots or paths" do
     for name <- [".", "..", "../..", "/", "a/../b", "", "  "] do
       slug = Smoke.slug(name)

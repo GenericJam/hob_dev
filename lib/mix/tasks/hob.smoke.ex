@@ -78,6 +78,7 @@ defmodule Mix.Tasks.Hob.Smoke do
 
   use Mix.Task
 
+  alias Hob.DevServer.Launcher.Output
   alias Hob.DevServer.{Smoke, Targets}
   alias Hob.Inspector.{Client, Flow}
 
@@ -157,6 +158,13 @@ defmodule Mix.Tasks.Hob.Smoke do
       rescue
         error in ArgumentError -> Mix.raise(Exception.message(error))
       end
+
+    for {field, ""} <- secrets do
+      Mix.raise(
+        "--secret #{field} has no value. Give it one, on the command line or in " <>
+          "#{Flow.secret_env_var(field)}, or leave the option out."
+      )
+    end
 
     {Keyword.put(opts, :parsed_secrets, secrets), paths}
   end
@@ -257,7 +265,7 @@ defmodule Mix.Tasks.Hob.Smoke do
 
   defp restart(target, ctx) do
     tag = job_tag(target)
-    lines = ["#{tag}the app stopped:" | Targets.exit_report(target.handle, secrets(ctx.opts))]
+    lines = ["#{tag}the app stopped:" | Targets.exit_report(target.handle)]
     emit(Enum.join(lines ++ ["#{tag}restarting it"], "\n  "))
 
     case Targets.restart(target) do
@@ -301,7 +309,7 @@ defmodule Mix.Tasks.Hob.Smoke do
       not_run: &not_run/1,
       on_message: &info/1,
       crashed: fn flow, message ->
-        error = Flow.scrub_values(message, secrets(opts))
+        error = Output.scrub(message, secrets(opts))
         %{name: flow.name, file: flow.file, status: :failed, attempts: 1, error: error}
       end
     )
@@ -358,7 +366,7 @@ defmodule Mix.Tasks.Hob.Smoke do
     {report, error} =
       case reply do
         {:ok, report} -> {report, nil}
-        {:error, message} -> {nil, Flow.scrub_values(message, secrets)}
+        {:error, message} -> {nil, Output.scrub(message, secrets)}
       end
 
     status = if Smoke.passed?(report), do: :passed, else: :failed

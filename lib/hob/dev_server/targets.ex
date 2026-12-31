@@ -6,7 +6,6 @@ defmodule Hob.DevServer.Targets do
 
   alias Hob.DevServer.Launcher
   alias Hob.DevServer.Launcher.Crash
-  alias Hob.DevServer.Launcher.Output
   alias Hob.Inspector.Client
 
   @tail_lines 40
@@ -32,7 +31,6 @@ defmodule Hob.DevServer.Targets do
   @spec launch(String.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def launch(handle, opts) do
     timeout = opts[:timeout] || 120_000
-    secrets = opts[:secrets] || []
 
     spec = %{
       "command" => opts[:command] || Launcher.default_command(),
@@ -43,12 +41,12 @@ defmodule Hob.DevServer.Targets do
       "timeout" => timeout
     }
 
-    case Launcher.launch(spec, secrets) do
+    case Launcher.launch(spec, opts[:secrets] || []) do
       {:ok, %{status: :running}} ->
         {:ok, %{handle: handle, endpoint: endpoint!(handle), launched: true, timeout: timeout}}
 
       {:ok, %{status: status}} ->
-        tail = output_tail(handle, secrets)
+        tail = output_tail(handle)
         Launcher.stop(handle)
         {:error, Enum.join(["the app is still #{status} after #{timeout} ms:" | tail], "\n")}
 
@@ -112,15 +110,16 @@ defmodule Hob.DevServer.Targets do
 
   @doc """
   What there is to say about a launched app that stopped: how it exited, the crash details
-  the launcher gathered, and its last output, with `secrets` masked in both.
+  the launcher gathered, and its last output, with the secrets it was launched with masked in
+  both.
   """
-  @spec exit_report(String.t(), [String.t()]) :: [String.t()]
-  def exit_report(handle, secrets \\ []) do
+  @spec exit_report(String.t()) :: [String.t()]
+  def exit_report(handle) do
     case Launcher.info(handle) do
       {:ok, info} ->
         status = ["the app #{info.status}" <> exit_status(info[:exit_status])]
-        tail = Enum.map(output_tail(handle, secrets), &("  " <> &1))
-        status ++ crash_lines(info[:crash], secrets) ++ ["last output:" | tail]
+        tail = Enum.map(output_tail(handle), &("  " <> &1))
+        status ++ crash_lines(handle, info[:crash]) ++ ["last output:" | tail]
 
       {:error, message} ->
         [message]
@@ -130,12 +129,16 @@ defmodule Hob.DevServer.Targets do
   defp exit_status(nil), do: ""
   defp exit_status(status), do: " (exit status #{status})"
 
-  defp crash_lines(nil, _secrets), do: []
-  defp crash_lines(crash, secrets), do: crash |> Crash.lines() |> Output.mask(secrets)
+  defp crash_lines(_handle, nil), do: []
+
+  defp crash_lines(handle, crash) do
+    {:ok, lines} = Launcher.mask(handle, Crash.lines(crash))
+    lines
+  end
 
   # The launched app's last lines of output.
-  defp output_tail(handle, secrets) do
-    case Launcher.tail(handle, @tail_lines, secrets) do
+  defp output_tail(handle) do
+    case Launcher.tail(handle, @tail_lines) do
       {:ok, lines} -> lines
       {:error, _} -> []
     end

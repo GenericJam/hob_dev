@@ -109,9 +109,10 @@ defmodule HobDev.Release.FactsTest do
     check all(
             system <- member_of([:linux, :macos, :windows]),
             separator <- member_of([".", "-"]),
+            start <- member_of(["com.example", "Com.Example", "COM.EXAMPLE"]),
             rest <- string([?a..?z], min_length: 1, max_length: 8)
           ) do
-      id = "com.example" <> separator <> rest
+      id = start <> separator <> rest
       assert {_app, [sentence]} = gather(system, [{:identity, :id, id}])
       assert sentence =~ "The id #{id} is a placeholder"
       assert sentence =~ "can't be changed later"

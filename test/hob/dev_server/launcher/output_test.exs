@@ -29,6 +29,24 @@ defmodule Hob.DevServer.Launcher.OutputTest do
     end
   end
 
+  property "text read in any chunks gives the lines it has" do
+    letters = string([?a, ?\r, ?\n, ?é], max_length: 30)
+
+    check all(chunks <- list_of(letters, max_length: 6), long <- integer(0..40_000)) do
+      chunks = [String.duplicate("x", long) | chunks]
+
+      {pieces, rest} =
+        Enum.reduce(chunks, {[], ""}, fn chunk, {pieces, rest} ->
+          {more, rest} = Output.read(rest <> chunk)
+          {pieces ++ more, rest}
+        end)
+
+      read = Enum.map_join(pieces, fn {text, ends?} -> if ends?, do: text <> "\n", else: text end)
+      assert read <> rest == chunks |> Enum.join() |> String.replace("\r\n", "\n")
+      refute rest =~ "\n"
+    end
+  end
+
   property "a secret is masked where a long line was cut in the middle of it" do
     check all(before <- integer((@max_bytes - 10)..(@max_bytes + 1)), ended? <- boolean()) do
       {parts, rest} = Output.cut(String.duplicate("x", before) <> "hunter2 and more")
@@ -37,6 +55,35 @@ defmodule Hob.DevServer.Launcher.OutputTest do
 
       assert Enum.join(shown) == String.duplicate("x", before) <> "[masked] and more"
     end
+  end
+
+  # Few letters, those of the mask among them, so that secrets are often in the text, overlap and
+  # hold each other.
+  defp few_letters(options), do: string([?a, ?m, ?s, ?k, ?\n], options)
+
+  property "no secret is left outside a mask, and there is no more than a mask for each place" do
+    check all(
+            text <- few_letters(max_length: 60),
+            secrets <- list_of(few_letters(max_length: 4), max_length: 4)
+          ) do
+      masked = Output.scrub(text, secrets)
+      parts = String.split(masked, "[masked]")
+      secrets = secrets -- List.duplicate("", 4)
+
+      for part <- parts, secret <- secrets, do: refute(part =~ secret)
+      if not String.contains?(text, secrets), do: assert(masked == text)
+
+      # What is left is the text, in its order, less a place of one letter or more for each mask.
+      left = Regex.compile!("\\A" <> Enum.map_join(parts, ".+", &Regex.escape/1) <> "\\z", "s")
+      assert text =~ left
+    end
+  end
+
+  test "an empty secret masks nothing, and a mask isn't masked again" do
+    assert Output.mask(["hello world"], [""]) == ["hello world"]
+    assert Output.mask(["cat"], ["a"]) == ["c[masked]t"]
+    assert Output.mask(["ab", "secret2"], ["a", "ab", "ab"]) == ["[masked]", "secret2"]
+    assert Output.mask(["abcde abc"], ["abc", "cde"]) == ["[masked] [masked]"]
   end
 
   test "secrets are masked before the last lines are taken" do

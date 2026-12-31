@@ -98,7 +98,7 @@ defmodule HobDev.Release.Facts do
 
   # What `mix hob.new` writes, for the author to replace. Somebody else's app can have the same.
   defp placeholder_problems(id) do
-    if String.starts_with?(id, ["com.example.", "com.example-"]),
+    if id |> String.downcase() |> String.starts_with?(["com.example.", "com.example-"]),
       do: [
         "The id #{id} is a placeholder. Choose one under a domain of yours, such as " <>
           "org.my-domain.my-app, before the first release: by its id a system knows which installed " <>

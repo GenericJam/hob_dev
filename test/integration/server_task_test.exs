@@ -71,7 +71,7 @@ defmodule Mix.Tasks.Hob.ServerTest do
     File.chmod!(file, 0o640)
     assert token(["--token-file", file], dir) == "from-a-file"
     assert_received {:mix_shell, :error, [warning]}
-    assert warning =~ "chmod 600 #{file}"
+    assert warning =~ "chmod 600 '#{file}'"
   end
 
   test "a token file that is missing or has no token in it is an error", context do
@@ -84,7 +84,7 @@ defmodule Mix.Tasks.Hob.ServerTest do
 
     assert_raise Mix.Error, ~r/give one of them/, fn -> run.(file, ["--token", "other"]) end
 
-    for text <- ["", " \n", "two words", "two\nlines", "caf\xE9"] do
+    for text <- ["", " \n", " spaces \n", "two words", "two\nlines", "caf\xE9"] do
       File.write!(file, text)
       error = assert_raise Mix.Error, fn -> run.(file, []) end
       assert error.message =~ "without spaces, and nothing else"

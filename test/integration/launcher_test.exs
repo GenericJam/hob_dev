@@ -274,6 +274,65 @@ defmodule Hob.DevServer.LauncherTest do
     Launcher.stop("endless")
   end
 
+  @print %{
+    "command" => ["elixir", "-e", ~S|IO.puts("got " <> System.get_env("PW")); System.halt(1)|],
+    "env" => %{"PW" => "hunter2"},
+    "timeout" => 30_000
+  }
+
+  test "an app keeps the secrets it was launched with when it is started again" do
+    spec = Map.put(@print, "name", "secretive")
+    assert {:error, message} = Launcher.launch(spec, ["hunter2"])
+    assert message =~ "got [masked]"
+
+    assert {:error, message} = Launcher.restart("secretive", 30_000)
+    assert [_before, _first, _again] = String.split(message, "got [masked]")
+    refute message =~ "hunter2"
+  end
+
+  test "neither an app's secrets nor its output are in what is said of its process" do
+    {:error, _exited} = Launcher.launch(Map.put(@print, "name", "quiet"), ["hunter2"])
+    {:error, _exited} = Launcher.launch(Map.put(@print, "name", "silent"), ["other-secret"])
+
+    [quiet, silent] =
+      for name <- ["quiet", "silent"] do
+        [{pid, _value}] = Registry.lookup(Hob.DevServer.Launcher.Registry, name)
+        pid
+      end
+
+    # As a map, with every field.
+    everything = silent |> :sys.get_state() |> Map.from_struct() |> inspect(limit: :infinity)
+    assert everything =~ "got hunter2"
+    refute everything =~ "other-secret"
+    refute inspect(:sys.get_status(quiet), limit: :infinity) =~ "hunter2"
+
+    # A call it doesn't know ends it, with its state as an argument in the stack trace.
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {{:function_clause, _stacktrace}, _call} =
+                 catch_exit(GenServer.call(quiet, :unknown))
+
+        refute Process.alive?(quiet)
+        Logger.flush()
+      end)
+
+    assert log =~ "terminating"
+    refute log =~ "hunter2"
+  end
+
+  test "the last line of an app that hangs is shown, also if it hasn't ended" do
+    hangs = ["elixir", "-e", ~S|IO.write("waiting for hunter2"); Process.sleep(:infinity)|]
+    spec = %{"command" => hangs, "name" => "hangs", "timeout" => 0}
+    {:ok, _starting} = Launcher.launch(spec, ["hunter2"])
+
+    assert Enum.find(1..200, fn _try ->
+             Launcher.tail("hangs", 5) == {:ok, ["waiting for [masked]"]} ||
+               Process.sleep(50) == :never
+           end)
+
+    Launcher.stop("hangs")
+  end
+
   test "host tools act on the most recent live app when no app is given" do
     assert {:error, "no app has been launched" <> _} = Tools.call("output", %{})
 

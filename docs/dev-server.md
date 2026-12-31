@@ -324,9 +324,11 @@ server launched.
 - **On macOS and Linux** the apps end with the server, also when it is killed: they get SIGTERM, and
   SIGKILL after 5 seconds if they are still there. The same goes for `mix hob.smoke`,
   `mix hob.monkey` and `mix hob.record`. A script given as the command ends with the programs it
-  started, except those that left its process group.
+  started, except those that left its process group. If the script itself has ended before, what it
+  started in the background stays.
 - **On Windows** they end only when the server shuts down normally. If it is killed, they keep
   running, also headless ones, which you can't see: end them in the Task Manager.
+- Nothing can be typed into a launched app's standard input. It stays open and empty.
 - Launched apps don't inherit `HOB_DEV_TOKEN` and `HOB_DEV_SERVER_FILE`. One that needs them can get
   them through `env`.
 - Output is kept up to 10,000 lines per app. A line of more than 16 KB counts as several.

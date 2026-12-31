@@ -26,7 +26,8 @@ it was built on. Run it on each.
    def identity, do: Hob.Application.Identity.new!(id: "org.example.my-notes", name: "My Notes")
    ```
 
-   `com.example.`, which a new project has, is a placeholder, and refused.
+   An id that begins with `com.example.`, as a new project's does, or with `com.example-` is a
+   placeholder, and refused.
 
 3. **Make the icons:** `mix hob.icon --source picture.png --platforms`. On Linux they are named after the
    id, so make them again when it changes.

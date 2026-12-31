@@ -8,7 +8,7 @@ defmodule Mix.Tasks.Hob.Release do
       mix hob.release --check    # only check, and build nothing
 
   It first checks what can be known, and reports all that is missing at once. An id that is still
-  the placeholder of a new project (`com.example.`) is refused. The publisher and
+  the placeholder of a new project (`com.example.` or `com.example-`) is refused. The publisher and
   the options for each system are in `hob.exs`, beside `mix.exs`. The page is `docs/release.md`.
 
   It can't package for another system: a release carries the Erlang and the native libraries of
