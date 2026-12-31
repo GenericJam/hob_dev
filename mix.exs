@@ -99,6 +99,10 @@ defmodule HobDev.MixProject do
       extras: [
         "README.md": [title: "hob_dev"],
         "docs/dev-server.md": [title: "Server, smoke, monkey and recorder"],
+        "docs/release.md": [title: "Making packages"],
+        "docs/release-linux.md": [title: "Packaging for Linux"],
+        "docs/release-macos.md": [title: "Packaging for macOS"],
+        "docs/release-windows.md": [title: "Packaging for Windows"],
         "CHANGELOG.md": [title: "Changelog"]
       ]
     ]

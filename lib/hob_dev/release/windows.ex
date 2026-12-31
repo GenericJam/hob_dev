@@ -8,6 +8,8 @@ defmodule HobDev.Release.Windows do
   `HobDev.Release.Windows.Files.msix_manifest/2`.
   """
 
+  require Logger
+
   alias HobDev.Release.{App, Notices}
   alias HobDev.Release.Windows.Files
 
@@ -19,8 +21,8 @@ defmodule HobDev.Release.Windows do
     cargo: {"cargo", [], "Install Rust with its MSVC toolchain from https://rustup.rs"},
     rcedit:
       {"rcedit", [],
-       "Download rcedit-x64.exe from https://github.com/electron/rcedit/releases and pass its " <>
-         "path as tools: %{rcedit: path}"},
+       "Download rcedit-x64.exe from https://github.com/electron/rcedit/releases and give its " <>
+         "path: rcedit under windows in hob.exs, or tools: %{rcedit: path} for package/3"},
     signtool:
       {"signtool", [{"ProgramFiles(x86)", "Windows Kits/10/bin/10.*/x64/signtool.exe"}],
        "Install the Windows SDK: https://developer.microsoft.com/windows/downloads/windows-sdk"},
@@ -48,11 +50,13 @@ defmodule HobDev.Release.Windows do
     * `:sign` - a command that signs a file, as a list with `"{file}"` where its path goes. It is
       run on the two programs named after the app and on the installer.
     * `:tools` - where a tool is, when it isn't found: `%{rcedit: "C:/tools/rcedit-x64.exe"}`.
+    * `:warn` - a function that is called with each sentence about what the licence notices lack.
+      They are logged as warnings unless given.
   """
   @spec package(App.t(), Path.t(), keyword()) ::
           {:ok, %{folder: Path.t(), zip: Path.t(), installer: Path.t()}} | {:error, String.t()}
   def package(%App{} = app, output_dir, opts \\ []) do
-    opts = Keyword.validate!(opts, scope: :user, sign: nil, tools: %{})
+    opts = Keyword.validate!(opts, scope: :user, sign: nil, tools: %{}, warn: &Logger.warning/1)
     tools = opts[:tools]
     # Not in output_dir, where it could meet an app of the same name, or the release.
     build =
@@ -69,7 +73,7 @@ defmodule HobDev.Release.Windows do
            {:ok, _iscc} <- find_tool(:iscc, tools),
            {:ok, crt} <- vc_runtime(tools),
            {:ok, launcher} <- build_launcher(app, build, tools),
-           :ok <- stage(app, folder, launcher, crt),
+           :ok <- stage(app, folder, launcher, crt, opts[:warn]),
            :ok <- brand(app, folder, tools),
            :ok <- sign_all(programs(app, folder), opts[:sign]),
            {:ok, zip} <- zip(folder, folder <> "-windows-x64.zip"),
@@ -80,6 +84,36 @@ defmodule HobDev.Release.Windows do
     after
       File.rm_rf(build)
     end
+  end
+
+  @doc "What is wrong with the options of `package/3`, as sentences."
+  @spec option_problems(keyword()) :: [String.t()]
+  def option_problems(opts) do
+    for {:error, sentence} <- [if(opts[:sign], do: check_command(opts[:sign]), else: :ok)],
+        do: sentence
+  end
+
+  @doc """
+  The programs that `package/3` needs with these options and doesn't find, as sentences that say
+  how to get them.
+  """
+  @spec tool_problems(keyword()) :: [String.t()]
+  def tool_problems(opts) do
+    tools = Keyword.get(opts, :tools, %{})
+    # `mix release` copies this one.
+    erl =
+      Path.join([:code.root_dir(), "erts-#{:erlang.system_info(:version)}", "bin/erl.exe"])
+
+    unsigning = if File.regular?(erl) and signed?(erl), do: [:signtool], else: []
+
+    # An empty command is a problem of the options.
+    signer = opts |> Keyword.get(:sign) |> List.wrap() |> Enum.take(1) |> Enum.map(&find_signer/1)
+
+    found =
+      Enum.map([:cargo, :rcedit, :iscc] ++ unsigning, &find_tool(&1, tools)) ++
+        [vc_runtime(tools) | signer]
+
+    for {:error, sentence} <- found, do: sentence
   end
 
   defp programs(app, folder) do
@@ -93,13 +127,14 @@ defmodule HobDev.Release.Windows do
   @doc """
   Fills `folder` with what a Windows user gets: the release without its debug files, set up for
   an app with a window, the launcher named after the app, its icon, the licence notices, and the
-  VC++ runtime. What the notices lack is logged as warnings.
+  VC++ runtime. `warn` is as for `package/3`.
 
   `launcher` is what `build_launcher/3` returned and `crt` what `vc_runtime/1` did. An earlier
   stage of this app in `folder` is replaced; a folder with anything else in it is refused.
   """
-  @spec stage(App.t(), Path.t(), Path.t(), Path.t()) :: :ok | {:error, String.t()}
-  def stage(%App{} = app, folder, launcher, crt) do
+  @spec stage(App.t(), Path.t(), Path.t(), Path.t(), (String.t() -> any())) ::
+          :ok | {:error, String.t()}
+  def stage(%App{} = app, folder, launcher, crt, warn \\ &Logger.warning/1) do
     runtime = Enum.map(@crt, &Path.join(crt, &1))
 
     with {:ok, erts} <- check(app, folder),
@@ -123,7 +158,7 @@ defmodule HobDev.Release.Windows do
       File.cp!(launcher, Path.join(folder, Files.file_name(app) <> ".exe"))
       File.cp!(icon(app), Path.join(folder, Files.file_name(app) <> ".ico"))
 
-      with :ok <- Notices.write(app.release_dir, Path.join(folder, Notices.file_name())),
+      with :ok <- Notices.write(app.release_dir, Path.join(folder, Notices.file_name()), warn),
            do: check_path_lengths(app, folder)
     end
   end
@@ -431,21 +466,28 @@ defmodule HobDev.Release.Windows do
   involved. For a program, the signature has to be there afterwards.
   """
   @spec sign(Path.t(), [String.t()]) :: :ok | {:error, String.t()}
-  def sign(file, [program | args] = command) do
-    cond do
-      not Enum.any?(args, &String.contains?(&1, "{file}")) ->
-        {:error, "The signing command has no {file}: #{Enum.join(command, " ")}"}
-
-      is_nil(System.find_executable(program)) ->
-        {:error, "The signing command #{program} was not found."}
-
-      true ->
-        with {:ok, _output} <- run(program, Enum.map(args, &String.replace(&1, "{file}", file))) do
-          if Path.extname(file) != ".exe" or signed?(file),
-            do: :ok,
-            else: {:error, "#{program} reported success, but #{file} is not signed."}
-        end
+  def sign(file, command) do
+    with :ok <- check_command(command),
+         [program | args] = command,
+         :ok <- find_signer(program),
+         {:ok, _output} <- run(program, Enum.map(args, &String.replace(&1, "{file}", file))) do
+      if Path.extname(file) != ".exe" or signed?(file),
+        do: :ok,
+        else: {:error, "#{program} reported success, but #{file} is not signed."}
     end
+  end
+
+  # Without the command, which can hold a password.
+  defp check_command(command) do
+    if command |> Enum.drop(1) |> Enum.any?(&String.contains?(&1, "{file}")),
+      do: :ok,
+      else: {:error, "The signing command has no {file}, which stands for the file to sign."}
+  end
+
+  defp find_signer(program) do
+    if System.find_executable(program),
+      do: :ok,
+      else: {:error, "The signing command #{program} was not found."}
   end
 
   defp sign_all(_files, nil), do: :ok

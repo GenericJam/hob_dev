@@ -3,6 +3,7 @@ defmodule HobDev.Release.WindowsTest do
   use ExUnitProperties
 
   import ExUnit.CaptureLog
+  import HobDev.Release.StandIns
   import HobDev.Release.TestSupport
 
   alias HobDev.Release.{Notices, Windows}
@@ -17,74 +18,6 @@ defmodule HobDev.Release.WindowsTest do
   @unsigned "an unsigned program"
 
   setup :windows_release
-
-  # As much of a release built on Windows as staging looks at, with the real elixir.bat.
-  @doc false
-  def windows_release(%{tmp_dir: tmp}) do
-    release = Path.join(tmp, "rel/sample_notes")
-
-    write_tree!(release, %{
-      "releases/start_erl.data" => "17.0 1.2.3",
-      "releases/1.2.3/sample_notes.rel" => "",
-      "releases/1.2.3/env.bat" => "@echo off\nrem the app's own\n",
-      "releases/1.2.3/vm.args" => "+Q 65536\n",
-      "releases/1.2.3/elixir.bat" =>
-        File.read!(Application.app_dir(:elixir, "../../bin/elixir.bat")),
-      "bin/sample_notes.bat" => "start",
-      "erts-17.0/bin/erl.exe" => program(@unsigned),
-      "erts-17.0/bin/beam.smp.dll" => "beam",
-      "erts-17.0/bin/beam.smp.pdb" => "symbols",
-      "lib/notes-1.2.3/ebin/Elixir.Notes.beam" => "module",
-      "erl_crash.dump" => "from trying it here"
-    })
-
-    write_tree!(tmp, %{
-      "icons/icon.ico" => "icon",
-      "hob_launcher.exe" => program("launcher"),
-      "crt/msvcp140.dll" => "1",
-      "crt/vcruntime140.dll" => "2",
-      "crt/vcruntime140_1.dll" => "3"
-    })
-
-    app =
-      sample_app(
-        name: "Café Notes",
-        release_dir: release,
-        icons_dir: Path.join(tmp, "icons")
-      )
-
-    {:ok,
-     app: app,
-     folder: Path.join(tmp, "dist/Café Notes"),
-     launcher: Path.join(tmp, "hob_launcher.exe"),
-     crt: Path.join(tmp, "crt")}
-  end
-
-  @doc false
-  # A program's header as far as the entry that points at its signature, then `rest`.
-  def program(rest, signature_size \\ 0, {magic, directory} \\ {0x20B, 112}) do
-    header = <<magic::little-16, 0::size(directory - 2)-unit(8), 0::32-unit(8)>>
-    dos = <<"MZ", 0::58-unit(8), 80::little-32, 0::16-unit(8)>>
-
-    <<dos::binary, "PE", 0, 0, 0::20-unit(8), header::binary, 1::32, signature_size::little-32,
-      rest::binary>>
-  end
-
-  @doc false
-  def contents(root) do
-    for path <- Path.wildcard(Path.join(root, "**"), match_dot: true),
-        File.regular?(path),
-        into: %{},
-        do: {Path.relative_to(path, root), File.read!(path)}
-  end
-
-  @doc false
-  def tool(tmp, name, script) do
-    path = Path.join(tmp, name)
-    File.write!(path, "#!/bin/sh\n" <> script)
-    File.chmod!(path, 0o755)
-    path
-  end
 
   describe "stage/4" do
     test "lays out what a user gets, and leaves the release as it was", context do
@@ -433,6 +366,11 @@ defmodule HobDev.Release.WindowsTest do
       assert message =~ "no {file}"
       assert {:error, message} = Windows.sign("a.exe", ["no-such-signer", "{file}"])
       assert message =~ "no-such-signer was not found"
+
+      assert {:error, message} = Windows.sign("a.exe", [])
+      assert message =~ "no {file}"
+      assert Windows.option_problems(sign: []) == [message]
+      refute Enum.any?(Windows.tool_problems(sign: []), &(&1 =~ "signing"))
     end
   end
 
@@ -495,8 +433,8 @@ defmodule HobDev.Release.WindowsPackageTest do
   # These change the environment that tools are looked for in.
   use ExUnit.Case, async: false
 
+  import HobDev.Release.StandIns
   import HobDev.Release.TestSupport
-  import HobDev.Release.WindowsTest, only: [windows_release: 1, program: 2, contents: 1, tool: 3]
 
   alias HobDev.Release.Windows
 
@@ -504,42 +442,7 @@ defmodule HobDev.Release.WindowsPackageTest do
   @moduletag :capture_log
   if match?({:win32, _name}, :os.type()), do: @moduletag(skip: "needs a Unix shell")
 
-  setup :windows_release
-
-  # Stand-ins that write down that they were called, and on what.
-  setup %{tmp_dir: tmp} = context do
-    log = Path.join(tmp, "log")
-    File.write!(Path.join(tmp, "signed.exe"), program("signed", 64))
-    File.write!(Path.join(tmp, "plain.exe"), program("plain", 0))
-
-    tools = %{
-      cargo:
-        tool(tmp, "cargo", """
-        mkdir -p "$5/release"
-        cp '#{context.launcher}' "$5/release/hob_launcher.exe"
-        echo "$5" > '#{tmp}/build'
-        """),
-      vswhere: tool(tmp, "vswhere", "echo '#{context.crt}'"),
-      rcedit:
-        tool(tmp, "rcedit", """
-        echo "brand $(basename "$1")" >> '#{log}'
-        printf 'Café Notes' | iconv -t UTF-16LE >> "$1"
-        """),
-      iscc:
-        tool(tmp, "iscc", """
-        echo "compile $(basename "$2")" >> '#{log}'
-        cp '#{tmp}/plain.exe' "$(dirname "$2")/Café Notes-Setup.exe"
-        """)
-    }
-
-    signer =
-      tool(tmp, "signer", """
-      echo "sign $(basename "$1")" >> '#{log}'
-      cp '#{tmp}/signed.exe' "$1"
-      """)
-
-    {:ok, tools: tools, sign: [signer, "{file}"], log: log, out: Path.join(tmp, "out")}
-  end
+  setup [:windows_release, :windows_tools]
 
   test "package/3 signs each program before it is packed, and the installer last", context do
     %{app: app, out: out} = context

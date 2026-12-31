@@ -13,6 +13,10 @@ hob_dev is to hob what mob_dev is to mob.
   [docs/dev-server.md](https://github.com/GenericJam/hob_dev/blob/main/docs/dev-server.md). They came
   from hob's repository. They are written for Linux, Windows and macOS, but **since the move they have
   run on Linux only.**
+- `mix hob.release` checks an app, builds its production release and makes the packages for the system
+  it runs on, with the three packagers below. It has run on Linux, with an app that opens no window.
+  **It hasn't run on macOS or Windows**; see
+  [docs/release.md](https://github.com/GenericJam/hob_dev/blob/main/docs/release.md).
 - `HobDev.Release.MacOS` makes a macOS app bundle from a finished `mix release`, with the steps to
   sign, notarize and wrap it. It works on a Mac with a signature for that Mac only. **Signing for
   other Macs and notarizing haven't been tried yet**; see
@@ -108,6 +112,7 @@ These exist, for apps on this machine:
 | `mix hob.monkey` | Drives the app with random input until something breaks |
 | `mix hob.record` | Records what you do in the app as a flow |
 | `mix hob.gen.flow_test` | Writes a flow as an ExUnit test |
+| `mix hob.release` | Makes the packages people install, for the system it runs on |
 
 `mix hob.inspect` and `mix hob.doctor` come with `hob` itself.
 

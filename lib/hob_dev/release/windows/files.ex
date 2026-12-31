@@ -15,28 +15,37 @@ defmodule HobDev.Release.Windows.Files do
   @doc "Whether a Windows package can be made of `app`, with what is wrong if not."
   @spec check(App.t()) :: :ok | {:error, String.t()}
   def check(%App{} = app) do
-    cond do
-      not text?(app.name) ->
-        {:error, "The app's name must be one line of text, not #{inspect(app.name)}."}
-
-      not text?(app.publisher) ->
-        {:error, "The app's publisher must be one line of text, not #{inspect(app.publisher)}."}
-
-      not String.match?(app.otp_app, ~r/\A[a-z][a-z0-9_]*\z/) or device?(app.otp_app) ->
-        {:error, "#{inspect(app.otp_app)} can't name the program files on Windows."}
-
-      # 128 is the limit of an AppUserModelID.
-      not String.match?(app.identifier, ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z/) ->
-        {:error,
-         "The app's identifier must be letters, digits, dots, dashes and underscores, " <>
-           "128 at most, not #{inspect(app.identifier)}."}
-
-      not (is_nil(app.homepage) or String.match?(app.homepage, ~r/\Ahttps?:\/\/[!-~]+\z/)) ->
-        {:error, "The app's homepage must be an http or https URL, not #{inspect(app.homepage)}."}
-
-      true ->
-        with {:ok, _version} <- version(app.version), do: :ok
+    case problems(app) do
+      [] -> :ok
+      [{_field, message} | _rest] -> {:error, message}
     end
+  end
+
+  @doc "Every field of `app` that a Windows package can't have, with what is wrong."
+  @spec problems(App.t()) :: [{atom(), String.t()}]
+  def problems(%App{} = app) do
+    checks = [
+      {:name, text?(app.name),
+       "The app's name must be one line of text, not #{inspect(app.name)}."},
+      {:publisher, text?(app.publisher),
+       "The app's publisher must be one line of text, not #{inspect(app.publisher)}."},
+      {:otp_app, String.match?(app.otp_app, ~r/\A[a-z][a-z0-9_]*\z/) and not device?(app.otp_app),
+       "#{inspect(app.otp_app)} can't name the program files on Windows."},
+      # 128 is the limit of an AppUserModelID.
+      {:identifier, String.match?(app.identifier, ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z/),
+       "The app's identifier must be letters, digits, dots, dashes and underscores, " <>
+         "128 at most, not #{inspect(app.identifier)}."},
+      {:homepage, is_nil(app.homepage) or String.match?(app.homepage, ~r/\Ahttps?:\/\/[!-~]+\z/),
+       "The app's homepage must be an http or https URL, not #{inspect(app.homepage)}."}
+    ]
+
+    version =
+      case version(app.version) do
+        {:ok, _version} -> []
+        {:error, message} -> [{:version, message}]
+      end
+
+    for({field, good?, message} <- checks, not good?, do: {field, message}) ++ version
   end
 
   defp text?(value),

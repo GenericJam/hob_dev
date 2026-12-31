@@ -162,19 +162,15 @@ defmodule HobDev.Release.MacOS do
   def info_plist(%App{} = app, options \\ [], architectures \\ []) do
     with {:ok, options} <- known_options(options),
          {:ok, version} <- numeric_version(app.version),
-         build_version = options[:build_version] || version,
-         :ok <- check_numbers(:build_version, build_version),
-         :ok <- check_numbers(:minimum_system_version, options[:minimum_system_version]),
          :ok <- check_identifier(app.identifier),
-         :ok <- each_ok(options[:usage_descriptions], &check_usage_description/1),
-         :ok <- each_ok(options[:document_types] || [], &check_document_type/1) do
+         :ok <- options |> option_problems() |> each_ok(&{:error, &1}) do
       {:ok,
        plist(
          [
            {"CFBundleName", app.name},
            {"CFBundleDisplayName", app.name},
            {"CFBundleIdentifier", app.identifier},
-           {"CFBundleVersion", build_version},
+           {"CFBundleVersion", options[:build_version] || version},
            {"CFBundleShortVersionString", version},
            {"CFBundleExecutable", safe_bundle_stem(app.name)},
            {"CFBundleIconFile", "icon"},
@@ -197,6 +193,91 @@ defmodule HobDev.Release.MacOS do
   defp known_options(options) do
     with {:error, unknown} <- Keyword.validate(options, @info_options),
          do: {:error, "Unknown options for a Mac app: #{Enum.join(unknown, ", ")}."}
+  end
+
+  @doc "What macOS would misread in the values of `options`, those of `info_plist/3`."
+  @spec option_problems(keyword()) :: [String.t()]
+  def option_problems(options) do
+    numbers =
+      for name <- [:build_version, :minimum_system_version],
+          value = options[name],
+          do: check_numbers(name, value)
+
+    checks =
+      numbers ++
+        Enum.map(options[:usage_descriptions] || %{}, &check_usage_description/1) ++
+        Enum.map(options[:document_types] || [], &check_document_type/1)
+
+    for {:error, sentence} <- checks, do: sentence
+  end
+
+  @doc "Every field of `app` that a Mac app can't have, with why."
+  @spec problems(App.t()) :: [{atom(), String.t()}]
+  def problems(%App{} = app) do
+    checks = [
+      name: check_free_name(safe_bundle_stem(app.name), ["beam.smp" | @beside_emulator]),
+      identifier: check_identifier(app.identifier),
+      version: numeric_version(app.version)
+    ]
+
+    for {field, {:error, sentence}} <- checks, do: {field, sentence}
+  end
+
+  @doc """
+  What this Mac lacks for `package/3` and signing with `identity`, and for notarizing with `login`
+  unless that is `nil`. It signs a small program and logs in to the notary service, because both
+  otherwise fail only after the build.
+  """
+  @spec tool_problems(String.t(), notary_login() | nil) :: [String.t()]
+  def tool_problems(identity, login) do
+    tools =
+      ~w(cp chmod diff pwd codesign ditto hdiutil plutil) ++ if(login, do: ["xcrun"], else: [])
+
+    missing = for tool <- tools, {:error, sentence} <- [find_tool(tool)], do: sentence
+    missing ++ identity_problems(identity) ++ login_problems(login)
+  end
+
+  defp identity_problems("-"), do: []
+
+  # Only signing tells for sure: codesign also takes part of a certificate's name, unless that fits
+  # several, its SHA-1, and names that the keychain has for a certificate.
+  defp identity_problems(identity) do
+    # Without codesign there is nothing to try, which is reported already.
+    with {:ok, _path} <- find_tool("codesign"),
+         {:error, sentence} <- try_signing(identity) do
+      [
+        "This Mac can't sign with #{inspect(identity)}. This lists the certificates it has: " <>
+          "security find-identity -v -p codesigning\n" <> sentence
+      ]
+    else
+      _signed_or_no_codesign -> []
+    end
+  end
+
+  defp try_signing(identity) do
+    erts = "erts-#{:erlang.system_info(:version)}"
+
+    in_temporary_dir(System.tmp_dir!(), fn dir ->
+      program = Path.join(dir, "erl_child_setup")
+      File.cp!(Path.join([:code.root_dir(), erts, "bin/erl_child_setup"]), program)
+      File.chmod!(program, 0o755)
+      run("codesign", ["--force", "--sign", identity, program])
+    end)
+  end
+
+  defp login_problems(nil), do: []
+
+  defp login_problems(login) do
+    # Without xcrun there is nothing to log in with, which is reported already.
+    with {:ok, _path} <- find_tool("xcrun"),
+         {:error, sentence} <- run("xcrun", ["notarytool", "history"] ++ login_args(login)) do
+      [
+        "Can't log in to Apple's notary service. xcrun notarytool store-credentials stores a " <>
+          "login. " <> hide_key(sentence, login)
+      ]
+    else
+      _logged_in_or_no_xcrun -> []
+    end
   end
 
   # Apple allows digits and dots only, in three numbers.
@@ -232,14 +313,27 @@ defmodule HobDev.Release.MacOS do
 
   defp check_document_type(type) do
     kinds = extensions(type) ++ Map.get(type, :content_types, [])
+    unknown = Map.keys(type) -- @document_type_keys
 
-    if Map.keys(type) -- @document_type_keys != [] or type[:name] in [nil, ""] or kinds == [] or
-         "" in kinds,
-       do:
-         {:error,
-          "A document type needs a :name, and :extensions or :content_types, and can have a " <>
-            ":role and a :rank. This one doesn't fit: #{inspect(type)}"},
-       else: :ok
+    wrong =
+      cond do
+        # Without its value, which can be anything.
+        unknown != [] ->
+          "This one has something else: #{Enum.map_join(unknown, ", ", &inspect/1)}."
+
+        type[:name] in [nil, ""] or kinds == [] or "" in kinds ->
+          "This one doesn't fit: #{inspect(type)}"
+
+        true ->
+          nil
+      end
+
+    if wrong,
+      do:
+        {:error,
+         "A document type needs a :name, and :extensions or :content_types, and can have a " <>
+           ":role and a :rank. #{wrong}"},
+      else: :ok
   end
 
   defp extensions(type),
@@ -349,11 +443,14 @@ defmodule HobDev.Release.MacOS do
 
   @doc """
   Makes the unsigned bundle in `output_dir` and returns its path. An earlier one is replaced once
-  the new one is complete. Options are those of `info_plist/3`. `app.release_dir` is only read.
-  What the licence notices in it lack is logged as warnings.
+  the new one is complete. `app.release_dir` is only read. Options are those of `info_plist/3`, and:
+
+    * `:warn` - a function that is called with each sentence about what the licence notices in the
+      bundle lack. They are logged as warnings unless given.
   """
   @spec package(App.t(), Path.t(), keyword()) :: {:ok, Path.t()} | {:error, String.t()}
   def package(%App{} = app, output_dir, options \\ []) do
+    {warn, options} = Keyword.pop(options, :warn, &Logger.warning/1)
     output_dir = Path.expand(output_dir)
     bundle = layout(app, output_dir).bundle
 
@@ -366,7 +463,7 @@ defmodule HobDev.Release.MacOS do
       in_temporary_dir(output_dir, fn dir ->
         paths = layout(app, dir)
 
-        with :ok <- assemble(app, paths, options),
+        with :ok <- assemble(app, paths, options, warn),
              :ok <- put_in_place(paths.bundle, bundle, Path.join(dir, "replaced")),
              do: {:ok, bundle}
       end)
@@ -421,7 +518,7 @@ defmodule HobDev.Release.MacOS do
 
   defp icon(app), do: Path.join(app.icons_dir, "icon.icns")
 
-  defp assemble(app, paths, options) do
+  defp assemble(app, paths, options, warn) do
     File.mkdir_p!(Path.dirname(paths.launcher))
     File.mkdir_p!(paths.release)
     File.cp!(icon(app), paths.icon)
@@ -439,7 +536,7 @@ defmodule HobDev.Release.MacOS do
          :ok <- relink_frameworks(paths.release),
          :ok <- drop_unshipped(paths.release),
          :ok <- move_emulator(paths),
-         :ok <- Notices.write(app.release_dir, paths.notices),
+         :ok <- Notices.write(app.release_dir, paths.notices, warn),
          :ok <- File.chmod!(paths.notices, 0o644) do
       case broken_links(paths.bundle) do
         [] ->

@@ -424,26 +424,34 @@ defmodule HobDev.Release.Linux.Files do
   @doc "Refuses an app whose fields can't be written into the package, saying which one and why."
   @spec check(App.t()) :: :ok | {:error, String.t()}
   def check(%App{} = app) do
-    [
-      {line?(app.name), "name must be one line of text"},
-      {line?(app.publisher), "publisher must be one line of text"},
-      {text?(app.description), "description must be text without control characters"},
-      {app.otp_app =~ @otp_app,
+    case problems(app) do
+      [] -> :ok
+      [{_field, message} | _rest] -> {:error, "Can't package #{inspect(app.name)}: #{message}"}
+    end
+  end
+
+  @doc "Every field of `app` that can't be written into the package, with why."
+  @spec problems(App.t()) :: [{atom(), String.t()}]
+  def problems(%App{} = app) do
+    checks = [
+      {:name, line?(app.name), "name must be one line of text"},
+      {:publisher, line?(app.publisher), "publisher must be one line of text"},
+      {:description, text?(app.description),
+       "description must be text without control characters"},
+      {:otp_app, app.otp_app =~ @otp_app,
        "otp_app must be two or more lowercase letters, digits and underscores, starting with a letter"},
-      {app.identifier =~ @identifier and byte_size(app.identifier) <= @longest_identifier,
+      {:identifier,
+       app.identifier =~ @identifier and byte_size(app.identifier) <= @longest_identifier,
        "identifier must be a reverse-DNS name such as com.example.my-notes"},
-      {match?({:ok, _version}, Version.parse(app.version)),
+      {:version, match?({:ok, _version}, Version.parse(app.version)),
        "version must be a semantic version such as 1.2.0 or 1.2.0-rc.1"},
-      {Enum.all?(app.categories, &(&1 =~ @category)),
+      {:categories, Enum.all?(app.categories, &(&1 =~ @category)),
        "categories must be freedesktop.org menu categories such as Office"},
-      {app.homepage == nil or web_address?(app.homepage),
+      {:homepage, app.homepage == nil or web_address?(app.homepage),
        "homepage must be an http or https address"}
     ]
-    |> Enum.find(fn {good?, _message} -> not good? end)
-    |> case do
-      nil -> :ok
-      {false, message} -> {:error, "Can't package #{inspect(app.name)}: #{message}"}
-    end
+
+    for {field, good?, message} <- checks, not good?, do: {field, message}
   end
 
   @doc "Whether `text` is one line that a header or a script can hold."
