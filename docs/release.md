@@ -9,8 +9,8 @@
 | Windows | an installer and a zip | [release-windows.md](release-windows.md) |
 
 **Tried on Linux and on macOS**, each with a small app that has a window. On macOS with the window off
-the screen, and without a Developer ID, so neither signed for other Macs nor notarized. The Windows part has run in tests on
-Linux only, with scripts in place of that system's tools.
+the screen, and without a Developer ID, so neither signed for other Macs nor notarized. The Windows
+part has run in tests on Linux only, with scripts in place of that system's tools.
 
 It can't package for another system: a release carries the Erlang and the native libraries of the one
 it was built on. Run it on each.

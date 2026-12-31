@@ -44,7 +44,9 @@ defmodule HobDev.Release.NativeLibraryTest do
 
   # Each case starts an Erlang.
   @tag timeout: 120_000
-  property "only the library the release loads is left", %{tmp_dir: dir} do
+  property "only the library the release loads is left, in both forms if it has both", %{
+    tmp_dir: dir
+  } do
     check all(
             loaded <- member_of(@variants),
             name <- member_of([&built/2, &downloaded/2]),
@@ -52,11 +54,14 @@ defmodule HobDev.Release.NativeLibraryTest do
             others <- list_of({member_of([&built/2, &downloaded/2]), member_of(@variants)}),
             max_runs: 25
           ) do
-      spare = for {other, variant} <- others, variant != loaded, do: other.(variant, extension)
-      keep = name.(loaded, extension)
-      files = [keep, "hob_nif.#{extension}", "THIRD_PARTY_NOTICES.md" | spare]
+      files = for {name, variant} <- [{name, loaded} | others], do: name.(variant, extension)
 
-      assert left(release(dir, {loaded, false}, files)) == ["THIRD_PARTY_NOTICES.md", keep]
+      keep =
+        Enum.filter([built(loaded, extension), downloaded(loaded, extension)], &(&1 in files))
+
+      release = release(dir, {loaded, false}, ["hob_nif.#{extension}", "NOTICES.md" | files])
+
+      assert left(release) == Enum.sort(["NOTICES.md" | keep])
     end
   end
 
