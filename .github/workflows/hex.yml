@@ -39,6 +39,8 @@ jobs:
           version-file: .tool-versions
           version-type: strict
 
+      # The newest one; --wait below needs Hex 2.7.
+      - run: mix local.hex --force
       - run: mix deps.get --check-locked
       - run: mix compile --warnings-as-errors
 
