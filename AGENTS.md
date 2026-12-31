@@ -12,7 +12,8 @@ GPUI. Read this before changing anything.
 - `mix hob.release` and `HobDev.Release`: from an app's project to finished packages. `docs/release.md`
   is for authors. An option of a packager is only reachable once `HobDev.Release.Config` knows it.
 - `lib/hob_dev/release/`: the packagers. Their pages in `docs/` say what has never run on the system it
-  is for.
+  is for. `priv/notices` has the licence texts of the OTP and Elixir in `.tool-versions`: when those
+  change, go through the sources again, as `decisions/2026-12-30-licence-notices.md` says.
 - `HobDev.Host` and `HobDev.Push`: send modules to a running VM, over loopback only.
 
 The README describes the goal; its Status section says what exists. Don't add modules, tasks or stubs

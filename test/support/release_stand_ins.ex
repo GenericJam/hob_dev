@@ -17,6 +17,7 @@ defmodule HobDev.Release.StandIns do
 
     write_tree!(release, %{
       "releases/start_erl.data" => "17.0 1.2.3",
+      "releases/1.2.3/sample_notes.rel" => "",
       "releases/1.2.3/env.bat" => "@echo off\nrem the app's own\n",
       "releases/1.2.3/vm.args" => "+Q 65536\n",
       "releases/1.2.3/elixir.bat" =>
@@ -138,6 +139,8 @@ defmodule HobDev.Release.StandIns do
       "icons/icon.icns" => "icns",
       "release/bin/sample_notes" => "#!/bin/sh\n",
       "release/releases/COOKIE" => "secret",
+      "release/releases/start_erl.data" => "17.1 1.2.3",
+      "release/releases/1.2.3/sample_notes.rel" => "",
       "release/erts-17.1/bin/beam.smp" =>
         universal([thin(:executable, :x86_64), thin(:executable, :arm64)]),
       "release/erts-17.1/bin/erl" => mac_erl(),

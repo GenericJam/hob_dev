@@ -7,6 +7,7 @@ defmodule HobDev.Release.LinuxTest do
 
   alias HobDev.Release.Linux
   alias HobDev.Release.Linux.Files
+  alias HobDev.Release.Notices
 
   @moduletag :tmp_dir
 
@@ -246,6 +247,28 @@ defmodule HobDev.Release.LinuxTest do
       {kept, unused} = Enum.split_with(nifs, &(&1 =~ "_vanilla.so"))
       for file <- kept, do: assert(file in tree)
       for file <- left_out ++ unused, do: refute(file in tree, "#{file} is packaged")
+    end
+
+    test "carries the licence notices, and says what they lack", context do
+      %{app: app, output: output, tmp_dir: tmp} = context
+      {:ok, notices} = Notices.collect(app.release_dir)
+      assert {:ok, result} = Linux.package(app, output)
+
+      assert notices.warnings != []
+      assert notices.warnings -- result.warnings == []
+
+      deb = Path.join(tmp, "deb")
+      run!(result.deb, "dpkg-deb", ["-x"], [deb])
+      assert File.read!(Path.join(deb, "usr/share/doc/sample-notes/copyright")) == notices.text
+
+      # In the app's own folder and nowhere else, so that uninstall.sh takes it away.
+      prefix = Path.join(tmp, "prefix")
+      assert {_output, 0} = install(unpack(result.tarball, tmp), [prefix])
+      file = Path.join(prefix, "lib/sample_notes/THIRD-PARTY-NOTICES.txt")
+      assert File.read!(file) == notices.text
+      refute File.exists?(Path.join(prefix, "share/doc"))
+      assert {_output, 0} = uninstall(prefix)
+      refute File.exists?(prefix)
     end
 
     test "strips Erlang's programs and the libraries, and says how large all of it is",

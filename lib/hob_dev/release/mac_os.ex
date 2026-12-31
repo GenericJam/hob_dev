@@ -12,7 +12,7 @@ defmodule HobDev.Release.MacOS do
 
   require Logger
 
-  alias HobDev.Release.{App, MachO, XML}
+  alias HobDev.Release.{App, MachO, Notices, XML}
 
   @typedoc """
   A document type the app opens. `:extensions` and `:content_types` (uniform type identifiers)
@@ -123,6 +123,7 @@ defmodule HobDev.Release.MacOS do
           launcher: Path.t(),
           resources: Path.t(),
           icon: Path.t(),
+          notices: Path.t(),
           release: Path.t()
         }
   def layout(%App{} = app, output_dir) do
@@ -136,6 +137,7 @@ defmodule HobDev.Release.MacOS do
       launcher: Path.join([bundle, "Contents/MacOS", stem]),
       resources: resources,
       icon: Path.join(resources, "icon.icns"),
+      notices: Path.join(resources, Notices.file_name()),
       # Apple wants code in Contents/MacOS and Contents/Frameworks, but codesign takes any folder
       # there with a dot in its name (`stdlib-8.1`) for a broken bundle. In Resources it doesn't.
       # Only the emulator goes to Contents/MacOS: see `move_emulator/1`.
@@ -439,6 +441,7 @@ defmodule HobDev.Release.MacOS do
   @doc """
   Makes the unsigned bundle in `output_dir` and returns its path. An earlier one is replaced once
   the new one is complete. Options are those of `info_plist/3`. `app.release_dir` is only read.
+  What the licence notices in it lack is logged as warnings.
   """
   @spec package(App.t(), Path.t(), keyword()) :: {:ok, Path.t()} | {:error, String.t()}
   def package(%App{} = app, output_dir, options \\ []) do
@@ -526,7 +529,9 @@ defmodule HobDev.Release.MacOS do
          :ok <- run_quietly("chmod", ["-R", "u=rwX,go=rX", paths.bundle]),
          :ok <- relink_frameworks(paths.release),
          :ok <- drop_unshipped(paths.release),
-         :ok <- move_emulator(paths) do
+         :ok <- move_emulator(paths),
+         :ok <- Notices.write(app.release_dir, paths.notices),
+         :ok <- File.chmod!(paths.notices, 0o644) do
       case broken_links(paths.bundle) do
         [] ->
           :ok

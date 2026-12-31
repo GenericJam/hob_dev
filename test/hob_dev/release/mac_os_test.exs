@@ -2,12 +2,15 @@ defmodule HobDev.Release.MacOSTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
+  import ExUnit.CaptureLog
   import HobDev.Release.StandIns, only: [mac_erl: 0, mac_release: 1]
   import HobDev.Release.TestSupport
 
-  alias HobDev.Release.MacOS
+  alias HobDev.Release.{MacOS, Notices}
 
   @moduletag :tmp_dir
+  # What the licence notices of a made-up release lack.
+  @moduletag :capture_log
 
   setup_all do
     Mix.ensure_application!(:xmerl)
@@ -430,17 +433,34 @@ defmodule HobDev.Release.MacOSTest do
                {"Contents/MacOS/epmd", 0o644},
                {"Contents/MacOS/erl_child_setup", 0o644},
                {"Contents/MacOS/inet_gethost", 0o644},
+               {"Contents/Resources/THIRD-PARTY-NOTICES.txt", 0o644},
                {"Contents/Resources/icon.icns", 0o644},
                {"Contents/Resources/release/bin/sample_notes", 0o755},
                {"Contents/Resources/release/erts-17.1/bin/erl", 0o755},
                {"Contents/Resources/release/erts-17.1/bin/heart", 0o644},
                {"Contents/Resources/release/lib/notes-1.0/priv/lib.1.dylib", 0o644},
                {"Contents/Resources/release/lib/notes-1.0/priv/lib.dylib", "lib.1.dylib"},
-               {"Contents/Resources/release/releases/COOKIE", 0o644}
+               {"Contents/Resources/release/releases/1.2.3/sample_notes.rel", 0o644},
+               {"Contents/Resources/release/releases/COOKIE", 0o644},
+               {"Contents/Resources/release/releases/start_erl.data", 0o644}
              ]
 
       plist = bundle |> Path.join("Contents/Info.plist") |> File.read!() |> read_plist!()
       assert plist["LSArchitecturePriority"] == ["arm64", "x86_64"]
+    end
+
+    test "carries the licence notices, and logs what they lack", %{app: app, out: out} do
+      {:ok, notices} = Notices.collect(app.release_dir)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, bundle} = MacOS.package(app, out)
+          file = Path.join(bundle, "Contents/Resources/THIRD-PARTY-NOTICES.txt")
+          assert File.read!(file) == notices.text
+        end)
+
+      assert notices.warnings != []
+      for warning <- notices.warnings, do: assert(log =~ warning)
     end
 
     test "starts Erlang with its emulator in Contents/MacOS and the rest in PATH", context do

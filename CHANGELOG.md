@@ -31,6 +31,9 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `HobDev.Release.Linux`: a `.deb` and a per-user tarball with `install.sh` and `uninstall.sh` from a
   finished `mix release`, with the menu entry, icons, AppStream metainfo, dependencies from the shipped
   libraries and the oldest glibc they run with. Not yet tried with a hob window or with `apt`.
+- `HobDev.Release.Notices`: packaged apps carry the licence texts of Erlang/OTP, Elixir, the packages in
+  the release and hob's native library, in one file. A package without a licence file is named in a
+  warning.
 
 ### Fixed
 

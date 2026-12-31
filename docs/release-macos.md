@@ -60,12 +60,19 @@ My Notes.app/Contents/
   MacOS/My Notes            shell script that starts the release
   MacOS/beam.smp            Erlang's emulator, with epmd, erl_child_setup and inet_gethost
   Resources/icon.icns
+  Resources/THIRD-PARTY-NOTICES.txt
   Resources/release/        a copy of the release, less its tmp/ and what `unshipped/1` lists
 ```
 
 The emulator is in `Contents/MacOS` because macOS decides which app a process belongs to by the path
 of the program it runs. `package/3` changes one line of the release's `erl` script to start it there.
 The release has to have its own Erlang, which is what `mix release` does unless `include_erts` is off.
+
+`THIRD-PARTY-NOTICES.txt` has the licences of Erlang, Elixir and the packages in the release. The
+packages' come from the project's `deps`, so call `package/3` from the project, with Mix running. It logs
+a warning for each package without a licence file; `HobDev.Release.Notices.collect/1` returns the same
+warnings. What the text doesn't cover, your app's own licence among it, is in
+[the decision record](../decisions/2026-12-30-licence-notices.md).
 
 The script turns Erlang distribution off, so no `epmd` starts, unless the release's `env.sh` turns
 it on. It keeps the release's temporary files and a crash dump in

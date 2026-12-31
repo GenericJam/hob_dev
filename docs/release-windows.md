@@ -50,6 +50,12 @@ itself isn't changed.
   its window forward. If the app doesn't start, a message box says what it printed.
 - The running program is `erts-*\bin\my_notes.exe`, a copy of `erl.exe` with your icon and name.
 - `launcher.cfg` tells the launcher what to start. Without it, it says so and stops.
+- `THIRD-PARTY-NOTICES.txt` has the licences of Erlang, Elixir and the packages in the release. The
+  packages' come from the project's `deps`, so call `package/3` from the project, with Mix running. It
+  logs a warning for each package without a licence file; `HobDev.Release.Notices.collect/1` returns the
+  same warnings. Not covered are, among others, your app's own licence, the launcher and the VC++
+  runtime: see [the decision record](../decisions/2026-12-30-licence-notices.md). The installer
+  installs the file but shows no page with it.
 
 What the app prints goes to `%LOCALAPPDATA%\my_notes\Logs\console.log`; a crash dump and
 `launcher.log` go beside it. That is `:filename.basedir(:user_log, "my_notes")`.

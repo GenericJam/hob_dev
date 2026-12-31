@@ -6,6 +6,7 @@ defmodule HobDev.Release.Linux do
 
   alias HobDev.Release.App
   alias HobDev.Release.Linux.Files
+  alias HobDev.Release.Notices
 
   @required_tools %{
     "dpkg-deb" => "dpkg",
@@ -40,7 +41,7 @@ defmodule HobDev.Release.Linux do
 
   In the result, `glibc` is the oldest glibc the packages run with, `depends` the Debian packages
   that the shipped programs and libraries need, and `warnings` what couldn't be checked or looks
-  wrong.
+  wrong, and what the licence notices lack.
 
   Options:
 
@@ -59,9 +60,11 @@ defmodule HobDev.Release.Linux do
          {:ok, erts} <- check_release(app),
          {:ok, arch} <- architecture(Path.join([app.release_dir, erts, "bin/beam.smp"])),
          {:ok, icons} <- find_icons(app),
+         {:ok, notices} <- Notices.collect(app.release_dir),
          :ok <- make_folder(output_dir, app.release_dir),
-         {:ok, result} <- build(app, %{erts: erts, arch: arch, icons: icons}, output_dir, opts) do
-      {:ok, update_in(result.warnings, &(maintainer_warnings ++ &1))}
+         found = %{erts: erts, arch: arch, icons: icons, notices: notices.text},
+         {:ok, result} <- build(app, found, output_dir, opts) do
+      {:ok, update_in(result.warnings, &(maintainer_warnings ++ notices.warnings ++ &1))}
     end
   rescue
     # A full disk, a folder that may not be read, a release with files missing.
@@ -275,6 +278,7 @@ defmodule HobDev.Release.Linux do
 
     with :ok <- copy_release(app, found.erts, release),
          {:ok, share_warnings} <- write_share(app, found.icons, Path.join(deb_root, "usr")),
+         write!(Path.join(deb_root, copyright(app)), found.notices, 0o644),
          plain_modes!(deb_root),
          :ok <- check_start(Path.join([release, found.erts, "bin"]), release, staging),
          programs = elf_files(release),
@@ -620,12 +624,18 @@ defmodule HobDev.Release.Linux do
     run("dpkg-deb", ["--root-owner-group", "--build", root, deb])
   end
 
+  # Where Debian wants a package's licences.
+  defp copyright(app), do: Path.join(["usr/share/doc", Files.package_name(app), "copyright"])
+
   # Takes the release and the shared files over from the .deb's folder, which is done with them.
   defp build_tarball(app, deb_root, root) do
     release = Path.join(root, app.otp_app)
 
     File.mkdir!(root)
     File.rename!(Path.join([deb_root, "opt", app.otp_app]), release)
+    # In the app's own folder, as what is in install/share goes to the person's.
+    File.rename!(Path.join(deb_root, copyright(app)), Path.join(release, Notices.file_name()))
+    File.rm_rf!(Path.join(deb_root, "usr/share/doc"))
     File.mkdir!(Path.join(release, "install"))
     File.rename!(Path.join(deb_root, "usr/share"), Path.join(release, "install/share"))
     write!(Path.join(root, "install.sh"), Files.install_script(app), 0o755)

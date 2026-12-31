@@ -2,12 +2,15 @@ defmodule HobDev.Release.WindowsTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
+  import ExUnit.CaptureLog
   import HobDev.Release.StandIns
   import HobDev.Release.TestSupport
 
-  alias HobDev.Release.Windows
+  alias HobDev.Release.{Notices, Windows}
 
   @moduletag :tmp_dir
+  # What the licence notices of a made-up release lack.
+  @moduletag :capture_log
 
   # The tools here are shell scripts standing in for Windows programs.
   if match?({:win32, _name}, :os.type()), do: @moduletag(skip: "needs a Unix shell")
@@ -26,6 +29,7 @@ defmodule HobDev.Release.WindowsTest do
       assert Enum.sort(Map.keys(staged)) == [
                "Café Notes.exe",
                "Café Notes.ico",
+               "THIRD-PARTY-NOTICES.txt",
                "bin/sample_notes.bat",
                "erts-17.0/bin/beam.smp.dll",
                "erts-17.0/bin/erl.exe",
@@ -37,6 +41,7 @@ defmodule HobDev.Release.WindowsTest do
                "lib/notes-1.2.3/ebin/Elixir.Notes.beam",
                "releases/1.2.3/elixir.bat",
                "releases/1.2.3/env.bat",
+               "releases/1.2.3/sample_notes.rel",
                "releases/1.2.3/vm.args",
                "releases/start_erl.data"
              ]
@@ -46,6 +51,20 @@ defmodule HobDev.Release.WindowsTest do
       assert staged["releases/1.2.3/env.bat"] =~ ~r/DISTRIBUTION=none.*the app's own/s
       assert staged["releases/1.2.3/vm.args"] == "+Q 65536\n"
       assert contents(app.release_dir) == before
+    end
+
+    test "puts the licence notices beside the launcher, and logs what they lack", context do
+      %{app: app, folder: folder} = context
+      {:ok, notices} = Notices.collect(app.release_dir)
+
+      log =
+        capture_log(fn ->
+          assert Windows.stage(app, folder, context.launcher, context.crt) == :ok
+        end)
+
+      assert File.read!(Path.join(folder, "THIRD-PARTY-NOTICES.txt")) == notices.text
+      assert notices.warnings != []
+      for warning <- notices.warnings, do: assert(log =~ warning)
     end
 
     test "a link in the release is followed, not cleaned out at its other end", context do
@@ -415,6 +434,7 @@ defmodule HobDev.Release.WindowsPackageTest do
   alias HobDev.Release.Windows
 
   @moduletag :tmp_dir
+  @moduletag :capture_log
   if match?({:win32, _name}, :os.type()), do: @moduletag(skip: "needs a Unix shell")
 
   setup [:windows_release, :windows_tools]

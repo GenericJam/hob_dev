@@ -49,9 +49,14 @@ The app's own code can still call `Node.start/2`, which works if some program ha
 | `/usr/share/applications/<id>.desktop` | `~/.local/share/applications/…` | the menu entry |
 | `/usr/share/metainfo/<id>.metainfo.xml` | `~/.local/share/metainfo/…` | for software centres |
 | `/usr/share/icons/hicolor/<N>x<N>/apps/<id>.png` | `~/.local/share/icons/…` | the icons |
+| `/usr/share/doc/my-notes/copyright` | `~/.local/lib/my_notes/THIRD-PARTY-NOTICES.txt` | the licences of what others made |
 
 - `<id>` is the app's identifier. It is also `StartupWMClass`, so it has to be the id of the app's
   `Hob.Application.Identity`: that is how the dock knows whose window it is.
+- The licence texts are those of Erlang, Elixir and the packages in the release. The packages' come from
+  the project's `deps`, so call `package/3` from the project, with Mix running. `warnings` names each
+  package without a licence file. What the text doesn't cover, your app's own licence among it, is in
+  [the decision record](../decisions/2026-12-30-licence-notices.md).
 - The packaged copy leaves out what a run left in the release (`tmp`, `erl_crash.dump`), debugging
   emulators and hob's inspector builds. Libraries and Erlang's own programs are stripped; other
   programs aren't. The release itself isn't changed.
