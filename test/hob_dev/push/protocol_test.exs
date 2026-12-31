@@ -32,7 +32,7 @@ defmodule HobDev.Push.ProtocolTest do
 
   defp sample(:push), do: {:push, %{base: <<0::256>>, modules: [], delete: []}}
   defp sample(:manifest_request), do: {:manifest_request, %{}}
-  defp sample(:pair_request), do: {:pair_request, %{proof: <<0::256>>, label: "x"}}
+  defp sample(:pair_proof), do: {:pair_proof, %{proof: <<0::256>>, label: "x"}}
 
   property "reading what was written gives the same message and leaves what follows" do
     check all(message <- PushGenerators.message(), rest <- binary()) do
@@ -119,15 +119,15 @@ defmodule HobDev.Push.ProtocolTest do
   test "the header alone turns away a kind that isn't wanted and a size over the limit" do
     push = header(:push, 0xFFFFFFFF)
 
-    assert Protocol.decode_header(push, [:pair_request]) == {:error, {:unexpected, :push}}
+    assert Protocol.decode_header(push, [:pair_proof]) == {:error, {:unexpected, :push}}
     assert {:error, {:too_large, 0xFFFFFFFF, _max}} = Protocol.decode_header(push, [:push])
 
     # All that a machine nobody has paired with can make the other side hold.
-    assert Protocol.decode_header(header(:pair_request, 128), [:pair_request]) ==
-             {:ok, :pair_request, 128}
+    assert Protocol.decode_header(header(:pair_proof, 98), [:pair_proof]) ==
+             {:ok, :pair_proof, 98}
 
-    assert Protocol.decode_header(header(:pair_request, 129), [:pair_request]) ==
-             {:error, {:too_large, 129, 128}}
+    assert Protocol.decode_header(header(:pair_proof, 99), [:pair_proof]) ==
+             {:error, {:too_large, 99, 98}}
 
     assert Protocol.decode_header(header(:manifest_request, 1), [:manifest_request]) ==
              {:error, {:too_large, 1, 0}}
@@ -135,7 +135,7 @@ defmodule HobDev.Push.ProtocolTest do
 
   test "another protocol version is told apart from something else entirely" do
     assert Protocol.decode_header(<<"HOBP", 9, 200, 0::32>>, []) ==
-             {:error, {:protocol_version, 9, 1}}
+             {:error, {:protocol_version, 9, 2}}
 
     assert Protocol.decode_header("GET / HTTP", []) == {:error, :not_hob}
   end
@@ -183,7 +183,7 @@ defmodule HobDev.Push.ProtocolTest do
     refute Protocol.label?(nil)
 
     payload = <<0::256, 3::16, "a\eb">>
-    assert Protocol.decode(:pair_request, payload) == {:error, {:malformed, :pair_request}}
+    assert Protocol.decode(:pair_proof, payload) == {:error, {:malformed, :pair_proof}}
   end
 
   test "a text that is too long is cut between characters, so that a reason always arrives" do
