@@ -6,8 +6,8 @@ hob_dev is to hob what mob_dev is to mob.
 
 ## Status
 
-**The development server, packaging, and pushing changes to other machines exist.** The first version,
-0.1.0-rc.1, is for trying it out: names can still change. The commands for pushing came after it.
+**The development server, packaging, and pushing changes to other machines exist.** This version,
+0.1.0-rc.2, is for trying it out: names can still change.
 
 - `mix hob.server`, `hob.smoke`, `hob.monkey`, `hob.record` and `hob.gen.flow_test` start, drive and
   test hob apps on this machine; see
@@ -57,7 +57,7 @@ says why, and what went wrong when an earlier project broke the rule.
 Add it to the dependencies of your app, next to hob:
 
 ```elixir
-{:hob_dev, "~> 0.1.0-rc.1", only: :dev, runtime: false},
+{:hob_dev, "~> 0.1.0-rc.2", only: :dev, runtime: false},
 # The HTTP server of `mix hob.server`; the other tasks don't need it.
 {:bandit, "~> 1.5", only: :dev}
 ```

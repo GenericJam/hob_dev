@@ -1,7 +1,7 @@
 defmodule HobDev.MixProject do
   use Mix.Project
 
-  @version "0.1.0-rc.1"
+  @version "0.1.0-rc.2"
   @source_url "https://github.com/GenericJam/hob_dev"
 
   def project do
@@ -67,7 +67,7 @@ defmodule HobDev.MixProject do
   defp hob do
     case System.get_env("HOB_CHECKOUT") do
       unset when unset in [nil, ""] ->
-        {:hob, "~> 0.1.0-rc.1"}
+        {:hob, "~> 0.1.0-rc.2"}
 
       checkout ->
         {:hob, path: Path.join(Path.expand(checkout), "apps/hob")}

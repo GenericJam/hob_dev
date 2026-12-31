@@ -45,7 +45,7 @@ Add it as a development dependency next to your hob dependencies (see
 [hob's README](https://github.com/GenericJam/hob/blob/main/apps/hob/README.md)):
 
 ```elixir
-{:hob_dev, "~> 0.1.0-rc.1", only: :dev, runtime: false},
+{:hob_dev, "~> 0.1.0-rc.2", only: :dev, runtime: false},
 # Only for `mix hob.server` (its HTTP server); smoke, monkey and record need none.
 {:bandit, "~> 1.5", only: :dev}
 ```
