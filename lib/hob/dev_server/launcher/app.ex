@@ -234,7 +234,8 @@ defmodule Hob.DevServer.Launcher.App do
         env: env
       ])
 
-    {:os_pid, os_pid} = Port.info(port, :os_pid)
+    # A program that ends at once may be gone already. Its exit status is in the mailbox then.
+    os_pid = with {:os_pid, os_pid} <- Port.info(port, :os_pid), do: os_pid
     send(self(), :poll)
 
     state = %{

@@ -192,6 +192,19 @@ defmodule Hob.DevServer.LauncherTest do
     Launcher.stop(b.handle)
   end
 
+  # With many others in the queue, the launcher asks for the number of a process that has ended.
+  test "an app that is gone at once is reported as that, also on a busy machine" do
+    busy = for _nth <- 1..300, do: spawn(fn -> Enum.reduce(Stream.cycle([1]), 0, &(&1 + &2)) end)
+    on_exit(fn -> for pid <- busy, do: Process.exit(pid, :kill) end)
+
+    for nth <- 1..5 do
+      assert {:error, message} =
+               Launcher.launch(%{"command" => ["sh", "-c", "exit 3"], "name" => "gone-#{nth}"})
+
+      assert message =~ "exited with status 3"
+    end
+  end
+
   test "an app that exits before it can be driven reports its output" do
     command = ["elixir", "-e", "IO.puts(\"boom: missing config\"); System.halt(3)"]
 

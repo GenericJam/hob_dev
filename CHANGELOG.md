@@ -23,6 +23,8 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Packages for macOS and Windows no longer carry hob's development library beside the one the app
   loads: 35 MB less in an app on macOS that was run with `mix run` before. (#26)
+- `mix hob.server` and the tasks that start an app: on a busy machine, a program that ended at once could crash
+  the launcher instead of being reported.
 
 ## [0.1.0-rc.1] - 2026-12-31
 
