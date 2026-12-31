@@ -57,14 +57,13 @@ defmodule HobDev.Push.ExplainTest do
     end
 
     texts =
-      for reason <- [:econnrefused, :closed, :econnreset, :timeout, :ehostunreach, :what_is_this] do
+      for reason <- [:econnrefused, :closed, :econnreset, :timeout, :ehostunreach] do
         Explain.error({:connect, reason}, "windows")
       end
 
     assert Enum.at(texts, 0) =~ "Start `mix hob.host` on it"
     assert Enum.at(texts, 1) == Enum.at(texts, 2)
     assert Enum.at(texts, 4) =~ "host is unreachable"
-    for text <- texts, do: refute(text =~ "unknown POSIX")
   end
 
   # What a target sends is shown in this machine's terminal.

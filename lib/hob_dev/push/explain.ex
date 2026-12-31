@@ -139,12 +139,7 @@ defmodule HobDev.Push.Explain do
   defp reason(:timeout), do: "no answer in time"
   defp reason(:not_understood), do: "it sent something else than a target would"
 
-  defp reason(reason) when is_atom(reason) do
-    case :inet.format_error(reason) do
-      ~c"unknown POSIX error" -> Atom.to_string(reason)
-      text -> List.to_string(text)
-    end
-  end
+  defp reason(reason) when is_atom(reason), do: reason |> :inet.format_error() |> List.to_string()
 
   defp reason({:tls_alert, {_kind, text}}), do: text |> to_string() |> clean()
   defp reason(other), do: inspect(other)
