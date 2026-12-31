@@ -48,6 +48,11 @@ defmodule HobDev.HostTest do
   # The host notices a moment later that a caller has gone.
   defp wait_for_place(host), do: wait_until(fn -> places(host) < @per_address end)
 
+  defp connect_until_answered(target, identity) do
+    with {:error, {:connect, _hung_up}} <- Push.connect(target, identity),
+         do: connect_until_answered(target, identity)
+  end
+
   # The words after these, so that they are wrong for sure.
   defp other_words(words) do
     [first | rest] = String.split(words, "-")
@@ -550,20 +555,16 @@ defmodule HobDev.HostTest do
       {target, _identity} = paired(start(dir))
       stranger = Identity.generate()
 
-      # More at a time than fit, so some are hung up on before the handshake.
+      # More at a time than fit, so some are hung up on before the handshake. Those try again.
       results =
-        1..600
-        |> Task.async_stream(fn _nth -> Push.connect(target, stranger) end,
+        1..200
+        |> Task.async_stream(fn _nth -> connect_until_answered(target, stranger) end,
           max_concurrency: 8,
           timeout: 60_000
         )
-        |> Enum.frequencies_by(fn
-          {:ok, {:error, {:connect, _hung_up}}} -> :hung_up
-          {:ok, result} -> result
-        end)
+        |> Enum.frequencies()
 
-      assert results[{:error, :not_trusted}] > 100
-      assert Map.keys(results) -- [:hung_up, {:error, :not_trusted}] == []
+      assert results == %{{:ok, {:error, :not_trusted}} => 200}
     end
 
     test "that is forgotten is refused, also on a connection it has open", %{dir: dir} do
@@ -641,9 +642,15 @@ defmodule HobDev.HostTest do
              :ok <- :inet.setopts(socket, sndbuf: 4096),
              :ok = meddle.(:stop_reading),
              :ok <- pile_up(tls, socket) do
-          # Their clocks start after this one's, one after the other. The host sends for up to 30 s.
-          for _nth <- 1..2, do: assert(until_closed(:gen_tcp, tcp(port)) == :closed)
-          assert Port.info(socket) == nil
+          closed = Port.monitor(socket)
+
+          # `:ssl` closes it too, but five seconds later. A host that leaves it to that is always too
+          # slow, and fails by the test's own time limit.
+          receive do
+            {:DOWN, ^closed, :port, _socket, _reason} -> :ok
+          after
+            clock + 3_000 -> :too_slow
+          end
         else
           _cut_off -> :too_slow
         end
@@ -802,11 +809,13 @@ defmodule HobDev.HostTest do
       log =
         capture_log(fn ->
           check all(bytes <- one_of([binary(), PushGenerators.damaged_frame()]), max_runs: 100) do
+            # The one that hangs up at once may not have been noticed when the next one comes. With
+            # nobody else there, both have a place.
+            wait_until(fn -> places(host) == 0 end)
             {:ok, tcp} = :gen_tcp.connect(@localhost, port, [:binary, active: false])
             :gen_tcp.send(tcp, bytes)
             :gen_tcp.close(tcp)
 
-            wait_for_place(host)
             {:ok, tls} = Wire.connect(port, Identity.generate())
             :ssl.send(tls, bytes)
 

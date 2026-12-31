@@ -114,8 +114,10 @@ again:
 ## Consequences
 
 - Protocol version 2. Nothing speaks version 1 outside this repository.
-- SRP is ours to maintain, about 80 lines over `:crypto`. RFC 5054's own values are a test. `:crypto` has no
-  SRP in FIPS mode, so there is no pairing there.
+- SRP is ours to maintain, about 150 lines with its documentation, over `:crypto`. RFC 5054's own values
+  are a test. `:crypto` has no SRP in FIPS mode, so there is no pairing there.
+- A caller has ten seconds to show who it is, so a machine that is very busy can't be reached. With the
+  tests on two cores that eight other programs kept busy, honest callers were cut off now and then.
 - When a target's address changes, the pairing holds, as it is the key that counts. The new address has
   to be given, and a host on an address that is gone has to be started again.
 - Finding targets by themselves, and the Mix tasks, come later. So does showing the person at the target
