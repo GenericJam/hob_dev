@@ -10,7 +10,7 @@ defmodule HobDev.Release.Windows do
 
   require Logger
 
-  alias HobDev.Release.{App, Notices}
+  alias HobDev.Release.{App, NativeLibrary, Notices}
   alias HobDev.Release.Windows.Files
 
   @crt ~w(msvcp140.dll vcruntime140.dll vcruntime140_1.dll)
@@ -144,6 +144,7 @@ defmodule HobDev.Release.Windows do
          {:ok, patched} <-
            Files.elixir_bat(app, File.read!(Path.join(app.release_dir, elixir_bat))),
          :ok <- copy_release(app, folder) do
+      NativeLibrary.drop_spare(folder)
       folder |> files() |> Files.unwanted() |> Enum.each(&File.rm!(Path.join(folder, &1)))
 
       erts_bin = Path.join([folder, "erts-" <> erts, "bin"])

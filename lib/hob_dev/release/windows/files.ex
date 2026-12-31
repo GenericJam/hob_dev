@@ -197,8 +197,8 @@ defmodule HobDev.Release.Windows.Files do
   emulators, what running it here left behind, and the plain `hob_nif.dll` that Rustler leaves
   beside the `hob_nif_<variant>.dll` that is loaded.
 
-  Of several variants all stay, the inspector's too: which one a release loads was decided when it
-  was compiled, and the names don't show it.
+  Of several variants all stay, the inspector's too: the names don't show which one a release loads.
+  `HobDev.Release.NativeLibrary` asks the release, and leaves only that one.
   """
   @spec unwanted([Path.t()]) :: [Path.t()]
   def unwanted(paths) do
