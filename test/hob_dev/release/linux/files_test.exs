@@ -99,6 +99,11 @@ defmodule HobDev.Release.Linux.FilesTest do
       assert entry =~ "\nComment=Sample Notes\n"
     end
 
+    test "a no-break space at the end of the description isn't in the comment" do
+      entry = Files.desktop_entry(full_app(description: "{\u202F"))
+      assert "Comment={" in lines(entry)
+    end
+
     property "whatever the name and description are, they read back and add no lines" do
       check all(name <- one_line_text(), description <- text()) do
         app = full_app(name: name, description: description)
@@ -111,7 +116,11 @@ defmodule HobDev.Release.Linux.FilesTest do
 
         values = Map.new(pairs)
         assert unescape(values["Name"]) == String.trim(name)
-        assert unescape(values["Comment"]) in [String.trim(name) | squished_lines(description)]
+
+        assert unescape(values["Comment"]) in [
+                 String.trim(name) | squished_lines(String.trim(description))
+               ]
+
         assert values["StartupWMClass"] == app.identifier
       end
     end
@@ -139,20 +148,29 @@ defmodule HobDev.Release.Linux.FilesTest do
       Mix.ensure_application!(:xmerl)
 
       check all(name <- one_line_text(), publisher <- one_line_text(), description <- text()) do
-        app = full_app(name: name, publisher: publisher, description: description)
-        xml = Files.metainfo_xml(app, ~D[2026-12-30])
-        document = read_xml!(xml)
-
-        assert xml_text(document, "/component/name") == String.trim(name)
-        assert xml_text(document, "/component/developer_name") == String.trim(publisher)
-
-        # Without spaces, as paragraphs end where the description may only have a line break.
-        described =
-          xml_text(document, "/component/summary") <>
-            xml_text(document, "/component/description/p")
-
-        assert described |> squash() |> String.starts_with?(squash(description))
+        assert_read_back(name, publisher, description)
       end
+    end
+
+    # The property found it: a space at the end that doesn't break a line.
+    test "a description that ends in a no-break space reads back" do
+      Mix.ensure_application!(:xmerl)
+      assert_read_back("{", "{", "{\u202F")
+    end
+
+    defp assert_read_back(name, publisher, description) do
+      app = full_app(name: name, publisher: publisher, description: description)
+      document = app |> Files.metainfo_xml(~D[2026-12-30]) |> read_xml!()
+
+      assert xml_text(document, "/component/name") == String.trim(name)
+      assert xml_text(document, "/component/developer_name") == String.trim(publisher)
+
+      # Without spaces, as paragraphs end where the description may only have a line break.
+      described =
+        xml_text(document, "/component/summary") <>
+          xml_text(document, "/component/description/p")
+
+      assert described |> squash() |> String.starts_with?(squash(description))
     end
   end
 
@@ -228,7 +246,10 @@ defmodule HobDev.Release.Linux.FilesTest do
     for line <- String.split(text, "\n"), do: line |> String.split() |> Enum.join(" ")
   end
 
-  defp squash(text), do: text |> String.split() |> Enum.join()
+  # `String.split/1` keeps the spaces that don't break a line, and `String.trim/1` takes them away.
+  defp squash(text),
+    do:
+      for(<<char::utf8 <- text>>, String.trim(<<char::utf8>>) != "", into: "", do: <<char::utf8>>)
 
   # xmerl can split a text in two.
   defp xml_text(document, path), do: document |> xml_values(path <> "/text()") |> Enum.join()
