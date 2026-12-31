@@ -17,14 +17,14 @@ defmodule Mix.Tasks.Hob.Push do
 
   ## Exit status
 
-  0 only if each of the targets said that it runs every module as it is here. A target that is off, or that
-  refuses, is named, and the others get the change all the same.
+  0 only if each of the targets said that it runs every module as it is here, and has the dependencies they
+  need. A target that is off, or that refuses, is named, and the others get the change all the same.
   """
 
   use Mix.Task
 
   alias HobDev.Push
-  alias HobDev.Push.{Build, Explain, Identity, Targets}
+  alias HobDev.Push.{Build, Explain, Targets}
   alias Mix.Tasks.Hob.Pair
 
   @shown 6
@@ -39,8 +39,9 @@ defmodule Mix.Tasks.Hob.Push do
 
     Mix.HobApp.check_project!("mix hob.push")
     dir = Targets.default_dir()
-    targets = choose!(names, ok!(Targets.all(dir)))
-    identity = ok!(Identity.load_or_create(Path.join(dir, "identity.json")))
+    targets = choose!(names, targets!(dir))
+    # It refuses a folder that others can write to: the targets in it may not be this user's.
+    identity = Pair.identity!(dir)
 
     Mix.Task.run("compile")
     build = Mix.HobApp.build!()
@@ -115,8 +116,12 @@ defmodule Mix.Tasks.Hob.Push do
   defp report(name, {result, %{notes: notes, missing: missing}}) do
     sent =
       case result do
-        {:ok, summary} ->
+        {:ok, summary} when missing == [] ->
           say([:green, name, :reset, "  ", done(summary)])
+          summary
+
+        {:ok, summary} ->
+          say([:yellow, name, :reset, "  not complete: ", done(summary)])
           summary
 
         {:error, {:incomplete, summary, _problems} = reason} ->
@@ -157,8 +162,12 @@ defmodule Mix.Tasks.Hob.Push do
 
   defp fail(name, text), do: say([:red, name, :reset, "  ", text])
 
-  defp ok!({:ok, value}), do: value
-  defp ok!({:error, reason}), do: Mix.raise(Pair.problem(reason))
+  defp targets!(dir) do
+    case Targets.all(dir) do
+      {:ok, targets} -> targets
+      {:error, reason} -> Mix.raise(Pair.problem(reason))
+    end
+  end
 
   defp say(text), do: Mix.shell().info(text)
 end

@@ -179,6 +179,26 @@ defmodule HobDev.PushTest do
       assert Target.value(vm, name) == 2
     end
 
+    # The VM doesn't have such a module, so it doesn't run what is here.
+    test "are sent if their @on_load function failed there, and why is said", context do
+      %{vm: vm, dir: dir} = context
+      name = BeamFixture.unique_name("Unloaded")
+      source = BeamFixture.on_load(name, {:error, :no_library})
+      build_app(vm, dir, [source])
+      connection = connect_to_app(vm, dir)
+      refute Target.loaded?(vm, name)
+
+      assert {:error, {:incomplete, %{loaded: []}, [{^name, text}]}} =
+               Push.push(connection, BeamFixture.modules([source]))
+
+      assert text =~ "@on_load function failed"
+
+      # Once it can be loaded, it is.
+      right = BeamFixture.modules([BeamFixture.on_load(name, :ok)])
+      assert {:ok, %{loaded: [^name]}} = Push.push(connection, right)
+      assert Target.value(vm, name) == :loaded
+    end
+
     test "are left if they are gone here, also when a push has replaced them", context do
       %{vm: vm, dir: dir} = context
       name = BeamFixture.unique_name("Left")

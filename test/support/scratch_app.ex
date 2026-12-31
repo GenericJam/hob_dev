@@ -143,10 +143,11 @@ defmodule HobDev.TestSupport.ScratchApp do
   end
 
   @doc "Runs a Mix task in the project to its end. Returns what it said and its exit status."
-  def mix(app, args) do
+  def mix(app, args, more_env \\ []) do
     [program | arguments] = command(args)
     File.mkdir_p!(app.home)
-    System.cmd(program, arguments, cd: app.root, env: env(app), stderr_to_stdout: true)
+    env = env(app) ++ more_env
+    System.cmd(program, arguments, cd: app.root, env: env, stderr_to_stdout: true)
   end
 
   @doc "The program and arguments that run a Mix task with the Elixir that runs this."

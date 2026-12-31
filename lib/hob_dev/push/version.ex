@@ -10,14 +10,23 @@ defmodule HobDev.Push.Version do
   - The app: the target may be running another one.
 
   A dependency that isn't given as a path isn't pushed, so one that is another one there, or missing, is
-  told as `missing`. The modules are sent all the same. If `mix.exs` is the same on both machines, a dependency
-  that the target doesn't have is left out there on purpose, for its system, and isn't told.
+  told as `missing`. The modules are sent all the same. One that the target's own project names and leaves out,
+  for its system, isn't told; nor is any if `mix.exs` is the same on both machines. One that only the target
+  has is a note, because the modules from here don't need it.
 
   The operating system and processor are expected to differ and aren't compared.
   """
 
   @enforce_keys [:otp, :elixir]
-  defstruct [:otp, :elixir, native: nil, app: nil, project: <<0::256>>, deps: %{}]
+  defstruct [
+    :otp,
+    :elixir,
+    native: nil,
+    app: nil,
+    project: <<0::256>>,
+    deps: %{},
+    left_out: %{}
+  ]
 
   @typedoc """
   `variant` is how the library was built, for example with or without the inspector, and
@@ -25,14 +34,15 @@ defmodule HobDev.Push.Version do
   """
   @type native :: %{version: String.t(), variant: String.t(), sources: String.t()}
 
-  @typedoc "`app`, `project` and `deps` are those of `HobDev.Push.Build`."
+  @typedoc "`app`, `project`, `deps` and `left_out` are those of `HobDev.Push.Build`."
   @type t :: %__MODULE__{
           otp: String.t(),
           elixir: String.t(),
           native: native() | nil,
           app: String.t() | nil,
           project: <<_::256>>,
-          deps: %{String.t() => <<_::256>>}
+          deps: %{String.t() => <<_::256>>},
+          left_out: %{String.t() => <<_::256>>}
         }
 
   @doc "The versions this VM runs, with the native library the caller names, if any."
@@ -60,7 +70,7 @@ defmodule HobDev.Push.Version do
       |> Enum.split_with(&match?({:problem, _text}, &1))
 
     if problems == [],
-      do: {:ok, texts(notes), missing(host, client)},
+      do: {:ok, texts(notes) ++ only_there(host, client), missing(host, client)},
       else: {:error, texts(problems)}
   end
 
@@ -68,6 +78,16 @@ defmodule HobDev.Push.Version do
     for {name, hash} <- Enum.sort(client.deps),
         text = dependency(name, hash, host, client),
         do: text
+  end
+
+  defp only_there(%{project: same}, %{project: same}), do: []
+
+  defp only_there(host, client) do
+    for {name, _hash} <- Enum.sort(host.deps),
+        not is_map_key(client.deps, name) and not is_map_key(client.left_out, name),
+        do:
+          "Only the target has the dependency #{name}. Its project is older or newer than this one: " <>
+            "update it when you can"
   end
 
   defp dependency(name, hash, %{deps: deps} = host, client) do
@@ -80,6 +100,9 @@ defmodule HobDev.Push.Version do
           "`mix deps.get` in it and start it again"
 
       %{} when host.project == client.project ->
+        nil
+
+      %{} when :erlang.map_get(name, host.left_out) == hash ->
         nil
 
       %{} ->

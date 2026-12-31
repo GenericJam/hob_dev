@@ -26,8 +26,7 @@ hob_dev is to hob what mob_dev is to mob.
   [docs/release-windows.md](https://github.com/GenericJam/hob_dev/blob/main/docs/release-windows.md).
 - `mix hob.host` starts an app on another machine of the same network, `mix hob.pair` pairs the two with
   three words, and `mix hob.push` sends what you changed into the running app, which keeps its state.
-  **They have only been tried on one Linux machine**, not between two, and with an app that opens no
-  window; see [docs/push.md](https://github.com/GenericJam/hob_dev/blob/main/docs/push.md).
+  **They have only been tried on one Linux machine**, not between two; see [docs/push.md](https://github.com/GenericJam/hob_dev/blob/main/docs/push.md).
 - `HobDev.Release.Linux` makes a `.deb`, and a tarball that installs without root, from a finished
   `mix release`. A tarball's app has opened its window. **It hasn't been tried with `apt`**; see
   [docs/release-linux.md](https://github.com/GenericJam/hob_dev/blob/main/docs/release-linux.md).

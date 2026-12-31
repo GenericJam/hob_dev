@@ -51,7 +51,7 @@ defmodule HobDev.Host.Loader do
 
   @typedoc """
   The modules of the app's own build, by name: the file each is loaded from, and its content hash. The hash is
-  zeros if the VM runs something else than what is in the file.
+  zeros if the VM runs something else than what is in the file, or doesn't have the module.
   """
   @type built :: %{String.t() => %{file: Path.t(), hash: <<_::256>>}}
 
@@ -70,13 +70,13 @@ defmodule HobDev.Host.Loader do
   @spec adopt([Path.t()]) :: {:ok, built()} | {:error, {Path.t(), term()}}
   def adopt(dirs) do
     with {:ok, read} <- read_each(dirs) do
-      # One whose @on_load function fails stays out, and is found again when it is called.
+      # One whose @on_load function fails stays out. A push then sends it, and is told why it fails.
       :code.ensure_modules_loaded(for {_dir, name, _entry} <- read, do: String.to_atom(name))
 
       {:ok,
        for {dir, name, entry} <- read, into: %{} do
          module = String.to_existing_atom(name)
-         as_built? = not loaded?(module) or running_md5(module) == entry.md5
+         as_built? = loaded?(module) and running_md5(module) == entry.md5
          hash = if as_built?, do: entry.hash, else: <<0::256>>
          {name, %{file: Path.join(dir, name <> ".beam"), hash: hash}}
        end}

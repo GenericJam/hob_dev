@@ -66,6 +66,24 @@ defmodule HobDev.Push.VersionTest do
     assert text =~ "has no dependency new"
   end
 
+  test "a dependency the target leaves out for its system isn't missing, whatever mix.exs has" do
+    client = %{@version | deps: %{"for_linux" => <<1::256>>}, project: <<1::256>>}
+    left_out = &%{@version | left_out: %{"for_linux" => <<&1::256>>}}
+    assert Version.check(left_out.(1), client) == {:ok, [], []}
+
+    # Another one than the target would have.
+    assert {:ok, [], [_text]} = Version.check(left_out.(2), client)
+  end
+
+  test "a dependency that only the target has is a note, unless it is for its system" do
+    host = %{@version | deps: %{"old" => <<1::256>>}}
+    client = %{@version | project: <<1::256>>}
+    assert {:ok, [note], []} = Version.check(host, client)
+    assert note =~ "Only the target has the dependency old"
+    assert Version.check(host, %{client | left_out: %{"old" => <<1::256>>}}) == {:ok, [], []}
+    assert Version.check(host, @version) == {:ok, [], []}
+  end
+
   property "every dependency that both have and that differs is named, and no other" do
     check all(host <- PushGenerators.deps(), client <- PushGenerators.deps()) do
       {:ok, [], missing} = Version.check(%{@version | deps: host}, %{@version | deps: client})

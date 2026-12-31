@@ -61,7 +61,9 @@ defmodule Mix.Tasks.Hob.Pair do
     end
   end
 
-  defp identity!(dir) do
+  @doc false
+  @spec identity!(Path.t()) :: Identity.t()
+  def identity!(dir) do
     with :ok <- PrivateFile.prepare_dir(dir),
          {:ok, identity} <- Identity.load_or_create(Path.join(dir, "identity.json")) do
       identity

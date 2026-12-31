@@ -3,8 +3,8 @@
 You edit on one machine and run one command. The app that runs on the Windows machine beside you has the
 change, and is still where it was: the same windows, the same text typed in.
 
-**Tried on one Linux machine only so far**, between two folders, and without a real window. Not on Windows or
-macOS, and not between two machines.
+**Tried on one Linux machine only so far**, between two folders. Not on Windows or macOS, and not between two
+machines.
 
 ## Once for each machine
 
@@ -21,7 +21,8 @@ On the other machine, in a project with hob_dev, type this:
     mix hob.pair 192.168.1.20 lunch-phone-glass
 ```
 
-On your machine, type that line. The target is called after its system, or as you like with `--name`:
+On your machine, type that line. (That the shell remembers it does no harm: the words work once.) The target
+is called after its system, or as you like with `--name`:
 
 ```
 $ mix hob.pair 192.168.1.20 lunch-phone-glass
@@ -41,7 +42,7 @@ macos    nothing to send: it runs what is here
 ```
 
 (`mix hob.push windows` sends to that one only.) Windows are drawn again at once. The exit status is 0 only if
-every target said that it runs each module as it is here.
+every target runs each module as it is here, and has the dependencies they need.
 
 **A push is in the memory of the running app only.** Start the app there again and it is the one that is
 built there. The next push sends what differs. So update the checkout there now and then.
@@ -54,7 +55,7 @@ target, build it and start it again:
 - **Native code.** A module that calls it keeps its old version, and the push says so. If hob's own native
   library differs, nothing is sent.
 - **Other dependencies.** If one is another version there, or missing, the push names it and doesn't count as
-  complete. If `mix.exs` is the same on both, one that is missing there is taken to be for your system only.
+  complete. One that `mix.exs` there has for another system only may be missing.
 - **Files in `priv`, and configuration.** The push doesn't notice these.
 - **The list of what your app starts.** A new process in the supervision tree starts when the app does.
 
@@ -62,7 +63,8 @@ A module that is only in the build there stays, and is named. One that is only h
 
 Your machine compiles for every target. So **ask for the system while the app runs, not while it is
 compiled**: `if match?({:win32, _}, :os.type())` in a function, not around it. The other way, Windows
-would get what was compiled for Linux, and nothing would say so. The same goes for `__DIR__`.
+would get what was compiled for Linux, and nothing would say so. The same goes for `__DIR__`, `Mix.env()`,
+`Application.compile_env`, and for `System.get_env` outside a function.
 
 ## What a paired machine can do
 

@@ -93,11 +93,13 @@ defmodule HobDev.Push.Targets do
           fingerprint: target.fingerprint
         })
 
-      with :ok <- PrivateFile.write(path(dir, name), json),
-           :ok <- delete_each(dir, had -- [name]) do
-        {:ok, name, is_map_key(others, name)}
-      else
-        {:error, reason} -> {:error, {reason, path(dir, name)}}
+      case PrivateFile.write(path(dir, name), json) do
+        :ok ->
+          with :ok <- delete_each(dir, had -- [name]),
+               do: {:ok, name, is_map_key(others, name)}
+
+        {:error, reason} ->
+          {:error, {reason, path(dir, name)}}
       end
     end
   end
@@ -114,7 +116,7 @@ defmodule HobDev.Push.Targets do
     Enum.reduce_while(names, :ok, fn name, :ok ->
       case delete(dir, name) do
         :ok -> {:cont, :ok}
-        error -> {:halt, error}
+        {:error, reason} -> {:halt, {:error, {reason, path(dir, name)}}}
       end
     end)
   end

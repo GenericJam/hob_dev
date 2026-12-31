@@ -9,7 +9,7 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `mix hob.host`, `mix hob.pair` and `mix hob.push`: start the app on another machine, pair the two with three
   words, and send what you changed into the running app, which keeps its state. Tried on one Linux machine
-  only, without a real window. The page is
+  only. The page is
   [docs/push.md](https://github.com/GenericJam/hob_dev/blob/main/docs/push.md).
 
 ### Changed

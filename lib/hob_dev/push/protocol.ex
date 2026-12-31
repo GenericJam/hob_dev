@@ -66,7 +66,7 @@ defmodule HobDev.Push.Protocol do
   @systems %{other: 0, linux: 1, macos: 2, windows: 3}
   @system_by_code Map.new(@systems, fn {system, code} -> {code, system} end)
 
-  @by_code Map.new(@kinds, fn {kind, {code, max}} -> {code, {kind, max}} end)
+  @by_code Map.new(@kinds, fn {kind, {code, limit}} -> {code, {kind, limit}} end)
 
   # A payload of the largest size gets this long to arrive.
   @payload_timeout 60_000
@@ -208,10 +208,10 @@ defmodule HobDev.Push.Protocol do
           {:ok, kind(), non_neg_integer()} | {:error, error()}
   def decode_header(<<@magic, @version, code, size::32>>, allowed) do
     case @by_code do
-      %{^code => {kind, max}} ->
+      %{^code => {kind, limit}} ->
         cond do
           kind not in allowed -> {:error, {:unexpected, kind}}
-          size > max -> {:error, {:too_large, size, max}}
+          size > limit -> {:error, {:too_large, size, limit}}
           true -> {:ok, kind, size}
         end
 
@@ -229,13 +229,13 @@ defmodule HobDev.Push.Protocol do
   @spec encode(message()) ::
           {:ok, iodata()} | {:error, {:too_large, pos_integer(), pos_integer()}}
   def encode({kind, body}) do
-    {code, max} = Map.fetch!(@kinds, kind)
+    {code, limit} = Map.fetch!(@kinds, kind)
     payload = payload(kind, body)
     size = IO.iodata_length(payload)
 
-    if size <= max,
+    if size <= limit,
       do: {:ok, [<<@magic, @version, code, size::32>> | payload]},
-      else: {:error, {:too_large, size, max}}
+      else: {:error, {:too_large, size, limit}}
   end
 
   @doc "Reads the payload of a message of the given kind."
@@ -274,7 +274,8 @@ defmodule HobDev.Push.Protocol do
       optional(version.native, &[text(&1.version), text(&1.variant), text(&1.sources)]),
       optional(version.app, &name/1),
       project,
-      list(version.deps, fn {name, <<hash::binary-size(32)>>} -> [name(name), hash] end)
+      hashes(version.deps),
+      hashes(version.left_out)
     ]
   end
 
@@ -318,6 +319,9 @@ defmodule HobDev.Push.Protocol do
   defp payload(:push_refused, problems), do: list(problems, &named_text/1)
   defp payload(:failure, text), do: text(text)
 
+  defp hashes(map),
+    do: list(map, fn {name, <<hash::binary-size(32)>>} -> [name(name), hash] end)
+
   defp optional(nil, _encode), do: flag(false)
   defp optional(value, encode), do: [flag(true) | encode.(value)]
 
@@ -325,7 +329,7 @@ defmodule HobDev.Push.Protocol do
   defp name(name), do: string(name, @max_name)
   defp text(text), do: text |> String.byte_slice(0, @max_text) |> string(@max_text)
 
-  defp string(string, max) when byte_size(string) <= max,
+  defp string(string, limit) when byte_size(string) <= limit,
     do: [<<byte_size(string)::16>>, string]
 
   defp list(items, encode), do: [<<Enum.count(items)::32>> | Enum.map(items, encode)]
@@ -362,7 +366,8 @@ defmodule HobDev.Push.Protocol do
          {:ok, native, rest} <- read_optional(rest, &read_native/1),
          {:ok, app, rest} <- read_optional(rest, &read_name/1),
          <<project::binary-size(32), rest::binary>> <- rest,
-         {:ok, deps, rest} <- read_map(rest, &read_name_and(&1, 32)) do
+         {:ok, deps, rest} <- read_map(rest, &read_name_and(&1, 32)),
+         {:ok, left_out, rest} <- read_map(rest, &read_name_and(&1, 32)) do
       {:ok,
        %Version{
          otp: otp,
@@ -370,7 +375,8 @@ defmodule HobDev.Push.Protocol do
          native: native,
          app: app,
          project: project,
-         deps: deps
+         deps: deps,
+         left_out: left_out
        }, rest}
     else
       _wrong -> :error
@@ -461,7 +467,8 @@ defmodule HobDev.Push.Protocol do
 
   # Copied, because a part of a binary longer than 64 bytes keeps all of it in memory: a module's name
   # in the host's manifest would hold on to the 64 MiB push it came in.
-  defp read_string(<<size::16, string::binary-size(size), rest::binary>>, max) when size <= max do
+  defp read_string(<<size::16, string::binary-size(size), rest::binary>>, limit)
+       when size <= limit do
     if String.valid?(string), do: {:ok, :binary.copy(string), rest}, else: :error
   end
 

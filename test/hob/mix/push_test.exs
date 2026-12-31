@@ -218,11 +218,72 @@ defmodule Mix.Tasks.Hob.PushTest do
 
     edit(here, "../notes_ui/lib/notes_ui.ex", "Notes: ", "Counted: ")
 
-    assert {output, 1} = mix(here, ["hob.push"])
-    assert output =~ "pc  loaded NotesUi\n"
+    # In colour, as in a terminal: what isn't complete isn't green.
+    colours = [{"ELIXIR_ERL_OPTIONS", "-elixir ansi_enabled true"}]
+    assert {output, 1} = mix(here, ["hob.push"], colours)
+    assert output =~ "\e[33mpc\e[0m  not complete: loaded NotesUi"
+    refute output =~ "\e[32mpc"
     assert output =~ "The target has no dependency extra. Update the project on the target"
     wait_until_shown(host, "Counted: 0")
     refute eval(host, "Code.ensure_loaded?(Extra)")
+  end
+
+  # Any edit to mix.exs made it one, a comment or a new version too.
+  test "a dependency for this system only isn't missing there, also if mix.exs differs",
+       context do
+    %{here: here, there: there} = context
+
+    write(here.root, "../for_here/mix.exs", """
+    defmodule ForHere.MixProject do
+      use Mix.Project
+      def project, do: [app: :for_here, version: "0.1.0"]
+    end
+    """)
+
+    write(here.root, "../for_here/lib/for_here.ex", "defmodule ForHere, do: def(value, do: 1)")
+    # Two systems can't be had in one test, so a file tells the two machines apart.
+    write(here.root, "here", "")
+
+    for app <- [here, there] do
+      edit(app, "mix.exs", "deps: deps(),", "deps: deps() ++ for_here(),")
+
+      edit(app, "mix.exs", ~r/end\s*\z/, """
+        defp for_here do
+          if File.exists?("here"), do: [{:for_here, path: "../for_here"}], else: []
+        end
+      end
+      """)
+    end
+
+    {_host, _output} = host_and_pair(here, there, ["--name", "pc"])
+    edit(here, "mix.exs", ~s(version: "0.1.0"), ~s(version: "0.10.0"))
+    assert {output, 0} = mix(here, ["hob.push"])
+    assert output =~ "pc  nothing to send: it runs what is here"
+    refute output =~ "dependency"
+  end
+
+  test "a folder of targets that others can write to is refused", context do
+    %{here: here, there: there} = context
+    {_host, _output} = host_and_pair(here, there, ["--name", "pc"])
+    [file] = Path.wildcard(Path.join(here.home, "**/target-pc.json"), match_dot: true)
+    File.chmod!(Path.dirname(file), 0o777)
+    assert {output, 1} = mix(here, ["hob.push"])
+    assert output =~ "Others can read or write #{Path.dirname(file)}"
+    refute output =~ "pc  "
+  end
+
+  test "a hob_native this hob_dev doesn't know is said, and not taken for none", %{here: here} do
+    write(here.root, "../hob_native/mix.exs", """
+    defmodule Hob.Native.MixProject do
+      use Mix.Project
+      def project, do: [app: :hob_native, version: "9.0.0"]
+    end
+    """)
+
+    write(here.root, "../hob_native/lib/native.ex", "defmodule Hob.Native.Later, do: nil")
+    edit(here, "mix.exs", "{:notes_ui,", ~s({:hob_native, path: "../hob_native"}, {:notes_ui,))
+    host = host(here, ["--address", "127.0.0.1:#{free_port()}"])
+    assert said(host) =~ "can't tell which native library this hob_native has"
   end
 
   test "a project that doesn't compile, and one that is another app, send nothing", context do

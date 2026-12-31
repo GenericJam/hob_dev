@@ -42,7 +42,8 @@ Rewriting the path instead would have needed the project's folder on both sides,
 
 Mix's VM loads a module at its first call, from the file as it is then. Someone may have compiled in between.
 So the host loads all modules of the app when it starts, before the app does, and compares what the VM has with
-the file. What it reports is then what runs. One whose `@on_load` fails stays out, as it would have.
+the file. What it reports is then what runs. One whose `@on_load` fails stays out and counts as different: the
+next push sends it, and says why it isn't loaded.
 
 ### Protocols
 
@@ -55,8 +56,11 @@ compiling and unloads those protocols, and the ordinary ones are loaded in their
 ### What is only on one side
 
 - **Only here:** sent, if the target's build has its app. A path dependency that the target doesn't have isn't
-  sent. If `mix.exs` is the same on both, it is one for this system and nothing is said. If not, the
-  target's checkout is old: it is named, and the push isn't complete.
+  sent. If `mix.exs` there names it, or `mix.lock` leads to it from a name there, and Mix doesn't ask for it on
+  that system, nothing is said. Nor is anything if `mix.exs` is the same on both. Otherwise the target's
+  checkout is old: the dependency is named, and the push isn't complete. Names that `mix.exs` puts together
+  while it runs aren't found.
+- **A dependency only there:** a note, because the modules from here don't need it.
 - **Only there, brought by a push:** deleted.
 - **Only there, in its build:** left, and named. Deleting it would do nothing, because the VM loads the file
   again at the next call. It may also be one for that system.
@@ -98,6 +102,7 @@ change would show at the next click. Code that fails while drawing is shown in t
 - The host ends with the app and the other way round only through the VM. An error in the host is said, and the
   app goes on.
 - A target's address is kept as it was when pairing. If it changes, pair again.
-- Not checked: Windows and macOS, two real machines, a real window, hob's real native library.
+- A reviewer ran it with a real window and hob's real native library, on Linux with a display in memory.
+  Not checked: Windows and macOS, two real machines, and a push that a changed native library stops.
 - `priv`, configuration, logs, screenshots and the app in a VM of its own are still as planned in the older
   record. So is finding targets by themselves.

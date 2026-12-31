@@ -32,19 +32,39 @@ defmodule Mix.HobApp do
   # The library is named by its sources, so it is known without loading it, which not every machine can.
   @spec native() :: Version.native() | nil
   defp native do
-    with root when root != nil <- Mix.Project.deps_paths()[:hob_native],
-         true <- Code.ensure_loaded?(@request) and Code.ensure_loaded?(@precompiled),
-         {variant, _from_source?} <- @request.request() do
-      Application.load(:hob_native)
+    root = Mix.Project.deps_paths()[:hob_native]
 
-      %{
-        version: to_string(Application.spec(:hob_native, :vsn)),
-        variant: variant,
-        sources: @precompiled.sources_digest(root)
-      }
-    else
-      _without_native_code -> nil
+    cond do
+      root == nil ->
+        nil
+
+      exported?(@request, :request, 0) and exported?(@precompiled, :sources_digest, 1) ->
+        native(root, @request.request())
+
+      true ->
+        Mix.shell().error(
+          "This hob_dev can't tell which native library this hob_native has, so it isn't compared with " <>
+            "the other machine's. Is hob_dev as new as hob?"
+        )
+
+        nil
     end
+  end
+
+  defp exported?(module, name, arity),
+    do: Code.ensure_loaded?(module) and function_exported?(module, name, arity)
+
+  # Built without native code.
+  defp native(_root, :none), do: nil
+
+  defp native(root, {variant, _from_source?}) do
+    Application.load(:hob_native)
+
+    %{
+      version: to_string(Application.spec(:hob_native, :vsn)),
+      variant: variant,
+      sources: @precompiled.sources_digest(root)
+    }
   end
 
   @doc """
