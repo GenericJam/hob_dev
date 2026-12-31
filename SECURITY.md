@@ -32,9 +32,8 @@ send one report and I'll coordinate the fixes.
 
 ## Supported versions
 
-hob_dev has no release yet. Until the first one, fixes go
-to the `main` branch. After it, while hob_dev is pre-1.0, they go into the next
-release only, and older versions don't get backports.
+While hob_dev is before 1.0, fixes go into the next release
+only, and older versions don't get backports.
 
 ## Scope
 

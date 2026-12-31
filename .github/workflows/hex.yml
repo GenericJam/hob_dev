@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: hex
@@ -21,6 +21,8 @@ jobs:
       MIX_ENV: dev
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Is this the tag of the version?
         id: version
@@ -54,12 +56,21 @@ jobs:
             mix hex.publish --yes --wait
           fi
 
+  # A job of its own, because the one above runs the code of the dependencies.
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
       - name: Make the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
         run: |
-          gh release view "v$VERSION" > /dev/null 2>&1 && exit 0
-          case "$VERSION" in *-*) pre=--prerelease ;; *) pre= ;; esac
-          gh release create "v$VERSION" --verify-tag $pre --title "hob_dev $VERSION" \
-            --notes "See https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/CHANGELOG.md"
+          gh release view "$TAG" > /dev/null 2>&1 && exit 0
+          case "$TAG" in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "$TAG" --verify-tag $pre --title "hob_dev ${TAG#v}" \
+            --notes "See https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md"
