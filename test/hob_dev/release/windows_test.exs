@@ -366,6 +366,11 @@ defmodule HobDev.Release.WindowsTest do
       assert message =~ "no {file}"
       assert {:error, message} = Windows.sign("a.exe", ["no-such-signer", "{file}"])
       assert message =~ "no-such-signer was not found"
+
+      assert {:error, message} = Windows.sign("a.exe", [])
+      assert message =~ "no {file}"
+      assert Windows.option_problems(sign: []) == [message]
+      refute Enum.any?(Windows.tool_problems(sign: []), &(&1 =~ "signing"))
     end
   end
 

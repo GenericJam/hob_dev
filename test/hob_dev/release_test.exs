@@ -3,10 +3,12 @@ defmodule HobDev.ReleaseTest do
   # looked for in PATH: not async. Neither has run on its own system in these tests.
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
   import HobDev.Release.StandIns
   import HobDev.Release.TestSupport, only: [sample_app: 1, write_tree!: 2]
 
   alias HobDev.Release
+  alias HobDev.Release.Notices
 
   @moduletag :tmp_dir
   @certificate "Developer ID Application: Example (TEAM)"
@@ -25,6 +27,12 @@ defmodule HobDev.ReleaseTest do
       File.cp_r!(app.release_dir, release_dir)
       :ok
     end
+  end
+
+  # What the licence notices of `app` lack.
+  defp lacking(app) do
+    {:ok, %{warnings: [_ | _] = warnings}} = Notices.collect(app.release_dir)
+    warnings
   end
 
   defp assert_described(file, name, dist) do
@@ -81,7 +89,7 @@ defmodule HobDev.ReleaseTest do
       assert [file] = result.files
       assert_described(file, "Sample Notes.dmg", dist)
       assert File.ls!(dist) == ["Sample Notes.dmg"]
-      assert result.warnings == []
+      assert result.warnings == lacking(app)
       assert [note] = result.notes
       assert note =~ "submission 1-2"
 
@@ -126,7 +134,8 @@ defmodule HobDev.ReleaseTest do
             {[signing_identity: @certificate], @certificate, "not notarized"}
           ] do
         assert {:ok, result} = Release.run(:macos, app, dist, options, copy(app))
-        assert [warning] = result.warnings
+        assert [warning | lacking] = result.warnings
+        assert lacking == lacking(app)
         assert warning =~ said and warning =~ "Open Anyway"
         # The same sentence as before the build.
         assert Release.warnings(:macos, app, options) == [warning]
@@ -140,6 +149,18 @@ defmodule HobDev.ReleaseTest do
 
         File.rm!(context.log)
       end
+    end
+
+    test "what the licence notices lack is in the result, and not in the log too", context do
+      %{app: app, dist: dist} = context
+
+      log =
+        capture_log(fn ->
+          assert {:ok, result} = Release.run(:macos, app, dist, [], copy(app))
+          assert result.warnings -- lacking(app) == Release.warnings(:macos, app, [])
+        end)
+
+      assert log == ""
     end
 
     test "a disk image that Apple refuses isn't presented", context do
@@ -204,14 +225,28 @@ defmodule HobDev.ReleaseTest do
       assert_described(zip, "Café Notes-windows-x64.zip", dist)
       assert Enum.sort(File.ls!(dist)) == ["Café Notes-Setup.exe", "Café Notes-windows-x64.zip"]
       assert File.read!(context.log) =~ "sign Café Notes-Setup.exe"
-      refute Enum.any?(result.warnings, &(&1 =~ "aren't signed"))
+      assert [reputation | lacking] = result.warnings
+      assert reputation =~ "may still warn people of the signed installer"
+      assert lacking == lacking(app)
+    end
+
+    test "what the licence notices lack is in the result, and not in the log too", context do
+      %{app: app, dist: dist, options: options} = context
+
+      log =
+        capture_log(fn ->
+          assert {:ok, result} = Release.run(:windows, app, dist, options, copy(app))
+          assert result.warnings -- lacking(app) == Release.warnings(:windows, app, options)
+        end)
+
+      assert log == ""
     end
 
     test "says what people see when nothing is signed", context do
       %{app: app, options: options} = context
       options = Keyword.delete(options, :sign)
 
-      assert {:ok, %{warnings: [warning]}} =
+      assert {:ok, %{warnings: [warning | _lacking]}} =
                Release.run(:windows, app, context.dist, options, copy(app))
 
       assert warning =~ "aren't signed" and warning =~ "Windows protected your PC"

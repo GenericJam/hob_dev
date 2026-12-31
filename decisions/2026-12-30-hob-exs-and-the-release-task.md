@@ -47,6 +47,13 @@ hob_dev is `only: :dev`, so its tasks run in `:dev`, while people get the produc
   each other, and `MIX_OS_CONCURRENCY_LOCK=0` turns it off.
 - **An `identity/0` that raises is a line in the report,** with where it raised, as in `mix hob.doctor`. It is
   the app's own code and can raise anything, and the rest of the report is still worth having.
+- **The task chooses the folder for the production build itself,** and hands it to that build as
+  `MIX_BUILD_PATH`, so what is cleaned is what is built into. It first worked out where Mix would build, and
+  with an empty `MIX_BUILD_PATH`, which Mix takes for the project's folder, it cleaned a folder outside the
+  project. `MIX_BUILD_ROOT` isn't followed. A link there is refused before anything is deleted.
+- **What the licence notices lack is printed with the other warnings.** The macOS and Windows packagers log it
+  by default, where it is scattered through the build's output and gone if the app logs errors only. They
+  take a function, `:warn`, instead.
 - **Everything is made in a hidden folder inside `dist/`** and renamed at the end, so `dist/` never has
   half a result.
 - **The icons' age is compared by file time,** as nothing else says what they were made from. The newest

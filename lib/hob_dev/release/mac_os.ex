@@ -242,23 +242,26 @@ defmodule HobDev.Release.MacOS do
   # Only signing tells for sure: codesign also takes part of a certificate's name, unless that fits
   # several, its SHA-1, and names that the keychain has for a certificate.
   defp identity_problems(identity) do
+    # Without codesign there is nothing to try, which is reported already.
+    with {:ok, _path} <- find_tool("codesign"),
+         {:error, sentence} <- try_signing(identity) do
+      [
+        "This Mac can't sign with #{inspect(identity)}. This lists the certificates it has: " <>
+          "security find-identity -v -p codesigning\n" <> sentence
+      ]
+    else
+      _signed_or_no_codesign -> []
+    end
+  end
+
+  defp try_signing(identity) do
     erts = "erts-#{:erlang.system_info(:version)}"
 
     in_temporary_dir(System.tmp_dir!(), fn dir ->
       program = Path.join(dir, "erl_child_setup")
       File.cp!(Path.join([:code.root_dir(), erts, "bin/erl_child_setup"]), program)
       File.chmod!(program, 0o755)
-
-      # Without codesign there is nothing to try, which is reported already.
-      with {:ok, _path} <- find_tool("codesign"),
-           {:error, sentence} <- run("codesign", ["--force", "--sign", identity, program]) do
-        [
-          "This Mac can't sign with #{inspect(identity)}. This lists the certificates it has: " <>
-            "security find-identity -v -p codesigning\n" <> sentence
-        ]
-      else
-        _signed_or_no_codesign -> []
-      end
+      run("codesign", ["--force", "--sign", identity, program])
     end)
   end
 
@@ -440,11 +443,14 @@ defmodule HobDev.Release.MacOS do
 
   @doc """
   Makes the unsigned bundle in `output_dir` and returns its path. An earlier one is replaced once
-  the new one is complete. Options are those of `info_plist/3`. `app.release_dir` is only read.
-  What the licence notices in it lack is logged as warnings.
+  the new one is complete. `app.release_dir` is only read. Options are those of `info_plist/3`, and:
+
+    * `:warn` - a function that is called with each sentence about what the licence notices in the
+      bundle lack. They are logged as warnings unless given.
   """
   @spec package(App.t(), Path.t(), keyword()) :: {:ok, Path.t()} | {:error, String.t()}
   def package(%App{} = app, output_dir, options \\ []) do
+    {warn, options} = Keyword.pop(options, :warn, &Logger.warning/1)
     output_dir = Path.expand(output_dir)
     bundle = layout(app, output_dir).bundle
 
@@ -457,7 +463,7 @@ defmodule HobDev.Release.MacOS do
       in_temporary_dir(output_dir, fn dir ->
         paths = layout(app, dir)
 
-        with :ok <- assemble(app, paths, options),
+        with :ok <- assemble(app, paths, options, warn),
              :ok <- put_in_place(paths.bundle, bundle, Path.join(dir, "replaced")),
              do: {:ok, bundle}
       end)
@@ -512,7 +518,7 @@ defmodule HobDev.Release.MacOS do
 
   defp icon(app), do: Path.join(app.icons_dir, "icon.icns")
 
-  defp assemble(app, paths, options) do
+  defp assemble(app, paths, options, warn) do
     File.mkdir_p!(Path.dirname(paths.launcher))
     File.mkdir_p!(paths.release)
     File.cp!(icon(app), paths.icon)
@@ -530,7 +536,7 @@ defmodule HobDev.Release.MacOS do
          :ok <- relink_frameworks(paths.release),
          :ok <- drop_unshipped(paths.release),
          :ok <- move_emulator(paths),
-         :ok <- Notices.write(app.release_dir, paths.notices),
+         :ok <- Notices.write(app.release_dir, paths.notices, warn),
          :ok <- File.chmod!(paths.notices, 0o644) do
       case broken_links(paths.bundle) do
         [] ->

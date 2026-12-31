@@ -52,7 +52,8 @@ itself isn't changed.
 - `launcher.cfg` tells the launcher what to start. Without it, it says so and stops.
 - `THIRD-PARTY-NOTICES.txt` has the licences of Erlang, Elixir and the packages in the release. The
   packages' come from the project's `deps`, so call `package/3` from the project, with Mix running. It
-  logs a warning for each package without a licence file; `HobDev.Release.Notices.collect/1` returns the
+  logs a warning for each package without a licence file, or calls the function you give as `warn:` with
+  it; `mix hob.release` prints them with the others. `HobDev.Release.Notices.collect/1` returns the
   same warnings. Not covered are, among others, your app's own licence, the launcher and the VC++
   runtime: see [the decision record](../decisions/2026-12-30-licence-notices.md). The installer
   installs the file but shows no page with it.

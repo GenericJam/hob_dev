@@ -74,6 +74,8 @@ config :hob_dev,
 
 - It runs `mix release` with `MIX_ENV=prod` in a program of its own, and compiles the app itself from
   the start. The release goes into a new folder, so nothing of an earlier one can get in.
+- The build is in `_build/prod`, or in `hob_release_prod` in the folder that `MIX_BUILD_PATH` names. It
+  may not be a link.
 - If `mix.exs` has `releases`, the one named after the app is built, with the version of the project.
 - If anything fails, there are no new packages and the exit status isn't 0. Packages from before stay.
 - One run at a time in a project: a second one says so and stops.

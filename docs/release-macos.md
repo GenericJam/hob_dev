@@ -70,7 +70,8 @@ The release has to have its own Erlang, which is what `mix release` does unless 
 
 `THIRD-PARTY-NOTICES.txt` has the licences of Erlang, Elixir and the packages in the release. The
 packages' come from the project's `deps`, so call `package/3` from the project, with Mix running. It logs
-a warning for each package without a licence file; `HobDev.Release.Notices.collect/1` returns the same
+a warning for each package without a licence file, or calls the function you give as `warn:` with it;
+`mix hob.release` prints them with the others. `HobDev.Release.Notices.collect/1` returns the same
 warnings. What the text doesn't cover, your app's own licence among it, is in
 [the decision record](../decisions/2026-12-30-licence-notices.md).
 

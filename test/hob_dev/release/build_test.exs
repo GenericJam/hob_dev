@@ -35,4 +35,37 @@ defmodule HobDev.Release.BuildTest do
       assert gone == deleted, inspect(name)
     end
   end
+
+  defp run(root) do
+    project = [app: :notes, version: "1.0.0", build_path: Path.join(root, "_build")]
+    File.cd!(root, fn -> Build.run(project, Path.join(root, "release")) end)
+  end
+
+  test "a link where production is built is refused, and what it leads to stays",
+       %{tmp_dir: root} do
+    precious = Path.join(root, "elsewhere/lib/notes/precious")
+
+    for {link, target} <- [{"_build/prod/lib", "elsewhere/lib"}, {"_build/prod", "elsewhere"}] do
+      write_tree!(root, %{"elsewhere/lib/notes/precious" => "", "_build/.keep" => ""})
+      link = Path.join(root, link)
+      File.mkdir_p!(Path.dirname(link))
+      File.ln_s!(Path.join(root, target), link)
+
+      assert {:error, sentence} = run(root)
+      assert sentence =~ "#{link} is a link"
+      assert File.exists?(precious)
+      File.rm_rf!(Path.join(root, "_build"))
+    end
+  end
+
+  test "a file where production is built is a sentence, not a crash", %{tmp_dir: root} do
+    for path <- ["_build/prod/lib", "_build/prod", "_build"] do
+      write_tree!(root, %{path => "mine"})
+      assert {:error, sentence} = run(root)
+      assert sentence =~ "_build"
+      refute sentence =~ "mix release failed"
+      assert File.read!(Path.join(root, path)) == "mine"
+      File.rm_rf!(Path.join(root, "_build"))
+    end
+  end
 end

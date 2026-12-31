@@ -60,9 +60,14 @@ defmodule Mix.Tasks.Hob.ReleaseTest do
     home = Path.join(Path.dirname(root), "home")
     xdg = for {"XDG_" <> _rest = name, _value} <- System.get_env(), do: {name, nil}
 
+    # Elixir takes an empty value for none, and env doesn't.
+    empty = for {name, ""} <- env, do: name <> "="
+
     System.cmd(
-      Path.join(elixir, "elixir"),
-      Enum.flat_map(modules, &["-pa", &1]) ++ [Path.join(elixir, "mix"), "hob.release"] ++ args,
+      "env",
+      empty ++
+        [Path.join(elixir, "elixir")] ++
+        Enum.flat_map(modules, &["-pa", &1]) ++ [Path.join(elixir, "mix"), "hob.release"] ++ args,
       cd: root,
       env: [{"MIX_ENV", "dev"}, {"HOME", home}] ++ xdg ++ env,
       stderr_to_stdout: true
@@ -200,16 +205,33 @@ defmodule Mix.Tasks.Hob.ReleaseTest do
     assert output =~ "Run mix hob.release in the folder of the app"
   end
 
-  test "with MIX_BUILD_PATH set, production is still built apart", context do
-    complete(context.root)
-    elsewhere = Path.join(context.tmp_dir, "elsewhere")
-    mine = %{"prod/lib/sample_notes/mine" => ""}
-    write_tree!(elsewhere, mine)
+  test "production is built where it is cleaned, and nothing beside that is touched", context do
+    %{root: root, tmp_dir: tmp} = context
+    complete(root)
+    # Wherever a folder beside the project or beside the build could be meant.
+    canaries = for folder <- ["", "other"], do: Path.join(folder, "prod/lib/sample_notes/mine")
+    write_tree!(tmp, Map.new(canaries, &{&1, ""}))
+    own = String.replace(mix_exs("1.0.0"), "version: ", "build_path: \"../other/own\", version: ")
 
-    env = [{"MIX_BUILD_PATH", Path.join(elsewhere, "build")}]
-    assert {_output, 0} = hob_release(context.root, [], env)
-    assert Enum.sort(File.ls!(elsewhere)) == ["build", "build-prod", "prod"]
-    assert File.exists?(Path.join(elsewhere, "prod/lib/sample_notes/mine"))
+    for {mix_exs, build_path, production} <- [
+          {mix_exs("1.0.0"), "", "sample_notes/_build/prod"},
+          {mix_exs("1.0.0"), Path.join(tmp, "other/build"), "other/build/hob_release_prod"},
+          {own, nil, "other/own/prod"},
+          {own, "", "other/own/prod"}
+        ] do
+      File.write!(Path.join(root, "mix.exs"), mix_exs)
+      built = Path.join([tmp, production, "lib/sample_notes"])
+      write_tree!(built, %{"old" => ""})
+
+      assert {_output, 0} = hob_release(root, [], [{"MIX_BUILD_PATH", build_path}])
+      assert File.exists?(Path.join(built, "ebin/sample_notes.app"))
+      refute File.exists?(Path.join(built, "old"))
+
+      for canary <- canaries,
+          do: assert(File.ls!(Path.dirname(Path.join(tmp, canary))) == ["mine"])
+
+      File.rm_rf!(Path.join(tmp, production))
+    end
   end
 
   test "an app that doesn't compile is one of the problems", %{root: root} do
@@ -256,6 +278,9 @@ defmodule Mix.Tasks.Hob.ReleaseTest do
     assert Enum.any?(files, &(&1 =~ "sample_notes-1.0.0/priv/old.txt"))
     assert Enum.any?(files, &(&1 =~ "Elixir.SampleNotes.Old.beam"))
     refute Enum.any?(files, &(&1 =~ "hob_dev"))
+    assert Enum.any?(files, &(&1 =~ ~r"/sample_notes/THIRD-PARTY-NOTICES.txt$"))
+    {listing, 0} = System.cmd("dpkg-deb", ["--contents", deb])
+    assert listing =~ "./usr/share/doc/sample-notes/copyright"
 
     # As Mix leaves it where it can't make links: a copy.
     priv = Path.join(root, "_build/prod/lib/sample_notes/priv")
@@ -298,7 +323,12 @@ defmodule Mix.Tasks.Hob.ReleaseTest do
       String.replace(mix_exs("1.0.0"), "version: ", dependency)
     )
 
-    assert {_output, 0} = hob_release(root)
+    assert {output, 0} = hob_release(root)
+    # What the licence notices lack.
+    assert [_before, warnings] = String.split(output, "Warnings:")
+    assert [_all, _once] = String.split(output, "notes_lib 0.1.0")
+    assert warnings =~ "  * Taken for your own code"
+
     priv = Path.join(root, "_build/prod/lib/notes_lib/priv")
     File.rm!(priv)
     File.cp_r!(Path.join(library, "priv"), priv)

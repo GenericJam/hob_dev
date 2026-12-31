@@ -181,23 +181,44 @@ defmodule HobDev.Release do
   defp package(:macos, app, dir, options) do
     identity = signing_identity(options)
 
-    with {:ok, bundle} <- MacOS.package(app, dir, Keyword.take(options, @info_options)),
+    {packaged, lacking} =
+      with_warnings(&MacOS.package(app, dir, [warn: &1] ++ Keyword.take(options, @info_options)))
+
+    with {:ok, bundle} <- packaged,
          {:ok, _signed} <- MacOS.sign(app, bundle, identity, options[:entitlements] || %{}),
          image = Path.rootname(bundle, ".app") <> ".dmg",
          {:ok, dmg} <- MacOS.create_dmg(app, bundle, image, identity),
          {:ok, notes} <- notarize(dmg, options[:notary_profile]) do
-      {:ok, %{files: [dmg], notes: notes, warnings: warnings(:macos, app, options)}}
+      {:ok, %{files: [dmg], notes: notes, warnings: warnings(:macos, app, options) ++ lacking}}
     end
   end
 
   defp package(:windows, app, dir, options) do
-    with {:ok, made} <- Windows.package(app, dir, windows_options(options)) do
+    {packaged, lacking} =
+      with_warnings(&Windows.package(app, dir, [warn: &1] ++ windows_options(options)))
+
+    with {:ok, made} <- packaged do
       {:ok,
        %{
          files: [made.installer, made.zip],
          notes: [],
-         warnings: warnings(:windows, app, options)
+         warnings: warnings(:windows, app, options) ++ lacking
        }}
+    end
+  end
+
+  # These two hand over what the licence notices lack one sentence at a time.
+  defp with_warnings(package) do
+    ref = make_ref()
+    result = package.(&send(self(), {ref, &1}))
+    {result, received(ref)}
+  end
+
+  defp received(ref) do
+    receive do
+      {^ref, warning} -> [warning | received(ref)]
+    after
+      0 -> []
     end
   end
 

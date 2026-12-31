@@ -6,6 +6,8 @@ defmodule HobDev.Release.Build do
 
   alias Hob.DevServer.Launcher.WindowsElixir
 
+  @remove "The production build goes there. Remove it, and it is made again."
+
   @doc """
   Runs `mix release` in a new VM with `MIX_ENV=prod`, for the project in the current folder.
   `project` is its `Mix.Project.config/0`. The release goes to `release_dir`, which must not exist
@@ -20,14 +22,20 @@ defmodule HobDev.Release.Build do
     app = Atom.to_string(project[:app])
     build_path = build_path(project)
     libraries = Path.join(build_path, "lib")
-    delete_in(libraries, [app | copied(libraries)])
 
+    with :ok <- check_folders([build_path, libraries]) do
+      delete_in(libraries, [app | copied(libraries)])
+      release(app, project, build_path, release_dir)
+    end
+  end
+
+  defp release(app, project, build_path, release_dir) do
     # Mix wants the name if mix.exs has releases, and refuses it if not.
     name = if project[:releases] in [nil, []], do: [], else: [app]
     # Quiet, or it ends by saying how to start a release that is gone when the packages are made.
     options = ["--quiet", "--version", project[:version], "--path", release_dir]
     {program, args} = command(["release"] ++ name ++ options)
-    # Named here, as one in the environment would be this VM's too.
+    # Named here, so that it is built where was cleaned, whatever Mix would choose.
     env = [{"MIX_ENV", "prod"}, {"MIX_BUILD_PATH", build_path}]
 
     case System.cmd(program, args, env: env, use_stdio: false) do
@@ -53,14 +61,36 @@ defmodule HobDev.Release.Build do
     :ok
   end
 
-  # Production's, which is beside that of this VM's environment.
+  # Where production is built, which nobody else decides. As a rule it is Mix's own place for it, so
+  # that dependencies compiled there are used again. MIX_BUILD_PATH is one folder for whatever the
+  # environment is, so in there it gets a name of our own, and nothing outside it is touched.
   defp build_path(project) do
-    current = Mix.Project.build_path(project)
+    case System.get_env("MIX_BUILD_PATH") do
+      unset when unset in [nil, ""] -> Path.expand("prod", project[:build_path] || "_build")
+      folder -> Path.expand("hob_release_prod", folder)
+    end
+  end
 
-    # One folder for all environments, wherever its author wants it, and nothing beside it is ours.
-    if System.get_env("MIX_BUILD_PATH") in [nil, ""],
-      do: Path.join(Path.dirname(current), "prod"),
-      else: current <> "-prod"
+  # What is behind a link isn't known to be Mix's, so nothing is deleted there.
+  defp check_folders(folders) do
+    Enum.find_value(folders, :ok, fn folder ->
+      case File.lstat(folder) do
+        {:ok, %{type: :directory}} ->
+          nil
+
+        {:error, :enoent} ->
+          nil
+
+        {:ok, %{type: :symlink}} ->
+          {:error, "#{folder} is a link, and what it leads to would be deleted. #{@remove}"}
+
+        {:ok, _file} ->
+          {:error, "#{folder} isn't a folder. #{@remove}"}
+
+        {:error, reason} ->
+          {:error, "Can't use #{folder} for the build: #{:file.format_error(reason)}."}
+      end
+    end)
   end
 
   # Dependencies given as a path, siblings in an umbrella among them.

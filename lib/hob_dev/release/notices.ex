@@ -61,14 +61,14 @@ defmodule HobDev.Release.Notices do
   end
 
   @doc """
-  Writes the notices for the release in `release_dir` to `file`. What they lack goes to the log,
-  for the packagers whose result has no place for it.
+  Writes the notices for the release in `release_dir` to `file`, and calls `warn` with each sentence
+  about what they lack: for the packagers whose result has no place for it.
   """
-  @spec write(Path.t(), Path.t()) :: :ok | {:error, String.t()}
-  def write(release_dir, file) do
+  @spec write(Path.t(), Path.t(), (String.t() -> any())) :: :ok | {:error, String.t()}
+  def write(release_dir, file, warn \\ &Logger.warning/1) do
     with {:ok, notices} <- collect(release_dir),
          :ok <- write_file(file, notices.text) do
-      Enum.each(notices.warnings, &Logger.warning/1)
+      Enum.each(notices.warnings, warn)
     end
   end
 
