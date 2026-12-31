@@ -760,8 +760,12 @@ defmodule HobDev.HostTest do
             :ok = :ssl.send(tls, message)
             wait_until(fn -> waiting_calls(host) == 1 end)
             :ok = pile_up(tls, socket)
-            for _nth <- 1..100, do: :ok = :ssl.update_keys(tls, :read_write)
-            wait_until(&stuck_sending?/0)
+
+            wait_until(fn ->
+              for _nth <- 1..100, do: :ok = :ssl.update_keys(tls, :read_write)
+              stuck_sending?()
+            end)
+
             :ok = :sys.resume(host)
           else
             :ok = :ssl.send(tls, message)
