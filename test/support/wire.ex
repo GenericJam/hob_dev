@@ -23,7 +23,15 @@ defmodule HobDev.TestSupport.Wire do
   accepts any key. Returns its port, and a task with what `serve` returned, or the handshake's error.
   """
   def start_fake(identity, serve, tls_options \\ []) do
-    options = [:binary, ip: @localhost, active: false, fail_if_no_peer_cert: true]
+    # Its notices would be taken for the host's.
+    options = [
+      :binary,
+      ip: @localhost,
+      active: false,
+      fail_if_no_peer_cert: true,
+      log_level: :error
+    ]
+
     tls_options = Keyword.merge(Identity.tls_options(identity, fn _any -> true end), tls_options)
     options = options ++ tls_options
     {:ok, listener} = :ssl.listen(0, options)

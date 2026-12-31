@@ -18,6 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       MIX_ENV: test
+      # Fails where the tests that need a network of their own would be skipped.
+      HOB_DEV_NETWORK_TESTS: required
     steps:
       - uses: actions/checkout@v4
 
@@ -35,5 +37,7 @@ jobs:
           restore-keys: mix-${{ runner.os }}-${{ hashFiles('.tool-versions') }}-
 
       - run: mix deps.get --check-locked
+      # Ubuntu lets only programs it knows make a network of their own.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: mix ci
       - run: mix do app.start + deps.audit

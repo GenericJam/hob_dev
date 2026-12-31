@@ -5,7 +5,7 @@ defmodule HobDev.PushTest do
 
   alias HobDev.{Host, Push}
   alias HobDev.Host.Loader
-  alias HobDev.Push.{Identity, Manifest, PairingCode, Protocol, Version}
+  alias HobDev.Push.{Identity, Manifest, Protocol, Version}
   alias HobDev.TestSupport.{BeamFixture, Files, Probe, Target, Wire}
 
   @moduletag :capture_log
@@ -433,7 +433,8 @@ defmodule HobDev.PushTest do
   end
 
   # Bytes that aren't TLS are turned away at once, but the socket is there until the caller hangs up, and
-  # these don't.
+  # these don't. They come from ten addresses, as one gets four places only.
+  @tag skip: if(:os.type() == {:unix, :linux}, do: false, else: "needs 127.0.0.2 and more")
   test "callers that are turned away and stay can't take more than 16 sockets",
        %{vm: vm} = context do
     port = context.target.port
@@ -441,9 +442,10 @@ defmodule HobDev.PushTest do
     hold = [:binary, active: false, exit_on_close: false]
 
     callers =
-      for _nth <- 1..40 do
+      for nth <- 1..40 do
         Task.async(fn ->
-          {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, hold, 60_000)
+          from = [ip: {127, 0, 0, 2 + rem(nth, 10)}]
+          {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, from ++ hold, 60_000)
           :gen_tcp.send(socket, "GET / HTTP/1.1\r\n\r\n")
 
           receive do
@@ -497,7 +499,8 @@ defmodule HobDev.PushTest do
     log = Path.join(dir, "log")
     Target.call(vm, Probe, :log_to, [log])
     host = Target.start_host(vm, dir: dir)
-    {:ok, code} = PairingCode.decode(Target.call(vm, Host, :open_pairing, [host]))
+    words = Target.call(vm, Host, :open_pairing, [host])
+    %{pairing: pairing, connection: connection} = Target.call(vm, :sys, :get_state, [host])
 
     :peer.cast(vm, GenServer, :call, [host, :no_such_question])
     wait_until(fn -> not Target.call(vm, Process, :alive?, [host]) end)
@@ -506,12 +509,15 @@ defmodule HobDev.PushTest do
 
     # The state is in it.
     assert text =~ "no_such_question"
-    assert text =~ code.fingerprint
+    assert text =~ connection.identity.fingerprint
+    assert text =~ "closes_at=>#{pairing.closes_at}"
+    refute text =~ words
 
     %{"key" => key} = JSON.decode!(File.read!(Path.join(dir, "identity.json")))
 
-    for secret <- [Base.decode16!(key, case: :lower), code.secret] do
-      refute text =~ secret |> :binary.bin_to_list() |> Enum.join(",")
+    # The words could be found from the verifier, by trying them all.
+    for secret <- [Base.decode16!(key, case: :lower), pairing.verifier.()] do
+      refute text =~ secret |> :binary.bin_to_list() |> Enum.take(40) |> Enum.join(",")
     end
   end
 

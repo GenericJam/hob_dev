@@ -4,13 +4,13 @@ defmodule HobDev.Host do
 
   It runs code it is sent, so what matters first is who can send it any:
 
-  - It listens on loopback and refuses every other address. How a target decides whom to trust across
-    a network isn't settled; `decisions/2026-12-30-pushing-to-other-machines.md` has the choices.
+  - It listens on loopback, unless it is told at this start to listen on a private address of this machine.
+    It refuses every other address, and callers from any (`HobDev.Push.Address`).
   - Both sides of a connection show a key (TLS 1.3). A key this host doesn't know is refused in the
-    handshake, unless a pairing is open. Then it may send one message of at most 128 bytes, asking
-    to be paired (`HobDev.Host.Pairing`).
-  - At most 16 sockets are open at a time, and a caller has 10 seconds to show that it is trusted
-    (`HobDev.Host.Connection`).
+    handshake, unless a pairing is open. Then it may send two messages of at most 256 bytes, to show that
+    whoever is at that machine was given the three words shown here (`HobDev.Host.Pairing`).
+  - At most 16 sockets are open at a time, four of them to one address, and a caller has 10 seconds to show
+    that it is trusted (`HobDev.Host.Connection`).
 
   A trusted machine can run any code here, as the user this program runs as. What is checked after
   that is for its own good: the versions, and the whole push before any of it is loaded
@@ -22,8 +22,10 @@ defmodule HobDev.Host do
 
   use GenServer
 
+  require Logger
+
   alias HobDev.Host.{Connection, Loader, Pairing, Trust}
-  alias HobDev.Push.{Identity, PairingCode, Version}
+  alias HobDev.Push.{Address, Identity, PairingWords, Version}
 
   @connections 16
   @time_to_authenticate 10_000
@@ -31,7 +33,7 @@ defmodule HobDev.Host do
 
   @type option ::
           {:dir, Path.t()}
-          | {:ip, :inet.ip_address()}
+          | {:ip, :inet.ip_address() | :network}
           | {:port, :inet.port_number()}
           | {:native, Version.native()}
           | {:time_to_authenticate, pos_integer()}
@@ -44,7 +46,10 @@ defmodule HobDev.Host do
     key is damaged, if others can read it or write to the directory, or if everyone can write to one it is
     in that has no sticky bit. No group with other people in it may write to those either, which isn't
     checked. On Windows none of these rights are checked.
-  - `:ip`: the loopback address to listen on, `{127, 0, 0, 1}` if not given.
+  - `:ip`: the address to listen on, `{127, 0, 0, 1}` if not given. For other machines, one of this
+    machine's private addresses, or `:network` if it has only one. It has to be asked for at each start, and
+    nothing remembers it. An address in 100.64.0.0/10, as Tailscale gives, has to be named: internet providers
+    use these too, and there the others are strangers.
   - `:port`: the port; any free one if not given.
   - `:native`: the native library the app on this machine was built with.
   - `:time_to_authenticate`: how long a caller has to show that it is trusted, in milliseconds.
@@ -52,14 +57,18 @@ defmodule HobDev.Host do
   @spec start_link([option()]) :: GenServer.on_start()
   def start_link(options), do: GenServer.start_link(__MODULE__, options)
 
-  @doc "The port the host listens on."
-  @spec port(GenServer.server()) :: :inet.port_number()
-  def port(host), do: GenServer.call(host, :port)
+  @doc "Where the host listens."
+  @spec address(GenServer.server()) :: {:inet.ip_address(), :inet.port_number()}
+  def address(host), do: GenServer.call(host, :address)
 
   @doc """
-  Lets one machine pair for the next five minutes, and returns the code it needs.
+  Lets one machine pair for the next five minutes, and returns the three words it needs.
 
-  Whoever has the code can run code on this machine, so it is for the person at the screen.
+  Whoever has the words and can reach this machine can run code on it, so they are for the person at the
+  screen. A pairing that was open is over.
+
+  Call this only when that person asks for it, never by itself after a pairing failed or ran out: each
+  pairing gives strangers five more tries.
   """
   @spec open_pairing(GenServer.server()) :: String.t()
   def open_pairing(host), do: GenServer.call(host, :open_pairing)
@@ -92,27 +101,25 @@ defmodule HobDev.Host do
     dir = Keyword.fetch!(options, :dir)
     trust_dir = Path.join(dir, "trusted")
 
-    with :ok <- check_loopback(options[:ip]),
+    with {:ok, ip} <- Address.to_listen_on(options[:ip], Address.own()),
          :ok <- Trust.prepare(dir),
          :ok <- Trust.prepare(trust_dir),
          {:ok, identity} <- Identity.load_or_create(Path.join(dir, "identity.json")),
-         {:ok, listener, port} <- listen(options[:ip], options[:port]) do
-      table = :ets.new(__MODULE__, [:protected, read_concurrency: true])
-      Connection.publish(table, nil)
-
+         {:ok, listener, port} <- listen(ip, options[:port]) do
       connection = %Connection{
         host: self(),
         listener: listener,
+        address: ip,
         identity: identity,
         trust_dir: trust_dir,
-        pairing: table,
+        table: Connection.new_table(),
         version: Version.current(options[:native]),
         time_to_authenticate: options[:time_to_authenticate]
       }
 
       {:ok,
        %{
-         address: {options[:ip], port},
+         address: {ip, port},
          pairing: nil,
          connection: connection,
          connections: MapSet.new(1..@connections, fn _nth -> start_connection(connection) end)
@@ -121,12 +128,6 @@ defmodule HobDev.Host do
       {:error, reason} -> {:stop, reason}
     end
   end
-
-  # Until it is decided how a target trusts a machine across a network, there is deliberately no way
-  # to open the port to one. Don't add an option for it without that decision.
-  defp check_loopback({127, _, _, _}), do: :ok
-  defp check_loopback({0, 0, 0, 0, 0, 0, 0, 1}), do: :ok
-  defp check_loopback(address), do: {:error, {:not_loopback, address}}
 
   defp listen(ip, port) do
     options = [
@@ -139,7 +140,10 @@ defmodule HobDev.Host do
       backlog: 128,
       active: false,
       nodelay: true,
+      # For Unix, where a port stays taken for a while after a host has stopped.
       reuseaddr: true,
+      # For Windows, where another program could otherwise take the port as well.
+      exclusiveaddruse: true,
       send_timeout: @send_timeout,
       send_timeout_close: true
     ]
@@ -156,7 +160,7 @@ defmodule HobDev.Host do
   end
 
   @impl GenServer
-  def handle_call(:port, _from, %{address: {_ip, port}} = state), do: {:reply, port, state}
+  def handle_call(:address, _from, state), do: {:reply, state.address, state}
 
   def handle_call(:peers, _from, state),
     do: {:reply, Trust.peers(state.connection.trust_dir), state}
@@ -164,21 +168,23 @@ defmodule HobDev.Host do
   def handle_call({:forget, fingerprint}, _from, state),
     do: {:reply, Trust.forget(state.connection.trust_dir, fingerprint), state}
 
-  def handle_call(:open_pairing, _from, %{address: {ip, port}} = state) do
-    secret = PairingCode.new_secret()
-    code = %{address: ip, port: port, fingerprint: fingerprint(state), secret: secret}
-    {:reply, PairingCode.encode(code), put_pairing(state, Pairing.open(secret, now()))}
+  def handle_call(:open_pairing, _from, state) do
+    words = PairingWords.generate()
+    {:reply, words, put_pairing(state, Pairing.open(words, now()))}
   end
 
-  # The code is used up whether or not the key can be written down.
-  def handle_call({:pair, {client, proof, label}}, _from, state) do
-    {result, pairing} = Pairing.check(state.pairing, fingerprint(state), client, proof, now())
+  # The words are used up whether or not the key can be written down.
+  def handle_call({:pair, request}, _from, state) do
+    %{id: id, expected: expected, proof: proof, client: client, label: label} = request
+    {result, pairing} = Pairing.check(state.pairing, id, expected, proof, now())
 
     reply =
       with :ok <- result,
-           {:error, reason} <- Trust.add(state.connection.trust_dir, client, label),
-           do:
-             {:error, "the target couldn't write down the new key: #{:file.format_error(reason)}"}
+           {:error, reason} <- Trust.add(state.connection.trust_dir, client, label) do
+        # Only someone who has the words gets here, so strangers can't fill the log with it.
+        Logger.error("can't write down the new key: #{:file.format_error(reason)}")
+        {:error, :not_saved}
+      end
 
     {:reply, reply, put_pairing(state, pairing)}
   end
@@ -206,10 +212,8 @@ defmodule HobDev.Host do
     {:reply, {:ok, reply}, state, :hibernate}
   end
 
-  defp fingerprint(state), do: state.connection.identity.fingerprint
-
   defp put_pairing(state, pairing) do
-    Connection.publish(state.connection.pairing, pairing)
+    Connection.publish(state.connection.table, pairing)
     %{state | pairing: pairing}
   end
 
@@ -219,6 +223,9 @@ defmodule HobDev.Host do
 
   def handle_info({:EXIT, pid, _reason}, state) do
     if pid in state.connections do
+      # It did so itself, unless it crashed.
+      Connection.give_back(state.connection.table, pid)
+
       connections =
         state.connections |> MapSet.delete(pid) |> MapSet.put(start_connection(state.connection))
 

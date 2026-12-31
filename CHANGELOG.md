@@ -23,8 +23,9 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `HobDev.Release.Windows`: a folder, a zip and an Inno Setup installer from a finished
   `mix release`, with a launcher that shows no console window and keeps one copy of the app running,
   and an MSIX manifest. Not yet run on Windows.
-- `HobDev.Host` and `HobDev.Push`: pair two programs with a one-time code, then send changed modules
-  into the running VM in one step. Loopback only.
+- `HobDev.Host` and `HobDev.Push`: pair two machines with three words, then send changed modules into the
+  running VM in one step. The host listens on loopback, or on a private address if it is asked to at
+  that start. Tried on one Linux machine only.
 - `mix hob.release`: checks that all that a package needs is there, builds the production release without
   hob_dev, and makes the packages for the system it runs on, with their SHA-256. `--check` only checks.
   The publisher and the packagers' options are in the new `hob.exs`. Run on Linux only so far.

@@ -17,7 +17,7 @@ defmodule HobDev.TestSupport.Target do
   If this VM is killed, the other sees its standard input close and halts. The two talk over
   standard input and output, so neither is a distributed node and neither listens for one.
   """
-  def start_vm(flags \\ []) do
+  def start_vm(flags \\ [], more \\ %{}) do
     paths =
       for app <- [:elixir, :logger, :hob_dev], do: :filename.join(:code.lib_dir(app), "ebin")
 
@@ -29,7 +29,7 @@ defmodule HobDev.TestSupport.Target do
       env: [{~c"ERL_CRASH_DUMP_BYTES", ~c"0"}]
     }
 
-    options = %{options | args: Enum.map(options.args, &to_charlist/1)}
+    options = Map.merge(%{options | args: Enum.map(options.args, &to_charlist/1)}, more)
 
     {:ok, vm, _node} =
       start_supervised(%{
@@ -39,6 +39,40 @@ defmodule HobDev.TestSupport.Target do
       })
 
     vm
+  end
+
+  @doc """
+  Starts a second BEAM in a network of its own, in which this machine has the `addresses`, and which has no
+  way out: nothing there can be reached from this one, and nothing on the real network from there.
+  """
+  def start_vm_in_own_network(addresses) do
+    commands = Enum.map_join(addresses, &"ip address add #{&1} dev lo && ")
+    script = "ip link set lo up && #{commands}exec erl \"$@\""
+    arguments = ["--map-root-user", "--net", "sh", "-c", script, "erl"]
+    exec = {:os.find_executable(~c"unshare"), Enum.map(arguments, &to_charlist/1)}
+    start_vm([], %{exec: exec})
+  end
+
+  @doc """
+  Why `start_vm_in_own_network/1` can't be used on this machine, or false.
+
+  With `HOB_DEV_NETWORK_TESTS=required`, as in CI, it raises instead: tests that are always skipped guard
+  nothing.
+  """
+  def no_own_network do
+    try = ~w(--map-root-user --net ip link set lo up)
+
+    works? =
+      System.find_executable("unshare") != nil and System.find_executable("ip") != nil and
+        match?({_output, 0}, System.cmd("unshare", try, stderr_to_stdout: true))
+
+    why = "no network of its own here (unshare --map-root-user --net)"
+
+    cond do
+      works? -> false
+      System.get_env("HOB_DEV_NETWORK_TESTS") == "required" -> raise why
+      true -> why
+    end
   end
 
   @doc "Calls a function in the other BEAM."
@@ -62,7 +96,8 @@ defmodule HobDev.TestSupport.Target do
   @doc "Pairs a new identity with a host in the other BEAM."
   def pair(vm, host) do
     identity = Identity.generate()
-    {:ok, target} = Push.pair(call(vm, Host, :open_pairing, [host]), identity, "test")
+    words = call(vm, Host, :open_pairing, [host])
+    {:ok, target} = Push.pair(call(vm, Host, :address, [host]), words, identity, "test")
     {target, identity}
   end
 

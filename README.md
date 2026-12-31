@@ -6,7 +6,8 @@ hob_dev is to hob what mob_dev is to mob.
 
 ## Status
 
-**The development server, packaging, and pushing on one machine exist.** There is no package on Hex.
+**The development server, packaging, and the functions for pushing to another machine exist.** There
+is no package on Hex.
 
 - `mix hob.server`, `hob.smoke`, `hob.monkey`, `hob.record` and `hob.gen.flow_test` start, drive and
   test hob apps on this machine; see
@@ -24,16 +25,16 @@ hob_dev is to hob what mob_dev is to mob.
 - `HobDev.Release.Windows` makes a folder, a zip and an installer from a finished `mix release`. **It
   has not run on Windows yet**; see
   [docs/release-windows.md](https://github.com/GenericJam/hob_dev/blob/main/docs/release-windows.md).
-- `HobDev.Host` and `HobDev.Push` send changed modules into a running VM, between two programs on one
-  machine, tested on Linux. **They don't reach another machine:** the host refuses to listen on
-  anything but loopback until it is decided how a target trusts one.
+- `HobDev.Host` and `HobDev.Push` send changed modules into a running VM, also on another machine of the
+  same network, once the two are paired with three words. They are functions to call from Elixir, without
+  a Mix task yet. **They have only been tried on one Linux machine**, not between two.
 - `HobDev.Release.Linux` makes a `.deb`, and a tarball that installs without root, from a finished
   `mix release`. **It hasn't been tried with a hob window, or with `apt`**; see
   [docs/release-linux.md](https://github.com/GenericJam/hob_dev/blob/main/docs/release-linux.md).
 
 Nothing else described on this page is implemented here yet.
 
-- Developing for three systems from one machine is a plan, apart from pushing on one machine.
+- Developing for three systems from one machine is a plan, apart from pushing modules.
 - The order of work is in the [roadmap](https://github.com/GenericJam/hob/issues/1): one machine
   for three systems is step 5.
 
@@ -97,9 +98,10 @@ Compiled Elixir modules are the same on every system, which is what makes this p
 is not.** A change to Rust code, or to a dependency with a NIF, still has to be built for each
 system, on the target or in CI. Pushing modules doesn't replace that.
 
-How a target decides whom to accept code from across a network is an open question. The
-[decision record](https://github.com/GenericJam/hob_dev/blob/main/decisions/2026-12-30-pushing-to-other-machines.md)
-has the choices.
+A target accepts code only from machines it is paired with. It shows three words, which you type on
+your machine, once. It listens on a private address, and only when it is started to do so. The
+[decision record](https://github.com/GenericJam/hob_dev/blob/main/decisions/2026-12-30-three-words-pair-two-machines.md)
+says why, and what someone else on the network can and can't do.
 
 ## Commands
 

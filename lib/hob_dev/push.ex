@@ -4,7 +4,7 @@ defmodule HobDev.Push do
   modules that changed.
 
       {:ok, identity} = HobDev.Push.Identity.load_or_create(path)
-      {:ok, target} = HobDev.Push.pair(code, identity, "kevin's laptop")
+      {:ok, target} = HobDev.Push.pair({{192, 168, 1, 20}, 4040}, "ivory tunnel goat", identity, "laptop")
 
       {:ok, modules} = HobDev.Push.Manifest.from_build("_build/dev", :my_app)
       {:ok, connection} = HobDev.Push.connect(target, identity)
@@ -16,7 +16,7 @@ defmodule HobDev.Push do
   places, so close a connection that isn't needed any more.
   """
 
-  alias HobDev.Push.{Diff, Identity, Manifest, PairingCode, Protocol, Version}
+  alias HobDev.Push.{Address, Diff, Identity, Manifest, PairingWords, Protocol, Srp, Version}
 
   @connect_timeout 15_000
   @reply_timeout 15_000
@@ -40,11 +40,16 @@ defmodule HobDev.Push do
   @typedoc """
   Why nothing was sent, or what became of it:
 
-  - `:invalid_pairing_code`, `:invalid_label`: the arguments.
+  - `{:unknown_words, words}`, `{:not_three_words, count}`, `:invalid_words`, `:invalid_label`,
+    `:invalid_address`, `{:not_private, address}`: the arguments. Nothing was sent, and no try was used.
+  - `{:connect, reason}`: there was no connection. If it is `:closed` or `:econnreset`, the target may have no
+    place left: it gives four to one address. One is free again a moment after a connection is closed.
   - `:wrong_key`: what answered isn't the target. Nothing was sent to it.
   - `:not_trusted`: the target hung up without an answer. It doesn't trust this machine's key, or its
     pairing has closed.
-  - `{:not_paired, text}`: the target's reason.
+  - `{:not_paired, reason}`: what answered says no, for one of the reasons in
+    `t:HobDev.Push.Protocol.refusal/0`. It hasn't proved that it is the target.
+  - `:unproven`: what answered didn't show that it knows the words, so it isn't trusted. See `pair/4`.
   - `{:version_mismatch, texts}`: what differs, and what to do.
   - `{:too_large, size, max}`: the push is more than one message can hold. Nothing was sent.
   - `:target_changed`: another push came between the look at the target and this one. It changed nothing.
@@ -52,15 +57,21 @@ defmodule HobDev.Push do
   - `{:refused, problems}`: the target found something wrong with these modules and changed nothing.
   - `{:incomplete, summary, problems}`: the target loaded what `summary` says, but not these.
   - `{:no_answer, reason}`: the connection failed after the question was sent. For a push that means
-    it isn't known whether it was loaded. Connect again and compare: a push sends what is missing. For a
-    pairing, open another.
+    it isn't known whether it was loaded. Connect again and compare: a push sends what is missing. After a
+    pairing the target may trust this machine already, though this one doesn't know it. Open another
+    pairing, or take that back with `HobDev.Host.forget/2`.
   """
   @type error ::
-          :invalid_pairing_code
+          {:unknown_words, [String.t()]}
+          | {:not_three_words, non_neg_integer()}
+          | :invalid_words
           | :invalid_label
+          | :invalid_address
+          | {:not_private, term()}
+          | :unproven
           | :wrong_key
           | :not_trusted
-          | {:not_paired, String.t()}
+          | {:not_paired, Protocol.refusal()}
           | {:version_mismatch, [String.t()]}
           | {:too_large, pos_integer(), pos_integer()}
           | :target_changed
@@ -70,28 +81,68 @@ defmodule HobDev.Push do
           | {:connect, term()}
 
   @doc """
-  Pairs with the target that shows `code`. `label` is the name it will list this machine under.
+  Pairs with the target at `address`, which shows `words`. `label` is the name it will list this machine
+  under.
 
-  Keep the target that is returned: it is what `connect/3` needs, and the code works once.
+  This machine doesn't know the target's key yet, so it talks to whatever answers there, and trusts it only
+  once it has shown that it knows the words too. Until then it tells it nothing but `label`, and nothing a
+  guess at the words could be checked against, except for the one guess that a false target has to make
+  beforehand.
+
+  Each call gives a false target that one guess, and nothing counts the calls: the real target doesn't see
+  them. A false target can also answer `:wrong_words` to the right ones. So call this only when a person
+  has typed the words, never again by itself. If words that were typed correctly are refused twice, stop:
+  another machine may be answering in the target's place. Try on another network.
+
+  Keep the target that is returned: it is what `connect/3` needs, and the words work once.
   """
-  @spec pair(String.t(), Identity.t(), String.t()) :: {:ok, target()} | {:error, error()}
-  def pair(code, %Identity{} = identity, label) do
-    with {:ok, %{secret: secret} = code} <- PairingCode.decode(code),
+  @spec pair({:inet.ip_address(), :inet.port_number()}, String.t(), Identity.t(), String.t()) ::
+          {:ok, target()} | {:error, error()}
+  def pair(address_and_port, words, identity, label) do
+    # Arguments that match no clause are printed with the error, and the words would be among them.
+    with {:ok, {address, port}} <- check_address(address_and_port),
+         {:ok, words} <- PairingWords.parse(words),
          :ok <- check_label(label),
-         target = Map.delete(code, :secret),
-         {:ok, socket} <- open(target, identity) do
-      proof = PairingCode.proof(secret, target.fingerprint, identity.fingerprint)
-      request = {:pair_request, %{proof: proof, label: label}}
-      reply = first_request(socket, request, :pair_reply)
+         {:ok, socket} <- open(address, port, identity, fn _any -> true end) do
+      result = prove(socket, words, identity, label)
       :ssl.close(socket)
 
-      case reply do
-        {:ok, %{paired?: true}} -> {:ok, target}
-        {:ok, %{text: text}} -> {:error, {:not_paired, text}}
-        {:error, _reason} = error -> error
-      end
+      with {:ok, fingerprint} <- result,
+           do: {:ok, %{address: address, port: port, fingerprint: fingerprint}}
     end
   end
+
+  defp prove(socket, words, identity, label) do
+    {a, _private} = keys = Srp.client_keys()
+
+    with {:ok, certificate} <- peer_certificate(socket),
+         host = Identity.fingerprint(certificate),
+         {:ok, %{salt: salt, b: b}} <-
+           first_request(socket, {:pair_start, %{a: a}}, [:pair_challenge, :pair_reply]),
+         {:ok, key} <- Srp.client_key(words, salt, keys, b),
+         exchange = %{host: host, client: identity.fingerprint, a: a, b: b},
+         proof = Srp.client_proof(key, exchange, label),
+         message = {:pair_proof, %{proof: proof, label: label}},
+         {:ok, %{proof: answer}} <- request(socket, message, [:pair_reply], @reply_timeout),
+         true <- :crypto.hash_equals(answer, Srp.host_proof(key, exchange, proof)) do
+      {:ok, host}
+    else
+      {:ok, %{refusal: refusal}} -> {:error, {:not_paired, refusal}}
+      # Text from a machine that hasn't proved anything. It could be made to mislead whoever reads it.
+      {:error, {:no_answer, text}} when is_binary(text) -> {:error, {:no_answer, :not_understood}}
+      {:error, _reason} = error -> error
+      _wrong_proof_or_value -> {:error, :unproven}
+    end
+  end
+
+  defp peer_certificate(socket) do
+    with {:error, _gone} <- :ssl.peercert(socket), do: {:error, :not_trusted}
+  end
+
+  defp check_address({address, port} = both) when port in 1..65_535,
+    do: if(:inet.is_ip_address(address), do: {:ok, both}, else: {:error, :invalid_address})
+
+  defp check_address(_other), do: {:error, :invalid_address}
 
   defp check_label(label), do: if(Protocol.label?(label), do: :ok, else: {:error, :invalid_label})
 
@@ -103,8 +154,10 @@ defmodule HobDev.Push do
   @spec connect(target(), Identity.t(), Version.native() | nil) ::
           {:ok, connection()} | {:error, error()}
   def connect(target, %Identity{} = identity, native \\ nil) do
-    with {:ok, socket} <- open(target, identity),
-         {:ok, reply} <- first_request(socket, {:hello, Version.current(native)}, :hello_reply) do
+    %{address: address, port: port, fingerprint: fingerprint} = target
+
+    with {:ok, socket} <- open(address, port, identity, &(&1 == fingerprint)),
+         {:ok, reply} <- first_request(socket, {:hello, Version.current(native)}, [:hello_reply]) do
       if reply.accepted? do
         {:ok, %{socket: socket, notes: reply.texts}}
       else
@@ -179,12 +232,12 @@ defmodule HobDev.Push do
     if problems == [], do: {:ok, summary}, else: {:error, {:incomplete, summary, problems}}
   end
 
-  defp open(%{address: address, port: port, fingerprint: fingerprint}, identity) do
+  defp open(address, port, identity, trusted?) do
     # A Mix task may be all that runs, and hob_dev is a dependency with `runtime: false`.
     {:ok, _started} = Application.ensure_all_started(:ssl)
 
     options =
-      Identity.tls_options(identity, &(&1 == fingerprint)) ++
+      Identity.tls_options(identity, trusted?) ++
         [
           :binary,
           active: false,
@@ -196,8 +249,12 @@ defmodule HobDev.Push do
           send_timeout_close: true
         ]
 
-    case :ssl.connect(address, port, options, @connect_timeout) do
-      {:ok, socket} -> {:ok, socket}
+    # Nothing of ours is on the internet, so an address there is a mistake.
+    with true <- Address.kind(address) != :other,
+         {:ok, socket} <- :ssl.connect(address, port, options, @connect_timeout) do
+      {:ok, socket}
+    else
+      false -> {:error, {:not_private, address}}
       {:error, {:tls_alert, {:unknown_ca, _text}}} -> {:error, :wrong_key}
       {:error, reason} -> {:error, {:connect, reason}}
     end
@@ -205,8 +262,8 @@ defmodule HobDev.Push do
 
   # In TLS 1.3 a client is connected before the server has looked at its certificate. So a refusal
   # shows up here, when the first answer doesn't come.
-  defp first_request(socket, message, answer) do
-    case request(socket, message, [answer], @reply_timeout) do
+  defp first_request(socket, message, answers) do
+    case request(socket, message, answers, @reply_timeout) do
       # `:einval` if the refusal was here before the question was sent.
       {:error, {:no_answer, reason}} when reason in [:closed, :einval] -> {:error, :not_trusted}
       {:error, {:no_answer, {:tls_alert, _alert}}} -> {:error, :not_trusted}
