@@ -22,34 +22,6 @@ defmodule HobDev.Push.BuildTest do
     assert is_map_key(modules, "Elixir.HobDev.Push.Build")
   end
 
-  test "what mix.exs has for another system is left out, with what it needs, and nothing else" do
-    entry = fn needs ->
-      needs = Enum.map(needs, &{&1, ">= 0.0.0", []})
-      {:hex, :x, "1.0.0", "a", [:mix], needs, "hexpm", "b"}
-    end
-
-    lock = %{
-      for_windows: entry.([:below, :shared]),
-      below: entry.([:for_windows]),
-      shared: entry.([]),
-      only_tests: entry.([]),
-      # Its line in mix.exs is gone. Mix doesn't take it out of the lock.
-      removed: entry.([])
-    }
-
-    source = """
-    [{:shared, "~> 1.0"}, {:only_tests, "~> 1.0", only: :test}] ++
-      if windows?() do
-        [{:for_windows, "~> 1.0"}, {:folder, path: "../folder"}, {:not_locked, "~> 1.0"}]
-      end
-    """
-
-    left_out = Build.left_out(source, lock, [:shared, :only_tests])
-    assert Enum.sort(Map.keys(left_out)) == ["below", "folder", "for_windows"]
-    assert left_out["folder"] == <<0::256>>
-    assert left_out["below"] != left_out["for_windows"]
-  end
-
   test "a folder that can't be read is an error that names it" do
     assert Build.read(%Build{dirs: %{"a" => "/nonexistent"}}) ==
              {:error, {"/nonexistent", :enoent}}

@@ -49,47 +49,57 @@ defmodule HobDev.Push.VersionTest do
   end
 
   test "a dependency that is another one there is missing, and doesn't stop the push" do
-    [one, other] = [<<1::256>>, <<2::256>>]
-    host = %{@version | deps: %{"jason" => one, "for_windows" => one}}
-    client = %{@version | deps: %{"jason" => other, "for_linux" => one}}
+    host = %{@version | deps: %{"jason" => <<1::256>>}}
+    client = %{@version | deps: %{"jason" => <<2::256>>}}
 
-    assert {:ok, [], [text]} = Version.check(host, client)
-    assert text =~ "jason is another one there"
-    assert text =~ "mix deps.get"
+    for project <- [<<0::256>>, <<1::256>>] do
+      assert {:ok, [], [text]} = Version.check(host, %{client | project: project})
+      assert text =~ "jason is another one there"
+      assert text =~ "mix deps.get"
+    end
   end
 
-  # With the same mix.exs, it is one that only this system has.
-  test "a dependency the target doesn't have is missing only if mix.exs differs too" do
+  test "a dependency the target doesn't have is a note if mix.exs is the same" do
     client = %{@version | deps: %{"new" => <<1::256>>}}
-    assert Version.check(@version, client) == {:ok, [], []}
-    assert {:ok, [], [text]} = Version.check(%{@version | project: <<1::256>>}, client)
+    assert {:ok, [note], []} = Version.check(@version, client)
+    assert note =~ "has no dependency new, though mix.exs is the same"
+    assert note =~ "another system, environment or variable"
+  end
+
+  test "a dependency the target doesn't have is missing if mix.exs differs" do
+    client = %{@version | deps: %{"new" => <<1::256>>}, project: <<1::256>>}
+    assert {:ok, [], [text]} = Version.check(@version, client)
     assert text =~ "has no dependency new"
+    assert text =~ "the target needs a build of its own"
   end
 
-  test "a dependency the target leaves out for its system isn't missing, whatever mix.exs has" do
-    client = %{@version | deps: %{"for_linux" => <<1::256>>}, project: <<1::256>>}
-    left_out = &%{@version | left_out: %{"for_linux" => <<&1::256>>}}
-    assert Version.check(left_out.(1), client) == {:ok, [], []}
-
-    # Another one than the target would have.
-    assert {:ok, [], [_text]} = Version.check(left_out.(2), client)
-  end
-
-  test "a dependency that only the target has is a note, unless it is for its system" do
+  test "a dependency that only the target has is a note, whatever mix.exs is" do
     host = %{@version | deps: %{"old" => <<1::256>>}}
-    client = %{@version | project: <<1::256>>}
-    assert {:ok, [note], []} = Version.check(host, client)
-    assert note =~ "Only the target has the dependency old"
-    assert Version.check(host, %{client | left_out: %{"old" => <<1::256>>}}) == {:ok, [], []}
-    assert Version.check(host, @version) == {:ok, [], []}
+
+    for project <- [<<0::256>>, <<1::256>>] do
+      assert {:ok, [note], []} = Version.check(host, %{@version | project: project})
+      assert note =~ "Only the target has the dependency old"
+    end
   end
 
-  property "every dependency that both have and that differs is named, and no other" do
-    check all(host <- PushGenerators.deps(), client <- PushGenerators.deps()) do
-      {:ok, [], missing} = Version.check(%{@version | deps: host}, %{@version | deps: client})
-      differ = for {name, hash} <- client, host[name] not in [nil, hash], do: name
-      assert length(missing) == length(differ)
-      assert Enum.all?(Enum.zip(missing, Enum.sort(differ)), fn {text, name} -> text =~ name end)
+  property "every dependency that isn't the same on both is named once, and no other" do
+    check all(
+            host <- PushGenerators.deps(),
+            client <- PushGenerators.deps(),
+            project <- map(integer(0..1), &<<&1::256>>)
+          ) do
+      {:ok, notes, missing} =
+        Version.check(%{@version | deps: host}, %{@version | deps: client, project: project})
+
+      names = Enum.uniq(Map.keys(host) ++ Map.keys(client))
+      differ = for name <- names, host[name] != client[name], do: name
+
+      told =
+        for text <- notes ++ missing,
+            [_all, name] = Regex.run(~r/dependency (\w+)/, text),
+            do: name
+
+      assert Enum.sort(told) == Enum.sort(differ)
     end
   end
 

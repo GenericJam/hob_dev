@@ -61,9 +61,7 @@ defmodule HobDev.TestSupport.PushGenerators do
       message(:pair_reply, fixed_map(%{refusal: member_of(Protocol.refusals())})),
       message(
         :hello,
-        map({version(), deps(), deps()}, fn {version, deps, left_out} ->
-          %{version | deps: deps, left_out: left_out}
-        end)
+        map({version(), deps()}, fn {version, deps} -> %{version | deps: deps} end)
       ),
       message(
         :hello_reply,

@@ -24,7 +24,7 @@ defmodule Mix.Tasks.Hob.Push do
   use Mix.Task
 
   alias HobDev.Push
-  alias HobDev.Push.{Build, Explain, Targets}
+  alias HobDev.Push.{Build, Explain, PrivateFile, Targets}
   alias Mix.Tasks.Hob.Pair
 
   @shown 6
@@ -40,7 +40,6 @@ defmodule Mix.Tasks.Hob.Push do
     Mix.HobApp.check_project!("mix hob.push")
     dir = Targets.default_dir()
     targets = choose!(names, targets!(dir))
-    # It refuses a folder that others can write to: the targets in it may not be this user's.
     identity = Pair.identity!(dir)
 
     Mix.Task.run("compile")
@@ -98,7 +97,7 @@ defmodule Mix.Tasks.Hob.Push do
 
   defp push(target, identity, build, modules) do
     with {:ok, connection} <- Push.connect(target, identity, build) do
-      # An app that only this machine's build has is one for another system, or `missing` names it.
+      # An app that the target doesn't have isn't sent. `notes` or `missing` names it.
       wanted =
         modules |> Map.take(connection.apps) |> Map.values() |> Enum.reduce(%{}, &Map.merge/2)
 
@@ -162,9 +161,13 @@ defmodule Mix.Tasks.Hob.Push do
 
   defp fail(name, text), do: say([:red, name, :reset, "  ", text])
 
+  # In a folder that others can write to, the targets may not be this user's. There is none before the first.
   defp targets!(dir) do
-    case Targets.all(dir) do
-      {:ok, targets} -> targets
+    with result when result in [:ok, {:error, {:enoent, dir}}] <-
+           PrivateFile.check_unwritable(dir),
+         {:ok, targets} <- Targets.all(dir) do
+      targets
+    else
       {:error, reason} -> Mix.raise(Pair.problem(reason))
     end
   end

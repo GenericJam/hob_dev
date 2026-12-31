@@ -274,8 +274,7 @@ defmodule HobDev.Push.Protocol do
       optional(version.native, &[text(&1.version), text(&1.variant), text(&1.sources)]),
       optional(version.app, &name/1),
       project,
-      hashes(version.deps),
-      hashes(version.left_out)
+      list(version.deps, fn {name, <<hash::binary-size(32)>>} -> [name(name), hash] end)
     ]
   end
 
@@ -318,9 +317,6 @@ defmodule HobDev.Push.Protocol do
 
   defp payload(:push_refused, problems), do: list(problems, &named_text/1)
   defp payload(:failure, text), do: text(text)
-
-  defp hashes(map),
-    do: list(map, fn {name, <<hash::binary-size(32)>>} -> [name(name), hash] end)
 
   defp optional(nil, _encode), do: flag(false)
   defp optional(value, encode), do: [flag(true) | encode.(value)]
@@ -366,8 +362,7 @@ defmodule HobDev.Push.Protocol do
          {:ok, native, rest} <- read_optional(rest, &read_native/1),
          {:ok, app, rest} <- read_optional(rest, &read_name/1),
          <<project::binary-size(32), rest::binary>> <- rest,
-         {:ok, deps, rest} <- read_map(rest, &read_name_and(&1, 32)),
-         {:ok, left_out, rest} <- read_map(rest, &read_name_and(&1, 32)) do
+         {:ok, deps, rest} <- read_map(rest, &read_name_and(&1, 32)) do
       {:ok,
        %Version{
          otp: otp,
@@ -375,8 +370,7 @@ defmodule HobDev.Push.Protocol do
          native: native,
          app: app,
          project: project,
-         deps: deps,
-         left_out: left_out
+         deps: deps
        }, rest}
     else
       _wrong -> :error

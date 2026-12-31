@@ -21,7 +21,8 @@ On the other machine, in a project with hob_dev, type this:
     mix hob.pair 192.168.1.20 lunch-phone-glass
 ```
 
-On your machine, type that line. (That the shell remembers it does no harm: the words work once.) The target
+On your machine, type that line. (The shell remembers the words, and other users of your machine can see them
+while it runs. They are worth nothing once it has paired, or after five minutes.) The target
 is called after its system, or as you like with `--name`:
 
 ```
@@ -55,7 +56,8 @@ target, build it and start it again:
 - **Native code.** A module that calls it keeps its old version, and the push says so. If hob's own native
   library differs, nothing is sent.
 - **Other dependencies.** If one is another version there, or missing, the push names it and doesn't count as
-  complete. One that `mix.exs` there has for another system only may be missing.
+  complete. If one is missing there though `mix.exs` is the same, it is named and the push is complete: it may
+  be for another system only. After a change to `mix.exs` the target needs a build of its own.
 - **Files in `priv`, and configuration.** The push doesn't notice these.
 - **The list of what your app starts.** A new process in the supervision tree starts when the app does.
 

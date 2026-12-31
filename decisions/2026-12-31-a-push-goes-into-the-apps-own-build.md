@@ -56,11 +56,13 @@ compiling and unloads those protocols, and the ordinary ones are loaded in their
 ### What is only on one side
 
 - **Only here:** sent, if the target's build has its app. A path dependency that the target doesn't have isn't
-  sent. If `mix.exs` there names it, or `mix.lock` leads to it from a name there, and Mix doesn't ask for it on
-  that system, nothing is said. Nor is anything if `mix.exs` is the same on both. Otherwise the target's
-  checkout is old: the dependency is named, and the push isn't complete. Names that `mix.exs` puts together
-  while it runs aren't found.
+  sent, and is always named. If `mix.exs` is the same on both, that is a note: as a rule it is for one system,
+  environment or variable only. If `mix.exs` differs, the push isn't complete: after a change to it the target
+  needs a build of its own anyway.
 - **A dependency only there:** a note, because the modules from here don't need it.
+- *Tried and dropped:* finding out from the text of `mix.exs` and `mix.lock` which ones are for another system.
+  It also hid dependencies that were for tests or behind a variable, and the app there then failed. A line too
+  many is better than a missing one.
 - **Only there, brought by a push:** deleted.
 - **Only there, in its build:** left, and named. Deleting it would do nothing, because the VM loads the file
   again at the next call. It may also be one for that system.

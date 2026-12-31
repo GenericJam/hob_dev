@@ -9,24 +9,19 @@ defmodule HobDev.Push.Version do
   - The native library, when either side names one. Pushing modules can't change Rust code.
   - The app: the target may be running another one.
 
-  A dependency that isn't given as a path isn't pushed, so one that is another one there, or missing, is
-  told as `missing`. The modules are sent all the same. One that the target's own project names and leaves out,
-  for its system, isn't told; nor is any if `mix.exs` is the same on both machines. One that only the target
-  has is a note, because the modules from here don't need it.
+  Every dependency that only one of the two has, or that isn't the same, is told; none is taken for unimportant
+  without a word. The modules are sent all the same.
+
+  - Another one there, or none there and `mix.exs` differs: `missing`, so the push isn't complete.
+  - None there and `mix.exs` is the same: a note. As a rule `mix.exs` asks for it on one system only. Why it
+    does can't be read from outside, so the note leaves it to the person.
+  - Only there: a note, because the modules from here don't need it.
 
   The operating system and processor are expected to differ and aren't compared.
   """
 
   @enforce_keys [:otp, :elixir]
-  defstruct [
-    :otp,
-    :elixir,
-    native: nil,
-    app: nil,
-    project: <<0::256>>,
-    deps: %{},
-    left_out: %{}
-  ]
+  defstruct [:otp, :elixir, native: nil, app: nil, project: <<0::256>>, deps: %{}]
 
   @typedoc """
   `variant` is how the library was built, for example with or without the inspector, and
@@ -34,15 +29,14 @@ defmodule HobDev.Push.Version do
   """
   @type native :: %{version: String.t(), variant: String.t(), sources: String.t()}
 
-  @typedoc "`app`, `project`, `deps` and `left_out` are those of `HobDev.Push.Build`."
+  @typedoc "`app`, `project` and `deps` are those of `HobDev.Push.Build`."
   @type t :: %__MODULE__{
           otp: String.t(),
           elixir: String.t(),
           native: native() | nil,
           app: String.t() | nil,
           project: <<_::256>>,
-          deps: %{String.t() => <<_::256>>},
-          left_out: %{String.t() => <<_::256>>}
+          deps: %{String.t() => <<_::256>>}
         }
 
   @doc "The versions this VM runs, with the native library the caller names, if any."
@@ -69,46 +63,54 @@ defmodule HobDev.Push.Version do
       |> Enum.reject(&(&1 == :same))
       |> Enum.split_with(&match?({:problem, _text}, &1))
 
+    {missing, dependency_notes} =
+      host |> dependencies(client) |> Enum.split_with(&match?({:missing, _text}, &1))
+
     if problems == [],
-      do: {:ok, texts(notes) ++ only_there(host, client), missing(host, client)},
+      do: {:ok, texts(notes ++ dependency_notes), texts(missing)},
       else: {:error, texts(problems)}
   end
 
-  defp missing(host, client) do
-    for {name, hash} <- Enum.sort(client.deps),
-        text = dependency(name, hash, host, client),
-        do: text
+  defp dependencies(host, client) do
+    same_project? = host.project == client.project
+
+    for name <- Enum.sort(Map.keys(Map.merge(host.deps, client.deps))),
+        finding = dependency(name, host.deps[name], client.deps[name], same_project?),
+        finding != :same,
+        do: finding
   end
 
-  defp only_there(%{project: same}, %{project: same}), do: []
+  defp dependency(_name, same, same, _same_project?), do: :same
 
-  defp only_there(host, client) do
-    for {name, _hash} <- Enum.sort(host.deps),
-        not is_map_key(client.deps, name) and not is_map_key(client.left_out, name),
-        do:
-          "Only the target has the dependency #{name}. Its project is older or newer than this one: " <>
-            "update it when you can"
+  defp dependency(name, nil, _here, true) do
+    {:note,
+     "The target has no dependency #{name}, though mix.exs is the same there. It may be for another system, " <>
+       "environment or variable only, or a dependency given as a path has come to need it. If the app needs " <>
+       "it there, update the project on the target, run `mix deps.get` in it and start it again"}
   end
 
-  defp dependency(name, hash, %{deps: deps} = host, client) do
-    case deps do
-      %{^name => ^hash} ->
-        nil
+  defp dependency(name, nil, _here, false) do
+    {:missing,
+     "The target has no dependency #{name}, and its mix.exs is another one. After a change to mix.exs the " <>
+       "target needs a build of its own: update the project there, run `mix deps.get` in it and start it again"}
+  end
 
-      %{^name => _other} ->
-        "The dependency #{name} is another one there. Update the project on the target, run " <>
-          "`mix deps.get` in it and start it again"
+  defp dependency(name, _there, nil, true) do
+    {:note,
+     "Only the target has the dependency #{name}, though mix.exs is the same here. It may be for its system, " <>
+       "environment or variable only"}
+  end
 
-      %{} when host.project == client.project ->
-        nil
+  defp dependency(name, _there, nil, false) do
+    {:note,
+     "Only the target has the dependency #{name}, and its mix.exs is another one. Update the project there " <>
+       "when you can"}
+  end
 
-      %{} when :erlang.map_get(name, host.left_out) == hash ->
-        nil
-
-      %{} ->
-        "The target has no dependency #{name}. Update the project on the target, run " <>
-          "`mix deps.get` in it and start it again"
-    end
+  defp dependency(name, _there, _here, _same_project?) do
+    {:missing,
+     "The dependency #{name} is another one there. Update the project on the target, run " <>
+       "`mix deps.get` in it and start it again"}
   end
 
   defp texts(findings), do: Enum.map(findings, fn {_kind, text} -> text end)

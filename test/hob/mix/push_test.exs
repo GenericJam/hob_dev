@@ -223,13 +223,13 @@ defmodule Mix.Tasks.Hob.PushTest do
     assert {output, 1} = mix(here, ["hob.push"], colours)
     assert output =~ "\e[33mpc\e[0m  not complete: loaded NotesUi"
     refute output =~ "\e[32mpc"
-    assert output =~ "The target has no dependency extra. Update the project on the target"
+    assert output =~ "The target has no dependency extra, and its mix.exs is another one."
     wait_until_shown(host, "Counted: 0")
     refute eval(host, "Code.ensure_loaded?(Extra)")
   end
 
-  # Any edit to mix.exs made it one, a comment or a new version too.
-  test "a dependency for this system only isn't missing there, also if mix.exs differs",
+  # Why mix.exs leaves it out there can't be known here: for the system, or for a variable as in this test.
+  test "a dependency that the same mix.exs leaves out there is named, and the push complete",
        context do
     %{here: here, there: there} = context
 
@@ -241,25 +241,29 @@ defmodule Mix.Tasks.Hob.PushTest do
     """)
 
     write(here.root, "../for_here/lib/for_here.ex", "defmodule ForHere, do: def(value, do: 1)")
-    # Two systems can't be had in one test, so a file tells the two machines apart.
-    write(here.root, "here", "")
 
     for app <- [here, there] do
       edit(app, "mix.exs", "deps: deps(),", "deps: deps() ++ for_here(),")
 
       edit(app, "mix.exs", ~r/end\s*\z/, """
         defp for_here do
-          if File.exists?("here"), do: [{:for_here, path: "../for_here"}], else: []
+          if System.get_env("FOR_HERE"), do: [{:for_here, path: "../for_here"}], else: []
         end
       end
       """)
     end
 
     {_host, _output} = host_and_pair(here, there, ["--name", "pc"])
-    edit(here, "mix.exs", ~s(version: "0.1.0"), ~s(version: "0.10.0"))
-    assert {output, 0} = mix(here, ["hob.push"])
+    variable = [{"FOR_HERE", "1"}]
+    assert {output, 0} = mix(here, ["hob.push"], variable)
     assert output =~ "pc  nothing to send: it runs what is here"
-    refute output =~ "dependency"
+    assert output =~ "The target has no dependency for_here, though mix.exs is the same there."
+
+    # After an edit it can't be told from one that is new.
+    edit(here, "mix.exs", ~s(version: "0.1.0"), ~s(version: "0.10.0"))
+    assert {output, 1} = mix(here, ["hob.push"], variable)
+    assert output =~ "pc  not complete: "
+    assert output =~ "The target has no dependency for_here, and its mix.exs is another one."
   end
 
   test "a folder of targets that others can write to is refused", context do
@@ -267,9 +271,14 @@ defmodule Mix.Tasks.Hob.PushTest do
     {_host, _output} = host_and_pair(here, there, ["--name", "pc"])
     [file] = Path.wildcard(Path.join(here.home, "**/target-pc.json"), match_dot: true)
     File.chmod!(Path.dirname(file), 0o777)
-    assert {output, 1} = mix(here, ["hob.push"])
-    assert output =~ "Others can read or write #{Path.dirname(file)}"
-    refute output =~ "pc  "
+
+    # Whatever others have put in it.
+    for text <- [File.read!(file), "damaged"] do
+      File.write!(file, text)
+      assert {output, 1} = mix(here, ["hob.push"])
+      assert output =~ "Others can read or write #{Path.dirname(file)}"
+      refute output =~ "pc  "
+    end
   end
 
   test "a hob_native this hob_dev doesn't know is said, and not taken for none", %{here: here} do
