@@ -5,6 +5,20 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `mix hob.host`, `mix hob.pair` and `mix hob.push`: start the app on another machine, pair the two with three
+  words, and send what you changed into the running app, which keeps its state. Tried on one Linux machine
+  only, without a real window. The page is
+  [docs/push.md](https://github.com/GenericJam/hob_dev/blob/main/docs/push.md).
+
+### Changed
+
+- `HobDev.Host` lets a push replace modules of the app's own build, if it is given that as `:build`. That option
+  takes the place of `:native`, and `HobDev.Push.connect/3` takes a `HobDev.Push.Build` instead of the
+  native library. `HobDev.Push.pair/4` also returns the target's system. Both machines need this version:
+  0.1.0-rc.1 speaks another protocol, and is told so.
+
 ### Fixed
 
 - Packages for macOS and Windows no longer carry hob's development library beside the one the app
