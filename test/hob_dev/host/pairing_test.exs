@@ -34,7 +34,7 @@ defmodule HobDev.Host.PairingTest do
 
           case Pairing.check(pairing, id, @right, proof, now) do
             {:ok, pairing} -> {accepted + 1, pairing, now}
-            {{:error, _text}, pairing} -> {accepted, pairing, now}
+            {{:error, _refusal}, pairing} -> {accepted, pairing, now}
           end
         end)
 
@@ -45,11 +45,12 @@ defmodule HobDev.Host.PairingTest do
   test "each refusal says why" do
     %{id: id} = open = Pairing.open("ivory-tunnel-goat", 0)
 
-    assert {{:error, "wrong words"}, four_left} = Pairing.check(open, id, @right, @wrong, 1)
-    assert {{:error, late}, nil} = Pairing.check(four_left, id, @right, @right, 5 * @minutes)
-    assert late =~ "time"
-    assert {{:error, none}, nil} = Pairing.check(nil, id, @right, @right, 1)
-    assert none =~ "no pairing is open"
+    assert {{:error, :wrong_words}, four_left} = Pairing.check(open, id, @right, @wrong, 1)
+
+    assert Pairing.check(four_left, id, @right, @right, 5 * @minutes) ==
+             {{:error, :time_over}, nil}
+
+    assert Pairing.check(nil, id, @right, @right, 1) == {{:error, :no_pairing}, nil}
   end
 
   test "an exchange that began with other words is refused, and uses up no try" do
@@ -57,8 +58,7 @@ defmodule HobDev.Host.PairingTest do
     open = Pairing.open("ivory-tunnel-goat", 0)
 
     for proof <- [@right, @wrong] do
-      assert {{:error, text}, ^open} = Pairing.check(open, before.id, @right, proof, 1)
-      assert text =~ "other words"
+      assert Pairing.check(open, before.id, @right, proof, 1) == {{:error, :other_words}, open}
     end
   end
 

@@ -43,6 +43,10 @@ The first version worked on one machine only and had a pairing code of 126 chara
   two begin with the same three letters. Words that sound like others, and unpleasant ones, are left out.
 - That is 64,000,000 combinations, each as likely as any other. With five tries a stranger has one chance in
   12,800,000 for each pairing that is opened.
+- **On one machine this is weaker than the code it replaces.** That one had 128 random bits and the target's
+  fingerprint, so a false target on loopback was found out before the client said anything. Now another
+  user of the machine who answers on that port gets one guess for each attempt, and the label. It is
+  the price of having one way to pair. Machines that are paired are as safe as before.
 - A word that isn't in the list is named before anything is sent, and costs no try.
 
 ### SRP-6a, because three words can be guessed
@@ -74,6 +78,18 @@ proof is too. Values of 0 mod N are refused, as the key would be known with them
 - **A false target gets one guess for each time a person tries to pair with it.** It has to choose the guess
   before it sees the proof, and can't check a second one afterwards. This is what SRP-6a promises, and
   the tests show it for one case.
+- **Nothing limits how many such guesses there are.** Someone in the middle has the five tries at the target
+  and one more for each attempt of the person: after n attempts (5 + n) in 64,000,000 for that pairing, so 1
+  in 2,560,000 after twenty. The real target doesn't see these attempts. The person can't tell either: a
+  false target answers "wrong words", as if they had mistyped. So:
+  - If words that were typed correctly are refused twice, stop. Suspect the network and use another.
+  - No program may repeat a pairing by itself. Each attempt needs a person who types the words. This holds
+    for the Mix task that is to come.
+- **A refusal is a number, not text.** Whoever answers hasn't proved anything yet, and text of theirs in a
+  terminal could clear it or tell the person what to do. The client says in its own words what a number means.
+- **A pairing can succeed at the target only.** If the connection ends right after the host compared the
+  proof, the host trusts the client and the client doesn't know it. Someone in the middle can cause that and
+  gains nothing by it, as the key is the client's. New words pair the two; `HobDev.Host.forget/2` undoes it.
 - **No question to allow the machine,** unlike mob_pair. There a code may be on screen for whoever looks at
   it. Here someone at the target opens a pairing and passes the words on: that is the consent.
 
@@ -106,8 +122,8 @@ again:
 ## Not checked
 
 - Two real machines, Windows and macOS. That their firewalls ask when the host first listens is general
-  knowledge. The tests listen on a private address in a network of their own, which Linux makes for them, and
-  are skipped where that isn't allowed.
+  knowledge. The tests listen on a private address in a network of their own, which Linux makes for them. They
+  are skipped where that isn't allowed, except in CI, where a skip is a failure.
 - Whether the time OpenSSL takes for SRP says anything about the words. The numbers that could show it are
   new for each caller, but this wasn't measured.
 

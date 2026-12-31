@@ -53,7 +53,12 @@ defmodule HobDev.TestSupport.Target do
     start_vm([], %{exec: exec})
   end
 
-  @doc "Why `start_vm_in_own_network/1` can't be used on this machine, or false."
+  @doc """
+  Why `start_vm_in_own_network/1` can't be used on this machine, or false.
+
+  With `HOB_DEV_NETWORK_TESTS=required`, as in CI, it raises instead: tests that are always skipped guard
+  nothing.
+  """
   def no_own_network do
     try = ~w(--map-root-user --net ip link set lo up)
 
@@ -61,7 +66,13 @@ defmodule HobDev.TestSupport.Target do
       System.find_executable("unshare") != nil and System.find_executable("ip") != nil and
         match?({_output, 0}, System.cmd("unshare", try, stderr_to_stdout: true))
 
-    if works?, do: false, else: "no network of its own here (unshare --map-root-user --net)"
+    why = "no network of its own here (unshare --map-root-user --net)"
+
+    cond do
+      works? -> false
+      System.get_env("HOB_DEV_NETWORK_TESTS") == "required" -> raise why
+      true -> why
+    end
   end
 
   @doc "Calls a function in the other BEAM."

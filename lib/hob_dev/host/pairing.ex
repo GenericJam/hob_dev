@@ -14,7 +14,7 @@ defmodule HobDev.Host.Pairing do
   Time is passed in, in milliseconds of `System.monotonic_time/1`.
   """
 
-  alias HobDev.Push.Srp
+  alias HobDev.Push.{Protocol, Srp}
 
   @minutes_open 5
   @attempts 5
@@ -59,15 +59,15 @@ defmodule HobDev.Host.Pairing do
   compared, so nothing counts.
   """
   @spec check(t() | nil, reference(), binary(), binary(), integer()) ::
-          {:ok | {:error, String.t()}, t() | nil}
+          {:ok | {:error, Protocol.refusal()}, t() | nil}
   def check(nil, _id, _expected, _proof, _now),
-    do: {{:error, "no pairing is open on this machine"}, nil}
+    do: {{:error, :no_pairing}, nil}
 
   def check(%__MODULE__{closes_at: closes_at}, _id, _expected, _proof, now) when now >= closes_at,
-    do: {{:error, "the time for these words is over"}, nil}
+    do: {{:error, :time_over}, nil}
 
   def check(%__MODULE__{id: open} = pairing, id, _expected, _proof, _now) when id != open,
-    do: {{:error, "other words are shown on this machine now"}, pairing}
+    do: {{:error, :other_words}, pairing}
 
   def check(%__MODULE__{attempts_left: left} = pairing, _id, expected, proof, _now) do
     cond do
@@ -75,10 +75,10 @@ defmodule HobDev.Host.Pairing do
         {:ok, nil}
 
       left == 1 ->
-        {{:error, "wrong words; that was the last try, so this pairing is over"}, nil}
+        {{:error, :last_try}, nil}
 
       true ->
-        {{:error, "wrong words"}, %{pairing | attempts_left: left - 1}}
+        {{:error, :wrong_words}, %{pairing | attempts_left: left - 1}}
     end
   end
 end

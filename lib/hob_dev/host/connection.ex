@@ -177,7 +177,7 @@ defmodule HobDev.Host.Connection do
 
       {:ok, {:pair_start, %{a: a}}} ->
         case open_pairing(context) do
-          nil -> refuse(tls, "no pairing is open on this machine")
+          nil -> refuse(tls, :no_pairing)
           pairing -> pair(tls, a, pairing, fingerprint, clock, context)
         end
 
@@ -213,8 +213,8 @@ defmodule HobDev.Host.Connection do
           proof = Srp.host_proof(key, exchange, proof)
           Protocol.send_message(tls, {:pair_reply, %{proof: proof}})
 
-        {:error, text} ->
-          refuse(tls, text)
+        {:error, refusal} ->
+          refuse(tls, refusal)
       end
     else
       :error -> explain(tls, {:malformed, :pair_start})
@@ -222,7 +222,7 @@ defmodule HobDev.Host.Connection do
     end
   end
 
-  defp refuse(tls, text), do: Protocol.send_message(tls, {:pair_reply, %{refusal: text}})
+  defp refuse(tls, refusal), do: Protocol.send_message(tls, {:pair_reply, %{refusal: refusal}})
 
   defp check_version(tls, version, fingerprint, clock, context) do
     case Version.check(context.version, version) do

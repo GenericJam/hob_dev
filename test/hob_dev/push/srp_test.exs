@@ -183,4 +183,66 @@ defmodule HobDev.Push.SrpTest do
     refute check.("acid-acid-acid", proof.(@words))
     refute check.(@words, proof.(@words))
   end
+
+  # Everything rests on these. Who knows a or b can try all words on a recording.
+  test "the private values and the salt are drawn anew each time, in all their bits" do
+    verifier = Srp.verifier(@words, Srp.new_salt())
+
+    for {draw, bits} <- [
+          {fn -> elem(Srp.client_keys(), 1) end, 256},
+          {fn -> elem(Srp.host_keys(verifier), 1) end, 256},
+          {&Srp.new_salt/0, 128}
+        ] do
+      drawn = for _nth <- 1..64, do: for(<<bit::1 <- draw.()>>, do: bit)
+      assert Enum.uniq(drawn) == drawn
+
+      # Each bit is 0 in some and 1 in others. By chance one isn't once in 10^16 runs.
+      places = Enum.zip_with(drawn, & &1)
+      assert Enum.count(places) == bits
+      assert Enum.all?(places, &(Enum.uniq(&1) |> Enum.count() == 2))
+    end
+
+    # Without the salt one list of all verifiers would do for every pairing.
+    refute Srp.verifier(@words, Srp.new_salt()) == Srp.verifier(@words, Srp.new_salt())
+  end
+
+  # What a listener would have without TLS, of pairings with the right words. For the right guess
+  # B - k*v is g^b. If g made only squares, this would find the words in a few recordings.
+  test "in recordings of successful pairings the right words look like any others" do
+    {n, g} = Srp.group()
+    prime = :binary.decode_unsigned(n)
+
+    k =
+      :crypto.hash(:sha, [n, <<0::size((byte_size(n) - 1) * 8)>>, g]) |> :binary.decode_unsigned()
+
+    recordings =
+      for _nth <- 1..128 do
+        %{salt: salt, seen: seen, host_key: key, client_key: key, host_keys: keys} =
+          exchange(@words, @words)
+
+        %{salt: salt, seen: seen, keys: keys, proof: Srp.client_proof(key, seen, "laptop")}
+      end
+
+    squares = fn words ->
+      Enum.count(recordings, fn %{salt: salt, seen: %{b: b}} ->
+        v = words |> Srp.verifier(salt) |> :binary.decode_unsigned()
+
+        power(Integer.mod(:binary.decode_unsigned(b) - k * v, prime), div(prime - 1, 2), prime) ==
+          1
+      end)
+    end
+
+    wrong = ["acid-acid-acid", "ivory-tunnel-gold", "zone-zebra-yellow"]
+    # 64 expected; 40 off is seven standard deviations.
+    for words <- [@words | wrong], do: assert(squares.(words) in 24..104)
+
+    # That a guess can be checked at all, by who has b.
+    fits? = fn words, %{salt: salt, seen: seen, keys: keys, proof: proof} ->
+      {:ok, key} = Srp.host_key(Srp.verifier(words, salt), keys, seen.a)
+      Srp.client_proof(key, seen, "laptop") == proof
+    end
+
+    assert Enum.all?(recordings, &fits?.(@words, &1))
+    for words <- wrong, do: refute(Enum.any?(recordings, &fits?.(words, &1)))
+  end
 end

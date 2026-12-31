@@ -40,7 +40,7 @@ defmodule HobDev.Push.Protocol do
     pair_start: {1, 256},
     pair_challenge: {2, 272},
     pair_proof: {3, 98},
-    pair_reply: {4, 1024},
+    pair_reply: {4, 33},
     hello: {5, 4096},
     hello_reply: {6, 8192},
     manifest_request: {7, 0},
@@ -51,6 +51,17 @@ defmodule HobDev.Push.Protocol do
     push_outdated: {12, 0},
     failure: {13, 1024}
   }
+
+  # Numbers and no text: the client reads this from a machine that hasn't proved anything yet.
+  @refusals %{
+    no_pairing: 1,
+    time_over: 2,
+    other_words: 3,
+    wrong_words: 4,
+    last_try: 5,
+    not_saved: 6
+  }
+  @refusal_by_code Map.new(@refusals, fn {refusal, code} -> {code, refusal} end)
 
   @by_code Map.new(@kinds, fn {kind, {code, max}} -> {code, {kind, max}} end)
 
@@ -72,13 +83,26 @@ defmodule HobDev.Push.Protocol do
           | :push_outdated
           | :failure
 
+  @typedoc """
+  Why a target doesn't pair:
+
+  - `:no_pairing`: none is open;
+  - `:time_over`: the five minutes are over;
+  - `:other_words`: the target shows other words now;
+  - `:wrong_words`: the words are wrong;
+  - `:last_try`: they are wrong, and that was the fifth time, so the pairing is over;
+  - `:not_saved`: they are right, but the target couldn't write down the new key. Its log says why.
+  """
+  @type refusal ::
+          :no_pairing | :time_over | :other_words | :wrong_words | :last_try | :not_saved
+
   @type named_text :: {name :: String.t(), text :: String.t()}
 
   @type message ::
           {:pair_start, %{a: binary()}}
           | {:pair_challenge, %{salt: <<_::128>>, b: binary()}}
           | {:pair_proof, %{proof: <<_::256>>, label: String.t()}}
-          | {:pair_reply, %{proof: <<_::256>>} | %{refusal: String.t()}}
+          | {:pair_reply, %{proof: <<_::256>>} | %{refusal: refusal()}}
           | {:hello, Version.t()}
           | {:hello_reply, %{accepted?: boolean(), texts: [String.t()]}}
           | {:manifest_request, %{}}
@@ -118,6 +142,10 @@ defmodule HobDev.Push.Protocol do
   @doc "Every kind of message."
   @spec kinds() :: [kind()]
   def kinds, do: Map.keys(@kinds)
+
+  @doc "Every reason not to pair."
+  @spec refusals() :: [refusal()]
+  def refusals, do: Map.keys(@refusals)
 
   @doc "The size of a frame's header in bytes."
   @spec header_size() :: pos_integer()
@@ -214,7 +242,10 @@ defmodule HobDev.Push.Protocol do
     do: [proof, string(label, @max_label)]
 
   defp payload(:pair_reply, %{proof: <<proof::binary-size(32)>>}), do: [flag(true), proof]
-  defp payload(:pair_reply, %{refusal: text}), do: [flag(false), text(text)]
+
+  defp payload(:pair_reply, %{refusal: refusal}),
+    do: [flag(false), Map.fetch!(@refusals, refusal)]
+
   defp payload(:hello, %Version{native: nil} = version), do: [versions(version), 0]
 
   defp payload(:hello, %Version{native: native} = version) do
@@ -283,9 +314,8 @@ defmodule HobDev.Push.Protocol do
   defp body(:pair_reply, <<1, proof::binary-size(32), rest::binary>>),
     do: {:ok, %{proof: proof}, rest}
 
-  defp body(:pair_reply, <<0, rest::binary>>) do
-    with {:ok, text, rest} <- read_text(rest), do: {:ok, %{refusal: text}, rest}
-  end
+  defp body(:pair_reply, <<0, code, rest::binary>>) when is_map_key(@refusal_by_code, code),
+    do: {:ok, %{refusal: @refusal_by_code[code]}, rest}
 
   defp body(:hello, payload) do
     with {:ok, otp, rest} <- read_text(payload),

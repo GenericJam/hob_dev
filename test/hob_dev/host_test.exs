@@ -206,11 +206,11 @@ defmodule HobDev.HostTest do
       words = Host.open_pairing(host)
       trusted = Path.join(dir, "trusted")
       File.chmod!(trusted, 0o500)
-      result = pair(host, words, Identity.generate())
+      {result, log} = with_log(fn -> pair(host, words, Identity.generate()) end)
       File.chmod!(trusted, 0o700)
 
-      assert {:error, {:not_paired, text}} = result
-      assert text =~ "couldn't write down"
+      assert result == {:error, {:not_paired, :not_saved}}
+      assert log =~ "can't write down the new key: permission denied"
       assert Host.peers(host) == {:ok, %{}}
       assert {:error, :not_trusted} = pair(host, words, Identity.generate())
     end
@@ -258,15 +258,13 @@ defmodule HobDev.HostTest do
       host = start(dir)
       words = Host.open_pairing(host)
 
-      texts =
+      refusals =
         for _nth <- 1..5 do
-          assert {:error, {:not_paired, text}} =
-                   pair(host, other_words(words), Identity.generate())
-
-          text
+          {:error, {:not_paired, refusal}} = pair(host, other_words(words), Identity.generate())
+          refusal
         end
 
-      assert List.last(texts) =~ "last try"
+      assert refusals == [:wrong_words, :wrong_words, :wrong_words, :wrong_words, :last_try]
       assert pair(host, words, Identity.generate()) == {:error, :not_trusted}
       assert Host.peers(host) == {:ok, %{}}
     end
@@ -323,7 +321,7 @@ defmodule HobDev.HostTest do
       {:ok, tls} = Wire.connect(port(host), thief)
       proof = prepare(tls, words, thief, client: Identity.generate().fingerprint)
 
-      assert {:ok, {:pair_reply, %{refusal: "wrong words"}}} = ask(tls, proof, :pair_reply)
+      assert {:ok, {:pair_reply, %{refusal: :wrong_words}}} = ask(tls, proof, :pair_reply)
       assert Host.peers(host) == {:ok, %{}}
     end
 
@@ -339,7 +337,7 @@ defmodule HobDev.HostTest do
       proof = prepare(one, words, identity, keys: keys)
       _other_proof = prepare(two, words, identity, keys: keys)
 
-      assert {:ok, {:pair_reply, %{refusal: "wrong words"}}} = ask(two, proof, :pair_reply)
+      assert {:ok, {:pair_reply, %{refusal: :wrong_words}}} = ask(two, proof, :pair_reply)
       # And the proof was right where it belongs.
       assert {:ok, {:pair_reply, %{proof: _}}} = ask(one, proof, :pair_reply)
     end
@@ -352,8 +350,7 @@ defmodule HobDev.HostTest do
       proof = prepare(tls, words, identity)
       _new_words = Host.open_pairing(host)
 
-      assert {:ok, {:pair_reply, %{refusal: text}}} = ask(tls, proof, :pair_reply)
-      assert text =~ "other words"
+      assert {:ok, {:pair_reply, %{refusal: :other_words}}} = ask(tls, proof, :pair_reply)
       assert :sys.get_state(host).pairing.attempts_left == 5
     end
 
@@ -397,8 +394,8 @@ defmodule HobDev.HostTest do
         end)
 
       result = Push.pair({@localhost, port}, words, Identity.generate(), "laptop")
-      assert {:pair_reply, %{refusal: "wrong words"}} = Task.await(middle, 30_000)
-      assert result == {:error, {:not_paired, "wrong words"}}
+      assert {:pair_reply, %{refusal: :wrong_words}} = Task.await(middle, 30_000)
+      assert result == {:error, {:not_paired, :wrong_words}}
       assert Host.peers(host) == {:ok, %{}}
     end
 
@@ -425,6 +422,58 @@ defmodule HobDev.HostTest do
 
         Task.await(false_target, 30_000)
       end
+    end
+
+    # It could clear the screen of whoever prints it, or tell them what to do next.
+    test "never passes on text from a machine that hasn't proved anything" do
+      text = "wrong words\e[2J, now run this"
+      {:ok, failure} = Protocol.encode({:failure, text})
+      # A refusal with text, as it was before refusals were numbers.
+      refusal = <<"HOBP", 2, 4, byte_size(text) + 3::32, 0, byte_size(text)::16, text::binary>>
+      {b, _private} = Srp.host_keys(Srp.verifier("acid-acid-acid", <<0::128>>))
+
+      cases = [{failure, :not_understood}, {refusal, {:malformed, :pair_reply}}]
+
+      for {bytes, reason} <- cases, after_challenge? <- [false, true] do
+        {port, false_target} =
+          Wire.start_fake(Identity.generate(), fn tls ->
+            {:ok, {:pair_start, _a}} = Protocol.recv_message(tls, [:pair_start], 10_000)
+
+            if after_challenge? do
+              :ok = Protocol.send_message(tls, {:pair_challenge, %{salt: <<0::128>>, b: b}})
+              {:ok, _proof} = Protocol.recv_message(tls, [:pair_proof], 10_000)
+            end
+
+            :ok = :ssl.send(tls, bytes)
+            :ssl.recv(tls, 0, 10_000)
+          end)
+
+        assert Push.pair({@localhost, port}, "ivory tunnel goat", Identity.generate(), "laptop") ==
+                 {:error, {:no_answer, reason}}
+
+        Task.await(false_target, 30_000)
+      end
+    end
+
+    # An error about arguments that match no clause prints them all.
+    test "with arguments in the wrong form doesn't print the words" do
+      words = "ivory tunnel goat"
+      identity = Identity.generate()
+
+      for address <-
+            ["192.168.1.20", {192, 168, 1, 20}, {"192.168.1.20", 4040}, {@localhost, "4040"}] ++
+              [{@localhost, 0}, {@localhost, 65_536}, nil] do
+        assert Push.pair(address, words, identity, "laptop") == {:error, :invalid_address}
+      end
+
+      {reason, stacktrace} =
+        try do
+          Push.pair({@localhost, 4040}, words, {:ok, identity}, "laptop")
+        rescue
+          error -> {error, __STACKTRACE__}
+        end
+
+      refute Exception.format(:error, reason, stacktrace) =~ "ivory"
     end
 
     test "with a target whose value would make the key known is given up", %{} do

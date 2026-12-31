@@ -22,6 +22,8 @@ defmodule HobDev.Host do
 
   use GenServer
 
+  require Logger
+
   alias HobDev.Host.{Connection, Loader, Pairing, Trust}
   alias HobDev.Push.{Address, Identity, PairingWords, Version}
 
@@ -171,9 +173,11 @@ defmodule HobDev.Host do
 
     reply =
       with :ok <- result,
-           {:error, reason} <- Trust.add(state.connection.trust_dir, client, label),
-           do:
-             {:error, "the target couldn't write down the new key: #{:file.format_error(reason)}"}
+           {:error, reason} <- Trust.add(state.connection.trust_dir, client, label) do
+        # Only someone who has the words gets here, so strangers can't fill the log with it.
+        Logger.error("can't write down the new key: #{:file.format_error(reason)}")
+        {:error, :not_saved}
+      end
 
     {:reply, reply, put_pairing(state, pairing)}
   end

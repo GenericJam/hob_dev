@@ -44,7 +44,7 @@ defmodule HobDev.TestSupport.PushGenerators do
       message(:pair_challenge, fixed_map(%{salt: binary(length: 16), b: binary(length: 256)})),
       message(:pair_proof, fixed_map(%{proof: binary(length: 32), label: label()})),
       message(:pair_reply, fixed_map(%{proof: binary(length: 32)})),
-      message(:pair_reply, fixed_map(%{refusal: text()})),
+      message(:pair_reply, fixed_map(%{refusal: member_of(Protocol.refusals())})),
       message(:hello, version()),
       message(
         :hello_reply,

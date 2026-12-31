@@ -40,16 +40,16 @@ defmodule HobDev.Push do
   @typedoc """
   Why nothing was sent, or what became of it:
 
-  - `{:unknown_words, words}`, `{:not_three_words, count}`, `:invalid_label`, `{:not_private, address}`: the
-    arguments. Nothing was sent, and no try was used.
+  - `{:unknown_words, words}`, `{:not_three_words, count}`, `:invalid_label`, `:invalid_address`,
+    `{:not_private, address}`: the arguments. Nothing was sent, and no try was used.
   - `{:connect, reason}`: there was no connection. If it is `:closed` or `:econnreset`, the target may have no
     place left: it gives four to one address. One is free again a moment after a connection is closed.
   - `:wrong_key`: what answered isn't the target. Nothing was sent to it.
   - `:not_trusted`: the target hung up without an answer. It doesn't trust this machine's key, or its
     pairing has closed.
-  - `{:not_paired, text}`: the target's reason.
-  - `:unproven`: what answered didn't show that it knows the words, so it isn't trusted. Open another
-    pairing. If it happens again, some other machine is answering in the target's place.
+  - `{:not_paired, reason}`: what answered says no, for one of the reasons in
+    `t:HobDev.Push.Protocol.refusal/0`. It hasn't proved that it is the target.
+  - `:unproven`: what answered didn't show that it knows the words, so it isn't trusted. See `pair/4`.
   - `{:version_mismatch, texts}`: what differs, and what to do.
   - `{:too_large, size, max}`: the push is more than one message can hold. Nothing was sent.
   - `:target_changed`: another push came between the look at the target and this one. It changed nothing.
@@ -57,18 +57,20 @@ defmodule HobDev.Push do
   - `{:refused, problems}`: the target found something wrong with these modules and changed nothing.
   - `{:incomplete, summary, problems}`: the target loaded what `summary` says, but not these.
   - `{:no_answer, reason}`: the connection failed after the question was sent. For a push that means
-    it isn't known whether it was loaded. Connect again and compare: a push sends what is missing. For a
-    pairing, open another.
+    it isn't known whether it was loaded. Connect again and compare: a push sends what is missing. After a
+    pairing the target may trust this machine already, though this one doesn't know it. Open another
+    pairing, or take that back with `HobDev.Host.forget/2`.
   """
   @type error ::
           {:unknown_words, [String.t()]}
           | {:not_three_words, non_neg_integer()}
           | :invalid_label
+          | :invalid_address
           | {:not_private, term()}
           | :unproven
           | :wrong_key
           | :not_trusted
-          | {:not_paired, String.t()}
+          | {:not_paired, Protocol.refusal()}
           | {:version_mismatch, [String.t()]}
           | {:too_large, pos_integer(), pos_integer()}
           | :target_changed
@@ -86,12 +88,19 @@ defmodule HobDev.Push do
   guess at the words could be checked against, except for the one guess that a false target has to make
   beforehand.
 
+  Each call gives a false target that one guess, and nothing counts the calls: the real target doesn't see
+  them. A false target can also answer `:wrong_words` to the right ones. So call this only when a person
+  has typed the words, never again by itself. If words that were typed correctly are refused twice, stop:
+  another machine may be answering in the target's place. Try on another network.
+
   Keep the target that is returned: it is what `connect/3` needs, and the words work once.
   """
   @spec pair({:inet.ip_address(), :inet.port_number()}, String.t(), Identity.t(), String.t()) ::
           {:ok, target()} | {:error, error()}
-  def pair({address, port}, words, %Identity{} = identity, label) do
-    with {:ok, words} <- PairingWords.parse(words),
+  def pair(address_and_port, words, identity, label) do
+    # Arguments that match no clause are printed with the error, and the words would be among them.
+    with {:ok, {address, port}} <- check_address(address_and_port),
+         {:ok, words} <- PairingWords.parse(words),
          :ok <- check_label(label),
          {:ok, socket} <- open(address, port, identity, fn _any -> true end) do
       result = prove(socket, words, identity, label)
@@ -117,7 +126,9 @@ defmodule HobDev.Push do
          true <- :crypto.hash_equals(answer, Srp.host_proof(key, exchange, proof)) do
       {:ok, host}
     else
-      {:ok, %{refusal: text}} -> {:error, {:not_paired, text}}
+      {:ok, %{refusal: refusal}} -> {:error, {:not_paired, refusal}}
+      # Text from a machine that hasn't proved anything. It could be made to mislead whoever reads it.
+      {:error, {:no_answer, text}} when is_binary(text) -> {:error, {:no_answer, :not_understood}}
       {:error, _reason} = error -> error
       _wrong_proof_or_value -> {:error, :unproven}
     end
@@ -126,6 +137,11 @@ defmodule HobDev.Push do
   defp peer_certificate(socket) do
     with {:error, _gone} <- :ssl.peercert(socket), do: {:error, :not_trusted}
   end
+
+  defp check_address({address, port} = both) when port in 1..65_535,
+    do: if(:inet.is_ip_address(address), do: {:ok, both}, else: {:error, :invalid_address})
+
+  defp check_address(_other), do: {:error, :invalid_address}
 
   defp check_label(label), do: if(Protocol.label?(label), do: :ok, else: {:error, :invalid_label})
 
