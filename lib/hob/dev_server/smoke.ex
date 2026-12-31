@@ -7,6 +7,8 @@ defmodule Hob.DevServer.Smoke do
   # `attempts`, `report` (the app's `run_flow` reply, string keys) or `error` (the app
   # couldn't be asked), and `trace` (the kept trace directory, if any).
 
+  alias HobDev.Release.XML
+
   @type result :: %{
           required(:name) => String.t(),
           required(:file) => Path.t(),
@@ -460,13 +462,6 @@ defmodule Hob.DevServer.Smoke do
 
   defp format_s(seconds), do: :erlang.float_to_binary(seconds / 1, decimals: 3)
 
-  defp xml(text) do
-    text
-    |> to_string()
-    |> String.replace(~r/[\x00-\x08\x0B\x0C\x0E-\x1F]/, "")
-    |> String.replace("&", "&amp;")
-    |> String.replace("<", "&lt;")
-    |> String.replace(">", "&gt;")
-    |> String.replace("\"", "&quot;")
-  end
+  # `XML.escape/1` leaves out what isn't text. Here a sign stays, for whoever looks for the error.
+  defp xml(text), do: text |> String.replace_invalid("?") |> XML.escape()
 end

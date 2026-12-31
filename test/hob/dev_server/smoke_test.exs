@@ -1,9 +1,70 @@
 defmodule Hob.DevServer.SmokeTest do
   use ExUnit.Case, async: true
+  use ExUnitProperties
+
+  import HobDev.Release.TestSupport, only: [read_xml!: 1, representable: 1, xml_values: 2]
 
   alias Hob.DevServer.Smoke
 
   @moduletag :tmp_dir
+
+  setup_all do
+    Mix.ensure_application!(:xmerl)
+    :ok
+  end
+
+  # A character each parser has its own idea of, one XML can't hold, or half of one.
+  defp awkward_bytes do
+    [
+      binary(max_length: 20),
+      string(:printable, max_length: 10),
+      member_of(["\0", "\e", "\r\n", "\uFFFD", "\uFFFE", "\uFFFF", <<0xE9>>, "é", "]]>", "<&\">"])
+    ]
+    |> one_of()
+    |> list_of(max_length: 6)
+    |> map(&Enum.join/1)
+  end
+
+  property "whatever the error, name and trace are, the JUnit report is XML that has the error" do
+    check all([error, name, trace] <- list_of(awkward_bytes(), length: 3)) do
+      results = [
+        %{name: name, file: name <> ".json", status: :failed, error: error, trace: trace},
+        %{name: "step", file: "step.json", status: :failed, report: failed_report(error)}
+      ]
+
+      root = results |> Smoke.junit() |> read_xml!()
+      written = error |> String.replace_invalid("?") |> representable()
+
+      assert [asked, step] =
+               for(
+                 n <- 1..2,
+                 do: root |> xml_values("//testcase[#{n}]/failure/text()") |> Enum.join()
+               )
+
+      assert asked =~ "the app couldn't run it: " <> written
+      assert step =~ "step 1 (click {}) failed: " <> written
+    end
+  end
+
+  defp failed_report(error) do
+    failed = %{"index" => 1, "cmd" => "click", "error" => error}
+    %{"passed" => false, "failed" => failed, "health" => %{"findings" => []}}
+  end
+
+  test "bytes of an error that aren't UTF-8 are a question mark in the JUnit report" do
+    result = %{
+      name: "caf\xE9",
+      file: "a.json",
+      status: :failed,
+      error: "no caf\xE9\0 \uFFFF& here"
+    }
+
+    xml = Smoke.junit([result])
+
+    assert String.valid?(xml)
+    assert xml =~ ~s(name="caf?")
+    assert xml =~ "no caf? &amp; here</failure>"
+  end
 
   test "slugs are never dots or paths" do
     for name <- [".", "..", "../..", "/", "a/../b", "", "  "] do

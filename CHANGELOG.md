@@ -33,6 +33,8 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Launched apps no longer inherit `HOB_DEV_TOKEN` and `HOB_DEV_SERVER_FILE`. (#28)
 - A line of output that never ends no longer takes more and more memory: one of over 16 KB counts as
   several. Output that isn't UTF-8 no longer makes the `output` tool and `mix hob.smoke` fail. (#28)
+- The JUnit report of `mix hob.smoke` is valid XML whatever bytes an error has. What isn't UTF-8 is a `?`
+  there, and characters XML can't hold are left out. (#29)
 - `mix hob.smoke` masks the values of `--secret` in the application's last output, which it prints when
   the application stops during a flow or doesn't start. (#30)
 - `mix hob.smoke` said that a flow passed whose application had logged an error, if the application has

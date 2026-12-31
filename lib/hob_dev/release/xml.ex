@@ -1,5 +1,8 @@
 defmodule HobDev.Release.XML do
-  @moduledoc "What the packagers need to write XML: macOS property lists and the MSIX manifest."
+  @moduledoc """
+  What is needed to write XML: macOS property lists, the MSIX manifest and the JUnit report of
+  `mix hob.smoke`.
+  """
 
   @doc """
   `text` for the inside of an element or of an attribute in double quotes. Characters XML can't
