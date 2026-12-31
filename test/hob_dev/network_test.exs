@@ -76,6 +76,12 @@ defmodule HobDev.NetworkTest do
     for ip <- several, do: push(vm, Target.start_host(vm, ip: ip))
   end
 
+  # The answer has to be sent again. A caller that is refused has only a second, see `HobDev.HostTest`.
+  test "a machine that is accepted is told so after a gap in the network", %{vm: vm} do
+    host = Target.start_host(vm, ip: @lan)
+    assert {:ok, _target} = Target.call(vm, Probe, :pair_across_gap, [host, 1_500])
+  end
+
   test "machines of one IPv6 network have four places together, and others have their own", %{
     vm: vm
   } do

@@ -82,10 +82,13 @@ defmodule HobDev.Push.PairingWords do
   `{:unknown_words, words}` names those that aren't in the list, as they were typed, so that a typing
   mistake is found before anything is sent.
   """
-  @spec parse(String.t()) ::
+  @spec parse(term()) ::
           {:ok, String.t()}
-          | {:error, {:unknown_words, [String.t(), ...]} | {:not_three_words, non_neg_integer()}}
-  def parse(text) do
+          | {:error,
+             :invalid_words
+             | {:unknown_words, [String.t(), ...]}
+             | {:not_three_words, non_neg_integer()}}
+  def parse(text) when is_binary(text) do
     typed = text |> String.replace_invalid() |> String.split(~r/[\s\-–—]+/u, trim: true)
     words = Enum.map(typed, &String.downcase/1)
 
@@ -95,4 +98,7 @@ defmodule HobDev.Push.PairingWords do
       {unknown, _words} -> {:error, {:unknown_words, unknown}}
     end
   end
+
+  # An exception would print them.
+  def parse(_not_text), do: {:error, :invalid_words}
 end

@@ -40,8 +40,8 @@ defmodule HobDev.Push do
   @typedoc """
   Why nothing was sent, or what became of it:
 
-  - `{:unknown_words, words}`, `{:not_three_words, count}`, `:invalid_label`, `:invalid_address`,
-    `{:not_private, address}`: the arguments. Nothing was sent, and no try was used.
+  - `{:unknown_words, words}`, `{:not_three_words, count}`, `:invalid_words`, `:invalid_label`,
+    `:invalid_address`, `{:not_private, address}`: the arguments. Nothing was sent, and no try was used.
   - `{:connect, reason}`: there was no connection. If it is `:closed` or `:econnreset`, the target may have no
     place left: it gives four to one address. One is free again a moment after a connection is closed.
   - `:wrong_key`: what answered isn't the target. Nothing was sent to it.
@@ -64,6 +64,7 @@ defmodule HobDev.Push do
   @type error ::
           {:unknown_words, [String.t()]}
           | {:not_three_words, non_neg_integer()}
+          | :invalid_words
           | :invalid_label
           | :invalid_address
           | {:not_private, term()}

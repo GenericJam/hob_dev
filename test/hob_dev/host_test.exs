@@ -492,6 +492,11 @@ defmodule HobDev.HostTest do
         assert Push.pair(address, words, identity, "laptop") == {:error, :invalid_address}
       end
 
+      for typed <- [String.split(words), String.to_charlist(words), nil] do
+        assert Push.pair({@localhost, 4040}, typed, identity, "laptop") ==
+                 {:error, :invalid_words}
+      end
+
       {reason, stacktrace} =
         try do
           Push.pair({@localhost, 4040}, words, {:ok, identity}, "laptop")

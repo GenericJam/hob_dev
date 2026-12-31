@@ -131,9 +131,9 @@ defmodule HobDev.Host.Connection do
 
   # Nothing more is expected of the caller. `:ssl` would wait five seconds for it to hang up, and thirty for
   # it to read.
-  defp begin_last_words({_timer, socket} = clock) do
+  defp begin_last_words({_timer, socket} = clock, time \\ @last_words) do
     stop_clock(clock)
-    start_clock(socket, @last_words)
+    start_clock(socket, time)
   end
 
   defp await_closed(socket, closed) do
@@ -163,7 +163,12 @@ defmodule HobDev.Host.Connection do
           else: [:pair_start]
 
       greet(tls, allowed, fingerprint, clock, context)
-      begin_last_words(clock)
+
+      # One that is trusted may have an answer on its way that has to be sent again.
+      if Trust.trusted?(context.trust_dir, fingerprint),
+        do: begin_last_words(clock, context.time_to_authenticate),
+        else: begin_last_words(clock)
+
       :ssl.close(tls)
     end
   end
@@ -229,14 +234,15 @@ defmodule HobDev.Host.Connection do
       }
 
       result = GenServer.call(context.host, {:pair, request}, :infinity)
-      begin_last_words(clock)
 
       case result do
         :ok ->
+          begin_last_words(clock, context.time_to_authenticate)
           proof = Srp.host_proof(key, exchange, proof)
           Protocol.send_message(tls, {:pair_reply, %{proof: proof}})
 
         {:error, refusal} ->
+          begin_last_words(clock)
           refuse(tls, refusal)
       end
     else

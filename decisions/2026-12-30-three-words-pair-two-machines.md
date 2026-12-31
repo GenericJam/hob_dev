@@ -93,10 +93,12 @@ proof is too. Values of 0 mod N are refused, as the key would be known with them
   - No program may repeat a pairing by itself. Each attempt needs a person who types the words. This holds
     for the Mix task that is to come.
 - **A refusal is a number, not text.** Whoever answers hasn't proved anything yet, and text of theirs in a
-  terminal could clear it or tell the person what to do. The client says in its own words what a number means.
+  terminal could clear it or tell the person what to do. The client turns the number into one of six reasons.
 - **A pairing can succeed at the target only.** If the connection ends right after the host compared the
-  proof, the host trusts the client and the client doesn't know it. Someone in the middle can cause that and
-  gains nothing by it, as the key is the client's. New words pair the two; `HobDev.Host.forget/2` undoes it.
+  proof, the host trusts the client and the client doesn't know it. A gap of several seconds in the network
+  can do that, which is why the host gives an accepted machine ten seconds and not one. Someone in the middle
+  can cause it too and gains nothing by it, as the key is the client's. New words pair the
+  two; `HobDev.Host.forget/2` undoes it.
 - **No question to allow the machine,** unlike mob_pair. There a code may be on screen for whoever looks at
   it. Here someone at the target opens a pairing and passes the words on: that is the consent.
 

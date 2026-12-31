@@ -50,6 +50,34 @@ defmodule HobDev.TestSupport.Probe do
     end
   end
 
+  @doc """
+  Pairs with a host in this VM, and takes the network away for `gap` milliseconds from just before the host
+  answers the proof. Returns what the client was told.
+  """
+  def pair_across_gap(host, gap) do
+    words = Host.open_pairing(host)
+    address = Host.address(host)
+    :ok = :sys.suspend(host)
+    pairing = Task.async(fn -> Push.pair(address, words, Identity.generate(), "laptop") end)
+    wait_for_proof(host)
+    link("down")
+    :ok = :sys.resume(host)
+    Process.sleep(gap)
+    link("up")
+    Task.await(pairing, 50_000)
+  end
+
+  defp wait_for_proof(host) do
+    {:messages, messages} = Process.info(host, :messages)
+
+    if not Enum.any?(messages, &match?({:"$gen_call", _from, {:pair, _request}}, &1)) do
+      Process.sleep(5)
+      wait_for_proof(host)
+    end
+  end
+
+  defp link(state), do: {"", 0} = System.cmd("ip", ["link", "set", "lo", state])
+
   @doc "What a caller from one address of this machine gets from another: a TLS answer, or nothing."
   def call_from(from, {address, port}) do
     options = [:binary, active: false, ip: from]
