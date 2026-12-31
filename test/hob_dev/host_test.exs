@@ -7,6 +7,7 @@ defmodule HobDev.HostTest do
   import ExUnit.CaptureLog
 
   alias HobDev.{Host, Push}
+  alias HobDev.Host.Connection
   alias HobDev.Push.{Address, Identity, PairingWords, Protocol, Srp, Version}
   alias HobDev.TestSupport.{Files, PushGenerators, Wire}
 
@@ -354,16 +355,41 @@ defmodule HobDev.HostTest do
       assert :sys.get_state(host).pairing.attempts_left == 5
     end
 
-    test "refuses a first value that would make the key known", %{dir: dir} do
+    test "has one exchange for each connection", %{dir: dir} do
+      host = start(dir)
+      words = Host.open_pairing(host)
+      identity = Identity.generate()
+      {:ok, tls} = Wire.connect(port(host), identity)
+      _proof = prepare(tls, words, identity)
+
+      {a, _private} = Srp.client_keys()
+      assert {:ok, {:failure, text}} = ask(tls, {:pair_start, %{a: a}}, :failure)
+      assert text =~ "unexpected"
+      assert :ssl.recv(tls, 0, 10_000) == {:error, :closed}
+    end
+
+    test "refuses a first value that would make the key known, before any arithmetic", %{dir: dir} do
       host = start(dir)
       _words = Host.open_pairing(host)
       {n, _g} = Srp.group()
+
+      # The verifier is what the arithmetic begins with.
+      %{pairing: pairing, connection: %{table: table}} = :sys.get_state(host)
+      test = self()
+      verifier = fn -> send(test, :arithmetic) && pairing.verifier.() end
+      Connection.publish(table, %{pairing | verifier: verifier})
 
       for a <- [<<0::2048>>, n] do
         {:ok, tls} = Wire.connect(port(host), Identity.generate())
         assert {:ok, {:failure, text}} = ask(tls, {:pair_start, %{a: a}}, :failure)
         assert text =~ "malformed"
       end
+
+      refute_received :arithmetic
+      {:ok, tls} = Wire.connect(port(host), Identity.generate())
+      {a, _private} = Srp.client_keys()
+      assert {:ok, {:pair_challenge, _}} = ask(tls, {:pair_start, %{a: a}}, :pair_challenge)
+      assert_received :arithmetic
     end
 
     # Someone who can answer in the target's place and call it in the client's. They need certificates of
@@ -691,20 +717,61 @@ defmodule HobDev.HostTest do
              :ok <- :inet.setopts(socket, sndbuf: 4096),
              :ok = meddle.(:stop_reading),
              :ok <- pile_up(tls, socket) do
-          closed = Port.monitor(socket)
-
           # `:ssl` closes it too, but five seconds later. A host that leaves it to that is always too
           # slow, and fails by the test's own time limit.
-          receive do
-            {:DOWN, ^closed, :port, _socket, _reason} -> :ok
-          after
-            clock + 3_000 -> :too_slow
-          end
+          {microseconds, _done} = :timer.tc(fn -> wait_until(fn -> places(host) == 0 end) end)
+          if microseconds > (clock + 3_000) * 1_000, do: :too_slow, else: :ok
         else
           _cut_off -> :too_slow
         end
       end)
     end
+
+    # `:ssl` alone would wait five seconds for it to hang up, and thirty for it to read.
+    test "has a second to hang up when it is turned away after the handshake", %{dir: dir} do
+      host = start(dir, time_to_authenticate: 60_000)
+      port = port(host)
+
+      for what <- [:rubbish, :wrong_proof, :wrong_proof_unread] do
+        in_time(fn ->
+          wait_until(fn -> places(host) == 0 end)
+          words = Host.open_pairing(host)
+          identity = Identity.generate()
+          {relay_port, meddle} = Wire.start_relay(port)
+          {:ok, tls} = Wire.connect(relay_port, identity)
+          [socket] = accepted(port)
+
+          message =
+            if what == :rubbish do
+              String.duplicate("rubbish", 10)
+            else
+              {:ok, frame} = Protocol.encode(prepare(tls, other_words(words), identity))
+              frame
+            end
+
+          :ok = :inet.setopts(socket, sndbuf: 4096)
+          :ok = meddle.(:stop_reading)
+
+          if what == :wrong_proof_unread do
+            # While the host is busy, so much is sent to the caller that the answer has to wait behind it.
+            :ok = :sys.suspend(host)
+            :ok = :ssl.send(tls, message)
+            wait_until(fn -> waiting_calls(host) == 1 end)
+            :ok = pile_up(tls, socket)
+            :ok = :sys.resume(host)
+          else
+            :ok = :ssl.send(tls, message)
+          end
+
+          {microseconds, _done} = :timer.tc(fn -> wait_until(fn -> places(host) == 0 end) end)
+          microseconds
+        end)
+      end
+    end
+
+    # On a busy machine a second may take longer. A host that always takes five fails by the test's own
+    # time limit.
+    defp in_time(measure), do: if(measure.() > 4_000_000, do: in_time(measure), else: :ok)
 
     test "leaves no crash in the log when it breaks off right after the handshake", %{dir: dir} do
       host = start(dir)

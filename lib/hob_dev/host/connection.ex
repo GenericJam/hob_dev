@@ -11,8 +11,8 @@ defmodule HobDev.Host.Connection do
   one that sends a byte at a time, and one that never reads.
 
   A caller from an address this host has nothing to do with is hung up on before a byte is read, and so is
-  one whose address has four places already. So one machine can't take them all. One that claims
-  several addresses can.
+  one whose address has four places already (`HobDev.Push.Address.machine/1`). So one machine can't take them
+  all. One that claims several addresses can.
   """
 
   alias HobDev.Host.{Pairing, Trust}
@@ -104,8 +104,9 @@ defmodule HobDev.Host.Connection do
   defp place?(socket, %{table: table} = context) do
     with {:ok, {address, _port}} <- :inet.peername(socket),
          true <- Address.caller?(address, context.address) do
-      :ets.insert(table, {self(), address})
-      place? = :ets.select_count(table, [{{:_, address}, [], [true]}]) <= @per_address
+      machine = Address.machine(address)
+      :ets.insert(table, {self(), machine})
+      place? = :ets.select_count(table, [{{:_, machine}, [], [true]}]) <= @per_address
       if not place?, do: give_back(table, self())
       place?
     else
@@ -115,10 +116,24 @@ defmodule HobDev.Host.Connection do
 
   defp serve(socket, context) do
     closed = Port.monitor(socket)
-    {:ok, clock} = :timer.apply_after(context.time_to_authenticate, fn -> cut_off(socket) end)
+    clock = start_clock(socket, context.time_to_authenticate)
     authenticate(socket, clock, context)
-    :timer.cancel(clock)
+    stop_clock(clock)
     await_closed(socket, closed)
+  end
+
+  defp start_clock(socket, time) do
+    {:ok, timer} = :timer.apply_after(time, fn -> cut_off(socket) end)
+    {timer, socket}
+  end
+
+  defp stop_clock({timer, _socket}), do: :timer.cancel(timer)
+
+  # Nothing more is expected of the caller. `:ssl` would wait five seconds for it to hang up, and thirty for
+  # it to read.
+  defp begin_last_words({_timer, socket} = clock) do
+    stop_clock(clock)
+    start_clock(socket, @last_words)
   end
 
   defp await_closed(socket, closed) do
@@ -148,6 +163,7 @@ defmodule HobDev.Host.Connection do
           else: [:pair_start]
 
       greet(tls, allowed, fingerprint, clock, context)
+      begin_last_words(clock)
       :ssl.close(tls)
     end
   end
@@ -176,9 +192,13 @@ defmodule HobDev.Host.Connection do
         check_version(tls, version, fingerprint, clock, context)
 
       {:ok, {:pair_start, %{a: a}}} ->
-        case open_pairing(context) do
-          nil -> refuse(tls, :no_pairing)
-          pairing -> pair(tls, a, pairing, fingerprint, clock, context)
+        pairing = open_pairing(context)
+
+        cond do
+          pairing == nil -> refuse(tls, :no_pairing)
+          # Before the arithmetic, which takes milliseconds.
+          not Srp.public?(a) -> explain(tls, {:malformed, :pair_start})
+          true -> pair(tls, a, pairing, fingerprint, clock, context)
         end
 
       {:error, reason} ->
@@ -196,7 +216,7 @@ defmodule HobDev.Host.Connection do
            Protocol.recv_message(tls, [:pair_proof], :infinity) do
       # The host may be busy for longer than the clock allows. Cut off now, the caller would be told
       # nothing and could be trusted all the same.
-      :timer.cancel(clock)
+      stop_clock(clock)
       exchange = %{host: context.identity.fingerprint, client: fingerprint, a: a, b: b}
       expected = Srp.client_proof(key, exchange, label)
 
@@ -208,7 +228,10 @@ defmodule HobDev.Host.Connection do
         label: label
       }
 
-      case GenServer.call(context.host, {:pair, request}, :infinity) do
+      result = GenServer.call(context.host, {:pair, request}, :infinity)
+      begin_last_words(clock)
+
+      case result do
         :ok ->
           proof = Srp.host_proof(key, exchange, proof)
           Protocol.send_message(tls, {:pair_reply, %{proof: proof}})
@@ -227,7 +250,7 @@ defmodule HobDev.Host.Connection do
   defp check_version(tls, version, fingerprint, clock, context) do
     case Version.check(context.version, version) do
       {:ok, notes} ->
-        :timer.cancel(clock)
+        stop_clock(clock)
 
         with :ok <- Protocol.send_message(tls, {:hello_reply, %{accepted?: true, texts: notes}}),
              do: answer(tls, fingerprint, context.host)

@@ -135,6 +135,13 @@ defmodule HobDev.Push.Srp do
     end
   end
 
+  @doc """
+  Whether a public value of the other side may be used. It is quick, and everything else here isn't: a host
+  asks this first.
+  """
+  @spec public?(binary()) :: boolean()
+  def public?(value), do: check_public(value, @n) == :ok
+
   # Of the right length and between 1 and N - 1, so that it isn't 0 mod N.
   defp check_public(value, n) do
     if byte_size(value) == byte_size(n) and value < n and value != pad(<<>>, n),

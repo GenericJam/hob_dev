@@ -7,7 +7,8 @@ defmodule HobDev.Push.PairingWords do
   what `HobDev.Push.Srp` is for. Each guess then has to be tried on the target, which takes five.
 
   No two words begin with the same three letters, so a slip of the finger seldom makes another word of the
-  list. Words that sound like others, and unpleasant ones, are left out.
+  list. No two differ in only one letter, or in only one sound as Americans say them, as far as CMU's
+  pronouncing dictionary knows. Unpleasant words are left out.
   """
 
   # Chosen from the 2048 English words of BIP-39 (https://github.com/bitcoin/bips, bip-0039), which come
@@ -30,34 +31,35 @@ defmodule HobDev.Push.PairingWords do
   # OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
   # CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   @words ~w(
-    acid actor adapt airport alarm anchor angle animal ankle antenna apple april arch arrow artist
-    athlete atom autumn avocado axis baby bacon badge ball bamboo banana barrel battle beauty belt
-    bench bicycle bike biology bird black blouse blue boat bonus book bottom bounce brain breeze
-    brick broom bubble buffalo bulb bundle burger cabin cactus cake calm camp canal captain card
-    castle catalog cave celery chair chef chicken chunk cinnamon circle city clay cliff clock
-    cluster coach coconut code coffee coil column comic concert copper corn cotton cousin coyote
-    crane cream crystal cube cupboard curve cushion cycle dance dawn dentist desert diamond dice
-    diet dinner dolphin donkey door drama dress drive drum duck dune eagle early echo ecology edge
-    eight elbow element energy engine envelope episode eyebrow fall farm fashion fence festival
-    field film finger fire fish flag flight flock fluid foot forest frame friend frost fruit
-    furnace gadget galaxy game garage genius giant gift giggle ginger giraffe glass globe goat
-    gold goose gown grain green grid grocery guitar half hammer happy hawk heart hedgehog helmet
-    hero hill hobby holiday honey horse hotel icon idea inch iron island item ivory jacket jaguar
-    jazz jeans jelly jewel join joke journey judge juice jump jungle kangaroo ketchup kingdom kite
-    kiwi knee ladder lake lamp laptop laundry lava lawn leaf lemon leopard letter library lift
-    limb lion little lobster lock logic loop lounge luggage lunch lyrics machine magnet mango
-    maple marble mask math meadow mechanic melody menu milk mirror month moon motor mouse movie
-    muffin museum napkin neck nest noodle novel ocean october office olive olympic onion opera
-    orange orbit orchard organ ostrich oval oven oxygen oyster paddle page palm panda paper park
-    path pelican pencil pepper phone piano picnic pigeon pilot pipe pizza plate plug poem pond
-    pool potato powder prize pudding pumpkin pupil purse puzzle pyramid quarter quiz rabbit
-    raccoon radio rail raven recipe ribbon rice river robot rocket roof runway salad sand sausage
-    school screen season shadow shell ship shoe shrimp shuffle silver skate sketch skirt sleep
-    slice smile snap snow soap sock song soup spice spoon spring square stadium stone street
-    subway sugar suit summer sunset table tank tape taxi tennis thunder ticket tiger timber tissue
-    toast tomato tool topic torch town traffic tree trophy truck tube tunnel turtle twin umbrella
-    vacuum valley video village violin visa volcano voyage wagon wall water west wheat window wire
-    yard yellow zebra zone
+    acid actor adapt airport alarm album alien anchor angle animal antenna apple april arch
+    armor arrow artist athlete atom avocado axis baby bacon badge ball bamboo banana barrel
+    basket beauty belt bench bicycle biology bird black blouse blue bonus book border bottom
+    bounce brain breeze brick broom brush bubble buffalo bulb bundle burger butter cabin cactus
+    cake camp canal captain card castle catalog celery cereal chair chef chicken chunk cinnamon
+    circle city clay cliff clock cluster coach coconut coffee coil column comic concert copper
+    corn cotton cousin coyote cradle cream cricket cruise crystal cube cupboard curve cushion
+    dance decade dentist desert diamond dice diet digital dinner doctor dolphin donkey door
+    drama dress drive drum duck dune eagle early ecology edge eight elbow element energy engine
+    envelope episode eyebrow family farm fashion father fence festival field film finger fire
+    fish flag flight flower fluid foot forest fossil frame friend frost fruit furnace gadget
+    galaxy game garage genius giant gift giggle giraffe glass globe goat gold goose gorilla gown
+    grape green grid grocery guitar half hammer happy harbor hawk heart hedgehog helmet hero
+    hill hobby holiday honey horse hospital hotel icon idea inch insect island ivory jacket
+    jaguar jazz jeans jelly jewel join joke journey judge jump jungle kangaroo ketchup kidney
+    kingdom kitchen kiwi knee ladder language laptop laundry lava lawn leaf lemon leopard letter
+    library limb lion liquid little lizard lobster logic loop lounge luggage lunch lyrics
+    machine magnet mango maple marble mask math meadow mechanic medal melody menu milk mirror
+    month morning mosquito motor mouse movie muffin museum napkin nature neck nest noodle novel
+    number object ocean october office olive olympic onion opera orange orbit orchard organ
+    ostrich outdoor oval oven oxygen oyster paddle page palm panda paper park peanut pelican
+    pencil phone piano picnic pigeon pilot pioneer pipe pizza plate plug poem pond potato powder
+    prize pudding pumpkin pupil purse puzzle pyramid quarter quiz rabbit raccoon radio rail
+    raven recipe ribbon river rocket roof runway salad sand sausage school scorpion screen
+    season shadow ship shoe shrimp shuffle silver sister skate sketch sleep slice smile snap
+    snow sock song spider spoon spring square stadium stone street student subway sugar suit
+    summer sunset symbol table tank tape taxi tennis thunder ticket tiger timber tissue toast
+    tomato topic torch traffic tree trophy truck tunnel turtle twin umbrella vacuum valley video
+    village violin visa volcano voyage wagon walnut water wheat window yellow zebra
   )
 
   @by_number @words |> Enum.with_index() |> Map.new(fn {word, number} -> {number, word} end)
@@ -75,7 +77,7 @@ defmodule HobDev.Push.PairingWords do
   end
 
   @doc """
-  Reads what a person typed: three words in any case, with spaces or hyphens around them.
+  Reads what a person typed: three words in any case, with spaces, hyphens or dashes around them.
 
   `{:unknown_words, words}` names those that aren't in the list, as they were typed, so that a typing
   mistake is found before anything is sent.
@@ -84,7 +86,7 @@ defmodule HobDev.Push.PairingWords do
           {:ok, String.t()}
           | {:error, {:unknown_words, [String.t(), ...]} | {:not_three_words, non_neg_integer()}}
   def parse(text) do
-    typed = text |> String.replace_invalid() |> String.split(~r/[\s\-]+/u, trim: true)
+    typed = text |> String.replace_invalid() |> String.split(~r/[\s\-–—]+/u, trim: true)
     words = Enum.map(typed, &String.downcase/1)
 
     case {Enum.reject(typed, &(String.downcase(&1) in @known)), words} do

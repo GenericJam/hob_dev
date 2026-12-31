@@ -6,9 +6,13 @@ defmodule HobDev.Push.PairingWordsTest do
 
   defp three_words, do: list_of(member_of(PairingWords.all()), length: 3)
 
-  # As people type: any case, any spaces and hyphens, also around the words.
+  # As people type: any case, any spaces, hyphens and dashes, also around the words.
   defp typed(words) do
-    gap = map(list_of(member_of([" ", "-", "\t", "\n", "\u00A0"]), min_length: 1), &Enum.join/1)
+    gap =
+      map(
+        list_of(member_of([" ", "-", "–", "—", "\t", "\n", "\u00A0"]), min_length: 1),
+        &Enum.join/1
+      )
 
     gen all(
           gaps <- list_of(gap, length: 4),
@@ -30,6 +34,20 @@ defmodule HobDev.Push.PairingWordsTest do
     assert Enum.count(words) == 400
     assert Enum.all?(words, &(&1 =~ ~r/\A[a-z]{4,8}\z/))
     assert words |> Enum.uniq_by(&String.slice(&1, 0, 3)) |> Enum.count() == 400
+  end
+
+  # So that one read out or typed with a slip isn't another.
+  test "no two words differ in one letter" do
+    without_one = fn word ->
+      for at <- 0..(String.length(word) - 1), do: {at, String.replace_at(word, at, "")}
+    end
+
+    words = PairingWords.all()
+    changed = for word <- words, shape <- without_one.(word), do: shape
+    assert Enum.uniq(changed) == changed
+
+    dropped = for word <- words, {_at, shorter} <- without_one.(word), do: shorter
+    assert MapSet.disjoint?(MapSet.new(dropped), MapSet.new(words))
   end
 
   property "words are read however they are typed" do

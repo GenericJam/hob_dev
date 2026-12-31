@@ -60,6 +60,23 @@ defmodule HobDev.TestSupport.Probe do
     end
   end
 
+  @doc "Opens silent connections from each of the addresses, which stay as long as this VM."
+  def hold_from(addresses, {address, port}) do
+    for from <- addresses do
+      spawn(fn ->
+        {:ok, _socket} = :gen_tcp.connect(address, port, [active: false, ip: from], 10_000)
+        Process.sleep(:infinity)
+      end)
+    end
+  end
+
+  @doc "How many places of a host in this VM are taken."
+  def places(host) do
+    %{connection: %{table: table}} = :sys.get_state(host)
+    # The other row is the pairing.
+    :ets.info(table, :size) - 1
+  end
+
   @doc "Writes everything this VM logs to a file, in Erlang's own format."
   def log_to(path) do
     :ok = :logger.remove_handler(:default)

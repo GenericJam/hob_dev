@@ -27,9 +27,13 @@ The first version worked on one machine only and had a pairing code of 126 chara
 
 - Loopback stays the default. For other machines the caller names an address at each start, or says
   `:network` if the machine has only one that fits. Nothing remembers it.
-- It has to be a private address, and one this machine has: 10/8, 172.16/12, 192.168/16, 169.254/16,
-  100.64/10 for VPNs such as Tailscale, or fc00::/7 for IPv6. A public address or "all addresses" is an
-  error, in the code and not only by default. What the system bound is compared with what was asked.
+- It has to be a private address, and one this machine has: 10/8, 172.16/12, 192.168/16, 169.254/16, or
+  fc00::/7 for IPv6. A public address or "all addresses" is an error, in the code and not only by default.
+  What the system bound is compared with what was asked.
+- **100.64/10 has to be named.** Tailscale uses it, and so do internet providers, for many customers behind
+  one public address (RFC 6598). There the other machines are strangers, and a program can't tell which it
+  is. So `:network` never takes such an address, and only a host that listens on one serves callers from
+  there. Whoever names one has to know that it is the VPN's.
 - IPv6's link-local addresses (fe80::) are left out. They are only complete with the number of a network
   interface, which is another one on each machine.
 - If several fit, as with a VPN or with containers, they are named and one has to be chosen. Picking
@@ -40,13 +44,16 @@ The first version worked on one machine only and had a pairing code of 126 chara
 - The target shows three words, `ivory-tunnel-goat`. A person types them on the development machine, with
   the target's address. Case, spaces and hyphens don't matter.
 - They come from a list of 400, chosen from BIP-39's English words (MIT; the notice is in the file). No
-  two begin with the same three letters. Words that sound like others, and unpleasant ones, are left out.
+  two begin with the same three letters, and no two differ in only one letter or one sound. The sounds were
+  compared once, with CMU's pronouncing dictionary, which is American English. Unpleasant words are left out.
 - That is 64,000,000 combinations, each as likely as any other. With five tries a stranger has one chance in
   12,800,000 for each pairing that is opened.
 - **On one machine this is weaker than the code it replaces.** That one had 128 random bits and the target's
   fingerprint, so a false target on loopback was found out before the client said anything. Now another
   user of the machine who answers on that port gets one guess for each attempt, and the label. It is
   the price of having one way to pair. Machines that are paired are as safe as before.
+- **No program may open a pairing by itself** after one failed or ran out: each gives strangers five more
+  tries. A person at the target asks for it.
 - A word that isn't in the list is named before anything is sent, and costs no try.
 
 ### SRP-6a, because three words can be guessed
@@ -102,16 +109,27 @@ again:
   certificate is shown to every caller.
 - **Places.** 16 sockets at most, now with four at most for one address, so one machine can't hold them
   all. A machine that takes four addresses can, and on a network that is easy. Then nobody gets in, for as
-  long as it goes on. The clock of ten seconds makes it come back for each place, no more.
+  long as it goes on. The clock of ten seconds makes it come back for each place, no more, and a caller that
+  was refused has one second to hang up.
+- **IPv6 places are counted by /64,** as one machine can take any number of addresses in its own. The price:
+  all machines of that network share four places, so one of them can keep its neighbours out with four
+  connections. It could before with sixteen. Machines of other networks still get in.
 - **The same address is no proof of being the same machine.** Whoever takes a trusted machine's address can
   use up its four places. Everything that matters is decided by keys.
 - **It can spoil every pairing** by sending five wrong proofs, or by standing in the middle. The person sees
   that it failed and has to try again, or do without that network.
-- **Work.** One caller costs a TLS handshake, about 1 ms for SRP while a pairing is open, and up to about
-  77 KiB. That is in the VM the app runs in. With 16 places it is bounded, though not free.
+- **Work.** A caller costs a TLS handshake and up to about 77 KiB. While a pairing is open it can also start
+  an exchange, one for each connection, which costs a few ms for SRP: 0.7 to 4 ms were measured on an
+  i9-12900HK, more when it was busy. It can end there, so it uses up no try and the pairing stays open. A
+  first value that can't be right is refused before that work. Only the places and the clock bound this.
+  Four callers from one address that connected again and again got 575 exchanges a second and kept about
+  three cores busy, in a VM that had four. Without a pairing open the handshakes alone did the same. It is
+  the VM the app runs in, so such a machine can make the app slow.
 - **The log.** `:ssl` wrote a notice for each failed handshake, so anyone could have filled a disk. Only
   errors are written now, which a stranger's bytes don't cause. It also means that the host keeps no record
   of who tried.
+- **Another program on Windows** could once listen on the same port and take the callers. The host asks for
+  the port alone (`exclusiveaddruse`). That is from OTP's documentation and wasn't tried.
 - **Callers from outside the private ranges** are hung up on before TLS. That keeps the internet out unless
   something passes it on under a private address: a router set up to forward the port, a proxy, a VPN
   gateway. It is a second line. The first is that nothing gets in without the words or a trusted key.

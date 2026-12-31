@@ -48,7 +48,8 @@ defmodule HobDev.Host do
     checked. On Windows none of these rights are checked.
   - `:ip`: the address to listen on, `{127, 0, 0, 1}` if not given. For other machines, one of this
     machine's private addresses, or `:network` if it has only one. It has to be asked for at each start, and
-    nothing remembers it.
+    nothing remembers it. An address in 100.64.0.0/10, as Tailscale gives, has to be named: internet providers
+    use these too, and there the others are strangers.
   - `:port`: the port; any free one if not given.
   - `:native`: the native library the app on this machine was built with.
   - `:time_to_authenticate`: how long a caller has to show that it is trusted, in milliseconds.
@@ -65,6 +66,9 @@ defmodule HobDev.Host do
 
   Whoever has the words and can reach this machine can run code on it, so they are for the person at the
   screen. A pairing that was open is over.
+
+  Call this only when that person asks for it, never by itself after a pairing failed or ran out: each
+  pairing gives strangers five more tries.
   """
   @spec open_pairing(GenServer.server()) :: String.t()
   def open_pairing(host), do: GenServer.call(host, :open_pairing)
@@ -136,7 +140,10 @@ defmodule HobDev.Host do
       backlog: 128,
       active: false,
       nodelay: true,
+      # For Unix, where a port stays taken for a while after a host has stopped.
       reuseaddr: true,
+      # For Windows, where another program could otherwise take the port as well.
+      exclusiveaddruse: true,
       send_timeout: @send_timeout,
       send_timeout_close: true
     ]

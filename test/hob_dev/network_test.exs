@@ -12,6 +12,7 @@ defmodule HobDev.NetworkTest do
 
   @lan {192, 168, 77, 1}
   @ula {0xFD00, 0x77, 0, 0, 0, 0, 0, 1}
+  @shared {100, 101, 102, 103}
   @public {203, 0, 113, 5}
 
   setup do
@@ -64,22 +65,54 @@ defmodule HobDev.NetworkTest do
 
   test "of several private addresses one has to be chosen", %{vm: vm} do
     add(vm, "100.101.102.103/32")
+    host = Target.start_host(vm, ip: :network)
+    assert {@lan, _port} = Target.call(vm, Host, :address, [host])
+
     add(vm, "fd00:77::1/64", ["nodad"])
-    several = [@lan, {100, 101, 102, 103}, @ula]
+    several = [@lan, @shared, @ula]
     assert {:choose_address, named} = start_error(vm, :network)
     assert Enum.sort(named) == Enum.sort(several)
 
     for ip <- several, do: push(vm, Target.start_host(vm, ip: ip))
   end
 
+  test "machines of one IPv6 network have four places together, and others have their own", %{
+    vm: vm
+  } do
+    add(vm, "fd00:77::1/64", ["nodad"])
+    add(vm, "fd00:78::1/64", ["nodad"])
+    neighbours = for last <- 0x10..0x14, do: put_elem(@ula, 7, last)
+    for last <- 10..14, do: add(vm, "fd00:77::#{last}/64", ["nodad"])
+
+    host = Target.start_host(vm, ip: @ula, time_to_authenticate: 60_000)
+    address = Target.call(vm, Host, :address, [host])
+    {holding, [fifth]} = Enum.split(neighbours, 4)
+    Target.call(vm, Probe, :hold_from, [holding, address])
+    wait_until(fn -> Target.call(vm, Probe, :places, [host]) == 4 end)
+
+    assert {:error, reason} = Target.call(vm, Probe, :call_from, [fifth, address])
+    assert reason in [:closed, :econnreset, :einval]
+    elsewhere = put_elem(@ula, 1, 0x78)
+    assert {:ok, <<21, _::binary>>} = Target.call(vm, Probe, :call_from, [elsewhere, address])
+  end
+
+  defp wait_until(condition) do
+    if not condition.() do
+      Process.sleep(5)
+      wait_until(condition)
+    end
+  end
+
   test "a caller from the internet is hung up on before TLS", %{vm: vm} do
+    add(vm, "100.101.102.103/32")
     host = Target.start_host(vm, ip: @lan)
     address = Target.call(vm, Host, :address, [host])
 
     # An alert, so TLS was reached.
     assert {:ok, <<21, _alert::binary>>} = Target.call(vm, Probe, :call_from, [@lan, address])
 
-    for from <- [@public, {127, 0, 0, 1}] do
+    # An internet provider's customers may be at the shared one.
+    for from <- [@public, @shared, {127, 0, 0, 1}] do
       assert {:error, reason} = Target.call(vm, Probe, :call_from, [from, address])
       assert reason in [:closed, :econnreset, :einval]
     end

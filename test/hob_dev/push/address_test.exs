@@ -10,9 +10,9 @@ defmodule HobDev.Push.AddressTest do
     {{172, 16, 0, 0}, 12},
     {{192, 168, 0, 0}, 16},
     {{169, 254, 0, 0}, 16},
-    {{100, 64, 0, 0}, 10},
     {{0xFC00, 0, 0, 0, 0, 0, 0, 0}, 7}
   ]
+  @shared [{{100, 64, 0, 0}, 10}]
   @loopback [{{127, 0, 0, 0}, 8}, {{0, 0, 0, 0, 0, 0, 0, 1}, 128}]
 
   defp bits({a, b, c, d}), do: <<a, b, c, d>>
@@ -42,7 +42,8 @@ defmodule HobDev.Push.AddressTest do
     near4 =
       gen(
         all(
-          {{a, b, _, _}, _length} <- member_of(Enum.take(@private, 5) ++ [{{127, 0, 0, 0}, 8}]),
+          {{a, b, _, _}, _length} <-
+            member_of(Enum.take(@private, 4) ++ @shared ++ [{{127, 0, 0, 0}, 8}]),
           da <- integer(-1..1),
           db <- integer(-65..65),
           c <- byte(),
@@ -55,12 +56,13 @@ defmodule HobDev.Push.AddressTest do
     one_of([any4, near4, any6, near6])
   end
 
-  property "an address is private or loopback exactly if it is in one of the ranges" do
+  property "an address is of a kind exactly if it is in one of its ranges" do
     check all(address <- address(), max_runs: 1000) do
       expected =
         cond do
           in?(address, @loopback) -> :loopback
           in?(address, @private) -> :private
+          in?(address, @shared) -> :shared
           true -> :other
         end
 
@@ -96,44 +98,63 @@ defmodule HobDev.Push.AddressTest do
         {:loopback, _} ->
           assert Address.to_listen_on(wanted, own) == {:ok, wanted}
 
-        {:private, true} ->
-          assert Address.to_listen_on(wanted, own) == {:ok, wanted}
-
-        {:private, false} ->
-          assert Address.to_listen_on(wanted, own) == {:error, {:not_this_machine, wanted}}
-
         {:other, _} ->
           assert Address.to_listen_on(wanted, own) == {:error, {:not_private, wanted}}
+
+        {_network, true} ->
+          assert Address.to_listen_on(wanted, own) == {:ok, wanted}
+
+        {_network, false} ->
+          assert Address.to_listen_on(wanted, own) == {:error, {:not_this_machine, wanted}}
       end
     end
   end
 
-  property "the machine's own is taken only if exactly one fits" do
+  property "the machine's own is taken only if exactly one private one fits, and never a shared one" do
     check all(own <- list_of(address())) do
-      case own |> Enum.filter(&in?(&1, @private)) |> Enum.uniq() do
-        [] ->
-          assert Address.to_listen_on(:network, own) == {:error, :no_private_address}
+      [private, shared] =
+        for ranges <- [@private, @shared],
+            do: own |> Enum.filter(&in?(&1, ranges)) |> Enum.uniq()
 
-        [one] ->
-          assert Address.to_listen_on(:network, own) == {:ok, one}
+      expected =
+        case {private, shared} do
+          {[one], _shared} -> {:ok, one}
+          {[], []} -> {:error, :no_private_address}
+          _several -> {:error, {:choose_address, Enum.sort(private ++ shared)}}
+        end
 
-        several ->
-          assert {:error, {:choose_address, ^several}} =
-                   sorted(Address.to_listen_on(:network, own), several)
-      end
+      assert Address.to_listen_on(:network, own) == expected
     end
   end
 
-  defp sorted({:error, {:choose_address, named}}, several) do
-    assert named == Enum.sort(several)
-    {:error, {:choose_address, several}}
+  test "a shared address is named, not taken, also if it is the only one" do
+    tailscale = {100, 101, 102, 103}
+    assert Address.to_listen_on(:network, [tailscale]) == {:error, {:choose_address, [tailscale]}}
+    assert Address.to_listen_on(tailscale, [tailscale]) == {:ok, tailscale}
+    refute Address.caller?(tailscale, {192, 168, 1, 2})
+    refute Address.caller?({192, 168, 1, 2}, tailscale)
+    assert Address.caller?({100, 64, 0, 1}, tailscale)
   end
+
+  property "one machine is one IPv4 address or one IPv6 network of 64 bits" do
+    check all(one <- address(), bits <- integer(0..128), rest <- binary(length: 16)) do
+      <<start::bitstring-size(^bits), _::bitstring>> = <<bits(one)::binary, 0::128>>
+      size = bit_size(bits(one))
+      <<other::bitstring-size(^size), _::bitstring>> = <<start::bitstring, rest::binary>>
+      same_bits = if size == 32, do: 32, else: 64
+
+      assert Address.machine(one) == Address.machine(address_of(other)) ==
+               (binary_part_bits(bits(one), same_bits) == binary_part_bits(other, same_bits))
+    end
+  end
+
+  defp address_of(<<a, b, c, d>>), do: {a, b, c, d}
+  defp address_of(bits), do: List.to_tuple(for <<part::16 <- bits>>, do: part)
 
   property "a caller has to be on the same kind of network, and never on the internet" do
     check all(caller <- address(), own <- address()) do
       assert Address.caller?(caller, own) ==
-               ((in?(caller, @private) and in?(own, @private)) or
-                  (in?(caller, @loopback) and in?(own, @loopback)))
+               Enum.any?([@private, @shared, @loopback], &(in?(caller, &1) and in?(own, &1)))
     end
   end
 
