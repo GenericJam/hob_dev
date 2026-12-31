@@ -39,7 +39,10 @@ defmodule HobDev.Push.PairingWordsTest do
   # So that one read out or typed with a slip isn't another.
   test "no two words differ in one letter" do
     without_one = fn word ->
-      for at <- 0..(String.length(word) - 1), do: {at, String.replace_at(word, at, "")}
+      letters = String.graphemes(word)
+
+      for {_letter, at} <- Enum.with_index(letters),
+          do: {at, letters |> List.delete_at(at) |> Enum.join()}
     end
 
     words = PairingWords.all()

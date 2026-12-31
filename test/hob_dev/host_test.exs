@@ -753,11 +753,15 @@ defmodule HobDev.HostTest do
           :ok = meddle.(:stop_reading)
 
           if what == :wrong_proof_unread do
-            # While the host is busy, so much is sent to the caller that the answer has to wait behind it.
+            # While the host is busy, `:ssl` gets stuck sending something the caller doesn't read. The
+            # answer has to wait behind that. With this setting it takes little to get there.
+            :ok = :inet.setopts(socket, high_watermark: 1)
             :ok = :sys.suspend(host)
             :ok = :ssl.send(tls, message)
             wait_until(fn -> waiting_calls(host) == 1 end)
             :ok = pile_up(tls, socket)
+            for _nth <- 1..100, do: :ok = :ssl.update_keys(tls, :read_write)
+            wait_until(&stuck_sending?/0)
             :ok = :sys.resume(host)
           else
             :ok = :ssl.send(tls, message)
@@ -1126,6 +1130,21 @@ defmodule HobDev.HostTest do
       {:queue_size, _waiting} -> :ok
       nil -> :closed
     end
+  end
+
+  # Whether a process waits for a socket to take what it sends. The system's buffers still take a little now
+  # and then until they are full, so a moment isn't enough.
+  defp stuck_sending? do
+    sending = fn pids ->
+      Enum.filter(
+        pids,
+        &match?({_, {:prim_inet, :send, _}}, Process.info(&1, :current_function))
+      )
+    end
+
+    before = sending.(Process.list())
+    Process.sleep(1_000)
+    sending.(before) != []
   end
 
   # What the host says before it hangs up, an alert or an explanation, isn't the point.
