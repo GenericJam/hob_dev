@@ -16,6 +16,8 @@ jobs:
   ci:
     name: mix ci
     runs-on: ubuntu-latest
+    # It takes about seven. A hang would last six hours otherwise.
+    timeout-minutes: 20
     env:
       MIX_ENV: test
       # Fails where the tests that need a network of their own would be skipped.

@@ -144,10 +144,16 @@ defmodule HobDev.TestSupport.ScratchApp do
 
   @doc "Runs a Mix task in the project to its end. Returns what it said and its exit status."
   def mix(app, args, more_env \\ []) do
-    [program | arguments] = command(args)
     File.mkdir_p!(app.home)
-    env = env(app) ++ more_env
-    System.cmd(program, arguments, cd: app.root, env: env, stderr_to_stdout: true)
+
+    # A question from Mix would wait for an answer for ever, and ExUnit has no time limit for `setup_all`.
+    without_input = ["-c", ~s(exec "$@" < /dev/null), "sh" | command(args)]
+
+    System.cmd("sh", without_input,
+      cd: app.root,
+      env: env(app) ++ more_env,
+      stderr_to_stdout: true
+    )
   end
 
   @doc "The program and arguments that run a Mix task with the Elixir that runs this."
@@ -160,7 +166,9 @@ defmodule HobDev.TestSupport.ScratchApp do
     xdg = for {"XDG_" <> _rest = name, _value} <- System.get_env(), do: {name, nil}
     tmp = Path.join(app.home, "tmp")
     File.mkdir_p!(tmp)
-    [{"MIX_ENV", "dev"}, {"HOME", app.home}, {"TMPDIR", tmp} | xdg]
+    # Hex is there, and in the user's home as a rule. Without it Mix asks whether to install it.
+    archives = {"MIX_ARCHIVES", Mix.path_for(:archives)}
+    [{"MIX_ENV", "dev"}, {"HOME", app.home}, {"TMPDIR", tmp}, archives | xdg]
   end
 
   @doc """
