@@ -42,6 +42,8 @@ defmodule HobDev.Push do
 
   - `{:unknown_words, words}`, `{:not_three_words, count}`, `:invalid_label`, `{:not_private, address}`: the
     arguments. Nothing was sent, and no try was used.
+  - `{:connect, reason}`: there was no connection. If it is `:closed` or `:econnreset`, the target may have no
+    place left: it gives four to one address. One is free again a moment after a connection is closed.
   - `:wrong_key`: what answered isn't the target. Nothing was sent to it.
   - `:not_trusted`: the target hung up without an answer. It doesn't trust this machine's key, or its
     pairing has closed.

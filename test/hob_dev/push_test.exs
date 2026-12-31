@@ -510,7 +510,7 @@ defmodule HobDev.PushTest do
     # The state is in it.
     assert text =~ "no_such_question"
     assert text =~ connection.identity.fingerprint
-    assert text =~ pairing.salt |> :binary.bin_to_list() |> Enum.join(",")
+    assert text =~ "closes_at=>#{pairing.closes_at}"
     refute text =~ words
 
     %{"key" => key} = JSON.decode!(File.read!(Path.join(dir, "identity.json")))

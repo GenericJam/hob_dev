@@ -1,0 +1,122 @@
+# Three words pair two machines on one network
+
+- Date: 2026-12-30
+- Status: accepted
+- Answers the open question in `2026-12-30-pushing-to-other-machines.md`: how a target decides whom to
+  trust, once the two are on different machines. What that record says about pairing, listening and
+  strangers is replaced by this one. The rest of it holds.
+
+## Context
+
+The target runs the code it is sent. A machine that is trusted can run anything there as the user the host
+runs as, and can take the host down. So everything here is about who gets that far.
+
+The first version worked on one machine only and had a pairing code of 126 characters, to be copied.
+
+**Decided by Kevin:**
+
+- The code has to be easy to type. Something like three combined words is enough.
+- The two machines are on the same network.
+
+**Chosen from that by the hob_dev agents**, and written on
+[issue 5](https://github.com/GenericJam/hob_dev/issues/5) for him to object to: everything below.
+
+## Decision
+
+### The target listens, on a private address, when asked to
+
+- Loopback stays the default. For other machines the caller names an address at each start, or says
+  `:network` if the machine has only one that fits. Nothing remembers it.
+- It has to be a private address, and one this machine has: 10/8, 172.16/12, 192.168/16, 169.254/16,
+  100.64/10 for VPNs such as Tailscale, or fc00::/7 for IPv6. A public address or "all addresses" is an
+  error, in the code and not only by default. What the system bound is compared with what was asked.
+- IPv6's link-local addresses (fe80::) are left out. They are only complete with the number of a network
+  interface, which is another one on each machine.
+- If several fit, as with a VPN or with containers, they are named and one has to be chosen. Picking
+  one could mean listening on a network nobody thought of.
+
+### Three words
+
+- The target shows three words, `ivory-tunnel-goat`. A person types them on the development machine, with
+  the target's address. Case, spaces and hyphens don't matter.
+- They come from a list of 400, chosen from BIP-39's English words (MIT; the notice is in the file). No
+  two begin with the same three letters. Words that sound like others, and unpleasant ones, are left out.
+- That is 64,000,000 combinations, each as likely as any other. With five tries a stranger has one chance in
+  12,800,000 for each pairing that is opened.
+- A word that isn't in the list is named before anything is sent, and costs no try.
+
+### SRP-6a, because three words can be guessed
+
+64,000,000 is nothing for a computer that can check guesses by itself. Trying them all against a hash
+of the words would take one core of the development machine about four and a half hours, and many cores
+minutes. The machines don't know each other's keys yet either, so whoever answers may be anyone.
+
+With SRP-6a (RFC 5054) both sides show that they have the words, and neither sends anything a guess could be
+checked against. It follows `MobPair.Srp` of mob_pair, copied and not depended on. OTP's `:crypto` does the
+arithmetic, in the RFC's group of 2048 bits.
+
+1. The client sends its value A.
+2. The host sends a salt and its value B.
+3. The client sends a proof, and the name it wants to be listed under.
+4. The host compares, trusts the client's key if the proof is right, and answers with a proof of its own.
+5. The client trusts the host's key only if that proof is right. Until then it has talked to an unknown
+   machine and told it nothing but that name.
+
+Both proofs are made over the certificates of both sides as each saw them. Someone in the middle has to
+show certificates of their own, so a proof they pass on is wrong. A and B are new each time, so an old
+proof is too. Values of 0 mod N are refused, as the key would be known with them.
+
+- **A try counts when the host compares a proof,** before it answers. What it sent up to then depends
+  on the words in no way that helps a guess: 2 makes every number in the group, so every guess fits the B
+  that was seen. A caller that breaks off earlier has learned nothing and uses up no try.
+- Five wrong proofs, five minutes or one machine end a pairing, as before. An exchange that began with
+  words shown earlier is refused and doesn't count.
+- **A false target gets one guess for each time a person tries to pair with it.** It has to choose the guess
+  before it sees the proof, and can't check a second one afterwards. This is what SRP-6a promises, and
+  the tests show it for one case.
+- **No question to allow the machine,** unlike mob_pair. There a code may be on screen for whoever looks at
+  it. Here someone at the target opens a pairing and passes the words on: that is the consent.
+
+## A hostile machine on the same network
+
+What the first version could leave open, because only programs on the same machine could call it, looked at
+again:
+
+- **It can see that a host is there,** and tell from its certificate that it is hob_dev and which one. The
+  certificate is shown to every caller.
+- **Places.** 16 sockets at most, now with four at most for one address, so one machine can't hold them
+  all. A machine that takes four addresses can, and on a network that is easy. Then nobody gets in, for as
+  long as it goes on. The clock of ten seconds makes it come back for each place, no more.
+- **The same address is no proof of being the same machine.** Whoever takes a trusted machine's address can
+  use up its four places. Everything that matters is decided by keys.
+- **It can spoil every pairing** by sending five wrong proofs, or by standing in the middle. The person sees
+  that it failed and has to try again, or do without that network.
+- **Work.** One caller costs a TLS handshake, about 1 ms for SRP while a pairing is open, and up to about
+  77 KiB. That is in the VM the app runs in. With 16 places it is bounded, though not free.
+- **The log.** `:ssl` wrote a notice for each failed handshake, so anyone could have filled a disk. Only
+  errors are written now, which a stranger's bytes don't cause. It also means that the host keeps no record
+  of who tried.
+- **Callers from outside the private ranges** are hung up on before TLS. That keeps the internet out unless
+  something passes it on under a private address: a router set up to forward the port, a proxy, a VPN
+  gateway. It is a second line. The first is that nothing gets in without the words or a trusted key.
+- **A mistake in the code before a key is trusted** would let such a machine run code on the target. That
+  code is `HobDev.Host.Connection`, `HobDev.Host.Pairing`, `HobDev.Push.Srp`, the first part of
+  `HobDev.Push.Protocol`, and OTP's TLS. It is the part to review first when any of it changes.
+
+## Not checked
+
+- Two real machines, Windows and macOS. That their firewalls ask when the host first listens is general
+  knowledge. The tests listen on a private address in a network of their own, which Linux makes for them, and
+  are skipped where that isn't allowed.
+- Whether the time OpenSSL takes for SRP says anything about the words. The numbers that could show it are
+  new for each caller, but this wasn't measured.
+
+## Consequences
+
+- Protocol version 2. Nothing speaks version 1 outside this repository.
+- SRP is ours to maintain, about 80 lines over `:crypto`. RFC 5054's own values are a test. `:crypto` has no
+  SRP in FIPS mode, so there is no pairing there.
+- When a target's address changes, the pairing holds, as it is the key that counts. The new address has
+  to be given, and a host on an address that is gone has to be started again.
+- Finding targets by themselves, and the Mix tasks, come later. So does showing the person at the target
+  that someone tried.

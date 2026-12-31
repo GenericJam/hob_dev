@@ -79,7 +79,8 @@ defmodule HobDev.Host.PairingTest do
           :io_lib.format(~c"~tp ~w", [pairing, pairing])
         ] do
       text = text |> IO.chardata_to_string() |> String.replace(~r/\s/, "")
-      assert text =~ pairing.salt |> :binary.bin_to_list() |> Enum.join(",")
+      # Proves that the rest is there.
+      assert text =~ "#{pairing.closes_at}"
       refute text =~ "ivory"
       refute text =~ verifier |> :binary.bin_to_list() |> Enum.take(20) |> Enum.join(",")
     end

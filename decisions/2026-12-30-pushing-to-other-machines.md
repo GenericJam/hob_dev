@@ -1,8 +1,10 @@
 # Pushing code to other machines
 
 - Date: 2026-12-30
-- Status: proposed. One question is open and is the project owner's: how a target decides whom to
-  trust across a network. See "The open question".
+- Status: accepted, and superseded in part by `2026-12-30-three-words-pair-two-machines.md`. Kevin chose
+  the first of the three choices in "The open question", with a code that is easy to type. That record says
+  how a target listens, how two machines pair, and what a stranger can do. What this one says about those
+  is how it was before. The rest holds: keys and trust once paired, versions, pushes, atoms and limits.
 - Roadmap: [step 5](https://github.com/GenericJam/hob/issues/1), one machine for three systems
 
 ## Context

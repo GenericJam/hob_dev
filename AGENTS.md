@@ -14,7 +14,7 @@ GPUI. Read this before changing anything.
 - `lib/hob_dev/release/`: the packagers. Their pages in `docs/` say what has never run on the system it
   is for. `priv/notices` has the licence texts of the OTP and Elixir in `.tool-versions`: when those
   change, go through the sources again, as `decisions/2026-12-30-licence-notices.md` says.
-- `HobDev.Host` and `HobDev.Push`: send modules to a running VM, over loopback only.
+- `HobDev.Host` and `HobDev.Push`: send modules to a running VM, here or on another machine of the network.
 
 The README describes the goal; its Status section says what exists. Don't add modules, tasks or stubs
 to stand in for what doesn't.
@@ -53,8 +53,11 @@ Know which one to edit before you change anything.
   byte made it take 51 GB and took the owner's desktop down. Test that it is refused before loading.
 - Limit the memory of anything that could grow without bound: fuzzing, damaged input, deliberate
   breaks that may loop.
-- **`HobDev.Host` listens on loopback only.** Don't add a way around that before the question in
-  `decisions/2026-12-30-pushing-to-other-machines.md` is answered.
+- **`HobDev.Host` listens on loopback, or on a private address when it is asked to at that start.** Never
+  on a public one or on all of them, and never by default or from a setting. Nothing sent before a key is
+  trusted may let anyone check a guess at the pairing words. Read
+  `decisions/2026-12-30-three-words-pair-two-machines.md` before changing either.
+- **A test listens on loopback**, or in a network of its own (`Target.start_vm_in_own_network/1`).
 - **A test writes nowhere but in its own folder.** Whatever it starts gets a `HOME` and `XDG_*` of its
   own, `XDG_RUNTIME_DIR` included, or it lands in the folders of whoever runs the tests.
 - Tests that need one system's tools skip on the others (`@moduletag skip:`). Those of the Linux

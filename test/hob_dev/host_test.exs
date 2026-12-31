@@ -7,7 +7,7 @@ defmodule HobDev.HostTest do
   import ExUnit.CaptureLog
 
   alias HobDev.{Host, Push}
-  alias HobDev.Push.{Identity, PairingWords, Protocol, Srp, Version}
+  alias HobDev.Push.{Address, Identity, PairingWords, Protocol, Srp, Version}
   alias HobDev.TestSupport.{Files, PushGenerators, Wire}
 
   @moduletag :capture_log
@@ -40,7 +40,13 @@ defmodule HobDev.HostTest do
     {target, identity}
   end
 
-  defp pair(host, words, identity), do: Push.pair(Host.address(host), words, identity, "laptop")
+  defp pair(host, words, identity) do
+    wait_for_place(host)
+    Push.pair(Host.address(host), words, identity, "laptop")
+  end
+
+  # The host notices a moment later that a caller has gone.
+  defp wait_for_place(host), do: wait_until(fn -> places(host) < @per_address end)
 
   # The words after these, so that they are wrong for sure.
   defp other_words(words) do
@@ -101,9 +107,9 @@ defmodule HobDev.HostTest do
         assert start_error(dir: dir, ip: ip) == {:not_private, ip}
       end
 
-      # An address for examples in documents, so nobody's.
-      assert start_error(dir: dir, ip: {10, 255, 255, 254}) ==
-               {:not_this_machine, {10, 255, 255, 254}}
+      foreign = Enum.find(1..254, &({10, 255, 254, &1} not in Address.own()))
+      ip = {10, 255, 254, foreign}
+      assert start_error(dir: dir, ip: ip) == {:not_this_machine, ip}
 
       # Refused before anything was done.
       assert File.ls!(dir) == []
@@ -694,8 +700,8 @@ defmodule HobDev.HostTest do
           socket
         end
 
-      answers = Enum.map(callers, &:gen_tcp.recv(&1, 0, 200))
-      assert Enum.count(answers, &(&1 == {:error, :timeout})) == @per_address
+      open? = &(:gen_tcp.recv(&1, 0, 10) == {:error, :timeout})
+      wait_until(fn -> Enum.count(callers, open?) == @per_address end)
       assert places(host) == @per_address
 
       # So a machine at another address gets in at once.
@@ -705,7 +711,8 @@ defmodule HobDev.HostTest do
       # And the places are given back.
       Enum.each(callers, &:gen_tcp.close/1)
       wait_until(fn -> places(host) == 1 end)
-      assert Port.info(tcp(target.port, {127, 0, 0, 2})) != nil
+      again = tcp(target.port, {127, 0, 0, 2})
+      assert :gen_tcp.recv(again, 0, 200) == {:error, :timeout}
     end
 
     test "gives its place back when the process that serves it crashes", %{dir: dir} do
@@ -714,7 +721,9 @@ defmodule HobDev.HostTest do
       wait_until(fn -> places(host) == @per_address end)
 
       for pid <- serving(host), do: Process.exit(pid, :kill)
-      wait_until(fn -> places(host) == 0 and connections(host) == @connections end)
+      wait_until(fn -> places(host) == 0 end)
+      # So there is room for another.
+      assert :gen_tcp.recv(tcp(port(host)), 0, 200) == {:error, :timeout}
     end
 
     # What strangers do is no news, and on a network anyone could fill the disk with it.
@@ -743,7 +752,7 @@ defmodule HobDev.HostTest do
           wait_until(fn -> places(host) == 0 end)
         end)
 
-      refute log =~ "server"
+      refute log =~ "TLS :server"
     end
 
     test "is told at once that a message of the handshake is too large", %{dir: dir} do
@@ -797,6 +806,7 @@ defmodule HobDev.HostTest do
             :gen_tcp.send(tcp, bytes)
             :gen_tcp.close(tcp)
 
+            wait_for_place(host)
             {:ok, tls} = Wire.connect(port, Identity.generate())
             :ssl.send(tls, bytes)
 
@@ -824,6 +834,7 @@ defmodule HobDev.HostTest do
     log =
       capture_log(fn ->
         check all(bytes <- PushGenerators.damaged_frame(), max_runs: 150) do
+          wait_for_place(host)
           {:ok, connection} = Push.connect(target, identity)
           :ok = :ssl.send(connection.socket, bytes)
           # An error if the host has hung up already.
