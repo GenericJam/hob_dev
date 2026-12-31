@@ -196,7 +196,8 @@ defmodule Mix.Tasks.Hob.Smoke do
       cwd: opts[:cwd],
       env: Map.merge(Map.new(Keyword.get_values(opts, :env), &Targets.env_pair!/1), env),
       headless: opts[:headless] == true or map_size(env) > 0,
-      timeout: opts[:timeout]
+      timeout: opts[:timeout],
+      secrets: secrets(opts)
     ]
   end
 
@@ -210,6 +211,10 @@ defmodule Mix.Tasks.Hob.Smoke do
       {:error, message} -> Mix.raise(message)
     end
   end
+
+  # What the application prints may hold the secrets: it has them from the flows, and from
+  # HOB_SECRET_<FIELD> in its environment.
+  defp secrets(opts), do: Map.values(opts[:parsed_secrets])
 
   # The first instance alone (it compiles what the others then load), the rest at once.
   defp launch_jobs!(opts, artifacts) do
@@ -252,7 +257,7 @@ defmodule Mix.Tasks.Hob.Smoke do
 
   defp restart(target, ctx) do
     tag = job_tag(target)
-    lines = ["#{tag}the app stopped:" | Targets.exit_report(target.handle)]
+    lines = ["#{tag}the app stopped:" | Targets.exit_report(target.handle, secrets(ctx.opts))]
     emit(Enum.join(lines ++ ["#{tag}restarting it"], "\n  "))
 
     case Targets.restart(target) do
@@ -296,7 +301,8 @@ defmodule Mix.Tasks.Hob.Smoke do
       not_run: &not_run/1,
       on_message: &info/1,
       crashed: fn flow, message ->
-        %{name: flow.name, file: flow.file, status: :failed, attempts: 1, error: message}
+        error = Flow.scrub_values(message, secrets(opts))
+        %{name: flow.name, file: flow.file, status: :failed, attempts: 1, error: error}
       end
     )
   end
@@ -330,7 +336,7 @@ defmodule Mix.Tasks.Hob.Smoke do
     result =
       target.endpoint
       |> Client.request("run_flow", args, @flow_timeout, trace: false)
-      |> flow_result(flow, attempt, trace)
+      |> flow_result(flow, attempt, trace, secrets(ctx.opts))
       |> Map.put(:job, target[:job])
 
     print(result, attempt, ctx)
@@ -348,11 +354,11 @@ defmodule Mix.Tasks.Hob.Smoke do
     end
   end
 
-  defp flow_result(reply, flow, attempt, trace) do
+  defp flow_result(reply, flow, attempt, trace, secrets) do
     {report, error} =
       case reply do
         {:ok, report} -> {report, nil}
-        {:error, message} -> {nil, message}
+        {:error, message} -> {nil, Flow.scrub_values(message, secrets)}
       end
 
     status = if Smoke.passed?(report), do: :passed, else: :failed

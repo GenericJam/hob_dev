@@ -39,14 +39,15 @@ defmodule Hob.DevServer.Launcher do
   variables), `headless` (`true` runs it with `HOB_HEADLESS=1`: windows the user never
   sees and their mouse and keyboard can't reach), `name` (the handle; `app-N` otherwise),
   `timeout` (ms to wait for the endpoint). Returns the application's info; its `status`
-  is still `starting` when the wait timed out. `restart/2` keeps all of these.
+  is still `starting` when the wait timed out. `restart/2` keeps all of these. The error of
+  an application that didn't start has its last output, with `secrets` masked.
   """
-  @spec launch(map()) :: {:ok, map()} | {:error, String.t()}
-  def launch(spec) do
+  @spec launch(map(), [String.t()]) :: {:ok, map()} | {:error, String.t()}
+  def launch(spec, secrets \\ []) do
     with {:ok, run} <- run_spec(spec),
          {:ok, handle} <- free_handle(spec["name"]),
          {:ok, pid} <- start_app(handle, run) do
-      App.await_ready(pid, spec["timeout"] || @default_timeout)
+      App.await_ready(pid, spec["timeout"] || @default_timeout, secrets)
     end
   end
 
@@ -60,7 +61,7 @@ defmodule Hob.DevServer.Launcher do
     with_app(handle, fn pid ->
       with {:ok, _stopped} <- App.stop(pid),
            :ok <- App.start_again(pid) do
-        App.await_ready(pid, timeout || @default_timeout)
+        App.await_ready(pid, timeout || @default_timeout, [])
       end
     end)
   end

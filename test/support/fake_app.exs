@@ -73,10 +73,18 @@ defmodule FakeApp do
   # `run_flow` as Hob.Inspector.Server answers it. A step fails when its args carry
   # "fake_error" (always) or "fake_error_once" (the first time this app sees it), or
   # "fake_headless" while HOB_HEADLESS isn't 1; "fake_log_error" fails the health check;
-  # "fake_crash" stops the app before it answers. A trace directory gets a trace.jsonl.
+  # "fake_crash" stops the app before it answers: it prints the secrets it was given and, with
+  # "fake_trace", leaves them in a trace of its own at that directory. A trace directory gets a
+  # trace.jsonl.
   def reply(%{"token" => token, "cmd" => "run_flow", "args" => args}, token) do
     steps = args["steps"]
-    if Enum.any?(steps, &(&1["args"]["fake_crash"] == true)), do: System.halt(3)
+
+    if step = Enum.find(steps, &(&1["args"]["fake_crash"] == true)) do
+      secrets = args["secrets"] || %{}
+      if dir = step["args"]["fake_trace"], do: write_own_trace(dir, secrets)
+      for {field, value} <- secrets, do: IO.puts("got #{field}: #{value}")
+      System.halt(3)
+    end
 
     case :persistent_term.get(:fake_coverage, nil) do
       nil -> :ok
@@ -119,6 +127,20 @@ defmodule FakeApp do
   end
 
   def reply(_request, _token), do: %{ok: false, error: "unknown command"}
+
+  # As an app that is tracing itself (`trace_start`) when it dies.
+  def write_own_trace(dir, secrets) do
+    File.mkdir_p!(dir)
+    step = %{type: "step", index: 1, cmd: "click", args: %{}, ok: false}
+    error = "refused #{Enum.join(Map.values(secrets), " ")}"
+
+    File.write!(Path.join(dir, "trace.jsonl"), [
+      JSON.encode!(%{type: "trace", os_pid: System.pid()}),
+      "\n",
+      JSON.encode!(Map.put(step, :error, error)),
+      "\n"
+    ])
+  end
 
   def coverage_report(name, flows) do
     %{

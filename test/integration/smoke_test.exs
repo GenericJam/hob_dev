@@ -2,6 +2,7 @@ defmodule Mix.Tasks.Hob.SmokeTest do
   use ExUnit.Case, async: false
 
   alias Hob.DevServer.Smoke
+  alias Hob.Inspector.Flow
   alias Hob.TestSupport.DevServer.FakeInspector
   alias HobDev.Release.TestSupport
 
@@ -219,6 +220,95 @@ defmodule Mix.Tasks.Hob.SmokeTest do
     # What the instance that died collected died with it.
     assert "c_after" in covered_flows(report)
     refute "a_crash" in covered_flows(report)
+  end
+
+  test "a secret the app printed is masked when it stops, and when it doesn't start",
+       %{tmp: tmp, flows: flows} do
+    flow!(flows, "a_crash", [%{cmd: "settle", args: %{fake_crash: true}}])
+    secret = ["--secret", "password=hunter\r\nsecond \"line\""]
+
+    assert_raise Mix.Error, ~r/a_crash/, fn -> smoke(secret ++ [flows], tmp) end
+    out = output()
+    assert out =~ "got password: [masked]\n"
+    refute out =~ "hunter"
+    refute out =~ "second"
+
+    # Its second line is the first of the last 30, with an empty one and how the app exited, or
+    # of the last 40 of an app that still runs.
+    print = ~S|IO.puts("bad password hunter\nsecond \"line\"\n" <> |
+    dies = Path.join(tmp, "dies.exs")
+    File.write!(dies, print <> ~S|String.duplicate("more\n", 27)); System.halt(1)|)
+    hangs = Path.join(tmp, "hangs.exs")
+    File.write!(hangs, print <> ~S|String.duplicate("more\n", 38)); Process.sleep(:infinity)|)
+
+    for {script, how} <- [
+          {dies, []},
+          {dies, ["--jobs", "2"]},
+          {hangs, ["--timeout", "4000"]}
+        ] do
+      args = ["--command", "elixir #{script}", "--artifacts-dir", Path.join(tmp, "artifacts")]
+
+      error =
+        assert_raise Mix.Error, fn ->
+          Mix.Tasks.Hob.Smoke.run(args ++ how ++ secret ++ [flows])
+        end
+
+      assert error.message =~ "bad password [masked]\nmore"
+      refute error.message =~ "second"
+    end
+  end
+
+  test "a secret is masked in the last step of a trace the app was recording when it stopped",
+       %{tmp: tmp, flows: flows} do
+    dir = Path.join(Hob.Inspector.Trace.root(), "own-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf!(dir) end)
+    flow!(flows, "traced", [%{cmd: "settle", args: %{fake_crash: true, fake_trace: dir}}])
+
+    assert_raise Mix.Error, ~r/traced/, fn ->
+      smoke(["--secret", "password=hunter2", flows], tmp)
+    end
+
+    out = output()
+    assert out =~ "--- last trace step: #1 click {} (failed: refused [masked]); trace: #{dir}"
+    refute out =~ "hunter2"
+  end
+
+  # What the app masks is a secret of the flow. In a trace of its own, the flow would be one step
+  # with the app's log messages as they are.
+  test "a secret that is a word of the report doesn't make a flow pass that failed, and the flow " <>
+         "stays out of a trace the app is recording",
+       %{tmp: tmp, flows: flows} do
+    fake =
+      FakeInspector.start(fn
+        "run_flow", %{"secrets" => secrets} ->
+          # As hob 0.1.0-rc.1 answers.
+          findings =
+            Flow.scrub_values(
+              [%{level: "failure", message: "1 error logged"}],
+              Map.values(secrets)
+            )
+
+          passed = not Enum.any?(findings, &(&1.level == "failure"))
+          health = %{checked: true, findings: findings}
+          {:ok, %{passed: passed, steps: 1, executed: 1, health: health, duration_ms: 1}}
+
+        "coverage", _args ->
+          {:error, "unknown command"}
+      end)
+
+    on_exit(fn -> FakeInspector.stop(fake) end)
+    flow = flow!(flows, "logged", [%{cmd: "settle", args: %{}}])
+    junit = Path.join(tmp, "smoke.xml")
+
+    args = ["--endpoint", fake.file, "--artifacts-dir", Path.join(tmp, "artifacts")]
+
+    assert_raise Mix.Error, ~r/logged: health: 1 error logged/, fn ->
+      Mix.Tasks.Hob.Smoke.run(args ++ ["--junit", junit, "--secret", "password=failure", flow])
+    end
+
+    assert value(junit!(junit), "/testsuites/@failures") == "1"
+    assert output() =~ "1 failure(s), 0 warning(s)"
+    assert_received {:inspector_untraced, "run_flow"}
   end
 
   test "drives an app that is already running, leaving it running", %{tmp: tmp, flows: flows} do

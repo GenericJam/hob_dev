@@ -25,6 +25,10 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   loads: 35 MB less in an app on macOS that was run with `mix run` before. (#26)
 - `mix hob.server` and the tasks that start an app: on a busy machine, a program that ended at once could crash
   the launcher instead of being reported.
+- `mix hob.smoke` masks the values of `--secret` in the application's last output, which it prints when
+  the application stops during a flow or doesn't start. (#30)
+- `mix hob.smoke` said that a flow passed whose application had logged an error, if the application has
+  hob 0.1.0-rc.1 and a secret is also a word of its report, such as `failure`. (#30)
 
 ## [0.1.0-rc.1] - 2026-12-31
 

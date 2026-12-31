@@ -7,7 +7,7 @@ defmodule Hob.DevServer.Launcher.App do
 
   use GenServer, restart: :temporary
 
-  alias Hob.DevServer.Launcher.{Crash, Signal}
+  alias Hob.DevServer.Launcher.{Crash, Output, Signal}
   alias Hob.Inspector.Client
 
   @max_lines 10_000
@@ -23,8 +23,11 @@ defmodule Hob.DevServer.Launcher.App do
   def info(pid), do: GenServer.call(pid, :info)
 
   @doc "Replies once the endpoint answers, the process exits, or `timeout` ms pass."
-  @spec await_ready(pid(), timeout()) :: {:ok, map()} | {:error, String.t()}
-  def await_ready(pid, timeout), do: GenServer.call(pid, {:await_ready, timeout}, :infinity)
+  @spec await_ready(pid(), timeout(), [String.t()]) :: {:ok, map()} | {:error, String.t()}
+  def await_ready(pid, timeout, secrets) do
+    with {:error, {how, lines}} <- GenServer.call(pid, {:await_ready, timeout}, :infinity),
+         do: {:error, Enum.join([how | Output.tail(lines, 30, secrets)], "\n")}
+  end
 
   @spec stop(pid()) :: {:ok, map()}
   def stop(pid), do: GenServer.call(pid, :stop, :infinity)
@@ -408,11 +411,11 @@ defmodule Hob.DevServer.Launcher.App do
     do: {:ok, describe(state)}
 
   defp ready_reply(state) do
-    tail = state.lines |> :queue.to_list() |> Enum.take(-30) |> Enum.map_join("\n", &elem(&1, 1))
+    lines = state.lines |> :queue.to_list() |> Enum.map(&elem(&1, 1))
     handoff = if is_map(state.handoff), do: "#{state.handoff.message}.\n", else: ""
 
-    {:error,
-     "#{handoff}#{state.handle} #{state.status} with status #{state.exit_status}:\n#{tail}"}
+    how = "#{handoff}#{state.handle} #{state.status} with status #{state.exit_status}:"
+    {:error, {how, lines}}
   end
 
   # Kills what the port started and the application process its endpoint names (they
