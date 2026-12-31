@@ -1,13 +1,13 @@
 defmodule Hob.DevServer.Launcher.App do
   @moduledoc false
-  # One launched application process: owns its port, keeps its output, and watches for
+  # One launched application process: owns its port, keeps the end of its output, and watches for
   # the inspector endpoint file it was told to write (`HOB_INSPECT_FILE`). When the
   # application dies (a non-zero exit it wasn't asked for), it gathers what is known about
   # the crash (`Hob.DevServer.Launcher.Crash`) into `crash` and the output.
 
   use GenServer, restart: :temporary
 
-  alias Hob.DevServer.Launcher.{Crash, Signal}
+  alias Hob.DevServer.Launcher.{Crash, Output, Signal}
   alias Hob.Inspector.Client
 
   @max_lines 10_000
@@ -15,6 +15,33 @@ defmodule Hob.DevServer.Launcher.App do
   @stop_grace_ms 5_000
   @kill_grace_ms 3_000
   @ansi ~r/\e\[[0-9;?]*[ -\/]*[@-~]/
+
+  # What the application was started with and what it printed may have secrets in it. A stack trace
+  # has the state as an argument, and is logged as `inspect/1` writes it.
+  @derive {Inspect, except: [:run, :secrets, :lines, :partial, :crash]}
+  defstruct [
+    :handle,
+    :run,
+    :secrets,
+    :launched_at,
+    :started_at,
+    :port,
+    :os_pid,
+    :exit_status,
+    :crash,
+    :handoff,
+    :endpoint,
+    :file,
+    status: :starting,
+    start_seq: 0,
+    lines: :queue.new(),
+    count: 0,
+    seq: 0,
+    partial: "",
+    ready_waiters: [],
+    stop_waiters: [],
+    stopping: false
+  ]
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: opts[:name])
@@ -24,7 +51,11 @@ defmodule Hob.DevServer.Launcher.App do
 
   @doc "Replies once the endpoint answers, the process exits, or `timeout` ms pass."
   @spec await_ready(pid(), timeout()) :: {:ok, map()} | {:error, String.t()}
-  def await_ready(pid, timeout), do: GenServer.call(pid, {:await_ready, timeout}, :infinity)
+  def await_ready(pid, timeout) do
+    with {:error, {how, pieces, secrets}} <-
+           GenServer.call(pid, {:await_ready, timeout}, :infinity),
+         do: {:error, Enum.join([how | Output.tail(pieces, 30, secrets.())], "\n")}
+  end
 
   @spec stop(pid()) :: {:ok, map()}
   def stop(pid), do: GenServer.call(pid, :stop, :infinity)
@@ -35,32 +66,29 @@ defmodule Hob.DevServer.Launcher.App do
   @spec output(pid(), non_neg_integer() | nil, pos_integer()) :: {:ok, map()}
   def output(pid, since, limit), do: GenServer.call(pid, {:output, since, limit})
 
+  @spec tail(pid(), pos_integer()) :: [String.t()]
+  def tail(pid, count) do
+    {pieces, secrets} = GenServer.call(pid, :pieces)
+    Output.tail(pieces, count, secrets.())
+  end
+
+  @spec mask(pid(), [String.t()]) :: [String.t()]
+  def mask(pid, lines) do
+    secrets = GenServer.call(pid, :secrets)
+    Output.mask(lines, secrets.())
+  end
+
   @impl GenServer
   def init(opts) do
     Process.flag(:trap_exit, true)
     handle = Keyword.fetch!(opts, :handle)
 
-    state = %{
+    state = %__MODULE__{
       handle: handle,
       run: Keyword.fetch!(opts, :run),
+      secrets: Keyword.fetch!(opts, :secrets),
       launched_at: DateTime.utc_now(),
-      started_at: nil,
-      port: nil,
-      os_pid: nil,
-      status: :starting,
-      exit_status: nil,
-      crash: nil,
-      handoff: nil,
-      start_seq: 0,
-      endpoint: nil,
-      file: endpoint_file(handle),
-      lines: :queue.new(),
-      count: 0,
-      seq: 0,
-      partial: "",
-      ready_waiters: [],
-      stop_waiters: [],
-      stopping: false
+      file: endpoint_file(handle)
     }
 
     case open(state) do
@@ -116,12 +144,12 @@ defmodule Hob.DevServer.Launcher.App do
 
     picked =
       if since,
-        do: lines |> Enum.drop_while(fn {seq, _} -> seq <= since end) |> Enum.take(limit),
+        do: lines |> Enum.drop_while(fn {seq, _, _} -> seq <= since end) |> Enum.take(limit),
         else: Enum.take(lines, -limit)
 
     next =
       case List.last(picked) do
-        {seq, _text} -> seq
+        {seq, _text, _ends?} -> seq
         nil -> since || state.seq
       end
 
@@ -136,15 +164,17 @@ defmodule Hob.DevServer.Launcher.App do
     {:reply, {:ok, reply}, state}
   end
 
+  def handle_call(:pieces, _from, state), do: {:reply, {pieces(state), state.secrets}, state}
+  def handle_call(:secrets, _from, state), do: {:reply, state.secrets, state}
+
   @impl GenServer
-  def handle_info({port, {:data, {kind, chunk}}}, %{port: port} = state) do
-    text = state.partial <> chunk
+  def handle_info({port, {:data, chunk}}, %{port: port} = state) do
+    {pieces, rest} = Output.read(state.partial <> chunk)
 
     state =
-      case kind do
-        :eol -> append(%{state | partial: ""}, text)
-        :noeol -> %{state | partial: text}
-      end
+      Enum.reduce(pieces, %{state | partial: rest}, fn {text, ends?}, state ->
+        append(state, text, ends?)
+      end)
 
     broadcast(state, :output)
     {:noreply, state}
@@ -200,19 +230,43 @@ defmodule Hob.DevServer.Launcher.App do
 
   @impl GenServer
   def terminate(_reason, %{port: port} = state) when is_port(port) do
-    kill(state)
+    # Elsewhere the port closes with this process, and that ends the application
+    # (`Hob.DevServer.Launcher.Tie`), a script's child too.
+    if match?({:win32, _}, :os.type()), do: kill(state)
     File.rm(state.file)
   end
 
   def terminate(_reason, state), do: File.rm(state.file)
+
+  # What a log says of this process when it fails, and `:sys.get_status/1`: nothing the application
+  # printed or was started with, as there may be secrets in it.
+  @impl GenServer
+  def format_status(status) do
+    Map.new(status, fn
+      {:state, %{run: run} = state} ->
+        {:state, %{state | run: Map.keys(run), lines: :hidden, partial: :hidden, crash: :hidden}}
+
+      {:message, {port, {:data, _output}}} ->
+        {:message, {port, {:data, :hidden}}}
+
+      {:log, _events} ->
+        {:log, []}
+
+      other ->
+        other
+    end)
+  end
 
   defp open(state) do
     %{executable: executable, args: args, cwd: cwd, env: env} = state.run
     File.mkdir_p!(Path.dirname(state.file))
     File.rm(state.file)
 
+    # The server's token, and the file it is in, are for its clients: an application gets them only
+    # if it was launched with them.
     env =
-      env
+      %{"HOB_DEV_TOKEN" => nil, "HOB_DEV_SERVER_FILE" => nil}
+      |> Map.merge(env)
       |> Map.put_new("HOB_CRASH_DIR", Crash.default_dir())
       |> Map.merge(%{"HOB_INSPECT" => "1", "HOB_INSPECT_FILE" => state.file})
       |> Enum.map(fn {k, v} -> {String.to_charlist(k), v && String.to_charlist(v)} end)
@@ -227,7 +281,7 @@ defmodule Hob.DevServer.Launcher.App do
 
   # Only this is rescued: `ErlangError` also catches a mistake such as a failed match.
   defp open_port(executable, options) do
-    defaults = [:binary, :exit_status, :stderr_to_stdout, :use_stdio, :hide, {:line, 16_384}]
+    defaults = [:binary, :exit_status, :stderr_to_stdout, :use_stdio, :hide]
     {:ok, Port.open({:spawn_executable, executable}, defaults ++ options)}
   rescue
     error in ErlangError -> {:error, "can't start #{executable}: #{inspect(error.original)}"}
@@ -343,7 +397,7 @@ defmodule Hob.DevServer.Launcher.App do
     output =
       state.lines
       |> :queue.to_list()
-      |> Enum.drop_while(fn {seq, _line} -> seq <= state.start_seq end)
+      |> Enum.drop_while(fn {seq, _line, _ends?} -> seq <= state.start_seq end)
       |> Enum.map(&elem(&1, 1))
 
     since = DateTime.to_unix(state.started_at) - 1
@@ -408,11 +462,16 @@ defmodule Hob.DevServer.Launcher.App do
     do: {:ok, describe(state)}
 
   defp ready_reply(state) do
-    tail = state.lines |> :queue.to_list() |> Enum.take(-30) |> Enum.map_join("\n", &elem(&1, 1))
     handoff = if is_map(state.handoff), do: "#{state.handoff.message}.\n", else: ""
 
-    {:error,
-     "#{handoff}#{state.handle} #{state.status} with status #{state.exit_status}:\n#{tail}"}
+    how = "#{handoff}#{state.handle} #{state.status} with status #{state.exit_status}:"
+    {:error, {how, pieces(state), state.secrets}}
+  end
+
+  # With the line that hasn't ended: an application that hangs may have said why on it.
+  defp pieces(state) do
+    unended = if state.partial == "", do: [], else: [{printable(state.partial), false}]
+    for({_seq, text, ends?} <- :queue.to_list(state.lines), do: {text, ends?}) ++ unended
   end
 
   # Kills what the port started and the application process its endpoint names (they
@@ -420,9 +479,12 @@ defmodule Hob.DevServer.Launcher.App do
   # (`Hob.DevServer.Launcher.Signal`). Only reached when asking it to stop failed.
   defp kill(state), do: Signal.kill(app_pids(state))
 
-  defp append(state, text) do
+  # Every client gets the output as UTF-8, and a program may print anything.
+  defp printable(text), do: text |> String.replace_invalid() |> String.replace(@ansi, "")
+
+  defp append(state, text, ends? \\ true) do
     seq = state.seq + 1
-    lines = :queue.in({seq, String.replace(text, @ansi, "")}, state.lines)
+    lines = :queue.in({seq, printable(text), ends?}, state.lines)
 
     if state.count >= @max_lines,
       do: %{state | lines: :queue.drop(lines), seq: seq},

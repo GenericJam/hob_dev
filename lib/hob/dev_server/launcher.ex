@@ -6,7 +6,7 @@ defmodule Hob.DevServer.Launcher do
 
   use Supervisor
 
-  alias Hob.DevServer.Launcher.{App, WindowsElixir}
+  alias Hob.DevServer.Launcher.{App, Tie, WindowsElixir}
 
   @registry Hob.DevServer.Launcher.Registry
   @apps Hob.DevServer.Launcher.Apps
@@ -39,13 +39,15 @@ defmodule Hob.DevServer.Launcher do
   variables), `headless` (`true` runs it with `HOB_HEADLESS=1`: windows the user never
   sees and their mouse and keyboard can't reach), `name` (the handle; `app-N` otherwise),
   `timeout` (ms to wait for the endpoint). Returns the application's info; its `status`
-  is still `starting` when the wait timed out. `restart/2` keeps all of these.
+  is still `starting` when the wait timed out. `restart/2` keeps all of these, and `secrets`. The
+  error of an application that didn't start has its last output, with these masked, and so
+  has `tail/2`.
   """
-  @spec launch(map()) :: {:ok, map()} | {:error, String.t()}
-  def launch(spec) do
+  @spec launch(map(), [String.t()]) :: {:ok, map()} | {:error, String.t()}
+  def launch(spec, secrets \\ []) do
     with {:ok, run} <- run_spec(spec),
          {:ok, handle} <- free_handle(spec["name"]),
-         {:ok, pid} <- start_app(handle, run) do
+         {:ok, pid} <- start_app(handle, run, secrets) do
       App.await_ready(pid, spec["timeout"] || @default_timeout)
     end
   end
@@ -73,6 +75,18 @@ defmodule Hob.DevServer.Launcher do
           {:ok, map()} | {:error, String.t()}
   def output(handle, since \\ nil, limit \\ nil),
     do: with_app(handle, &App.output(&1, since, limit || 200))
+
+  @doc """
+  The last `count` lines of the application's output, also one that hasn't ended, with the
+  secrets it was launched with masked. One longer than the launcher keeps in one piece counts
+  as several.
+  """
+  @spec tail(String.t(), pos_integer()) :: {:ok, [String.t()]} | {:error, String.t()}
+  def tail(handle, count), do: with_app(handle, &{:ok, App.tail(&1, count)})
+
+  @doc "`lines` about the application, with the secrets it was launched with masked."
+  @spec mask(String.t(), [String.t()]) :: {:ok, [String.t()]} | {:error, String.t()}
+  def mask(handle, lines), do: with_app(handle, &{:ok, App.mask(&1, lines)})
 
   @doc "Every launched application's info, oldest first."
   @spec list() :: [map()]
@@ -128,8 +142,11 @@ defmodule Hob.DevServer.Launcher do
     :exit, {:noproc, _} -> {:error, "no launched app #{inspect(handle)}"}
   end
 
-  defp start_app(handle, run) do
-    child = {App, handle: handle, run: run, name: {:via, Registry, {@registry, handle}}}
+  # In a function, the secrets can't be read in a log, a crash report or what `inspect/1` gives of
+  # the application, its supervisor or this call.
+  defp start_app(handle, run, secrets) do
+    name = {:via, Registry, {@registry, handle}}
+    child = {App, handle: handle, run: run, secrets: fn -> secrets end, name: name}
 
     case DynamicSupervisor.start_child(@apps, child) do
       {:ok, pid} -> {:ok, pid}
@@ -163,8 +180,15 @@ defmodule Hob.DevServer.Launcher do
          {:ok, executable} <- executable(program, cwd),
          {:ok, env} <- env(spec["env"]),
          {:ok, env} <- headless(env, spec["headless"]) do
-      {executable, args} = windows_batch(executable, args, env)
+      {executable, args} = platform_command(executable, args, env)
       {:ok, %{cwd: cwd, argv: argv, executable: executable, args: args, env: env}}
+    end
+  end
+
+  defp platform_command(executable, args, env) do
+    case :os.type() do
+      {:win32, _} -> windows_batch(executable, args, env)
+      _unix -> Tie.command(executable, args)
     end
   end
 
@@ -173,9 +197,6 @@ defmodule Hob.DevServer.Launcher do
   # again and break on quotes and parentheses.
   defp windows_batch(executable, args, env) do
     cond do
-      not match?({:win32, _}, :os.type()) ->
-        {executable, args}
-
       erl = WindowsElixir.command(executable, args, env) ->
         erl
 

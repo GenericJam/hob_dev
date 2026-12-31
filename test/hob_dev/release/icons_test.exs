@@ -72,6 +72,20 @@ defmodule HobDev.Release.IconsTest do
     assert Icons.problems(:linux, root, @id) == []
   end
 
+  test "a new project's picture gets a warning, and any other doesn't", %{tmp_dir: root} do
+    # A copy of the one in hob_new.
+    picture = File.read!(Path.expand("../../support/new_project_icon.png", __DIR__))
+    write_tree!(root, %{"priv/branding/icon.png" => picture})
+    assert [sentence] = Icons.warnings(root)
+    assert sentence =~ "mix hob.icon --source PATH --platforms"
+
+    write_tree!(root, %{"priv/branding/icon.png" => picture <> "\0"})
+    assert Icons.warnings(root) == []
+
+    File.rm!(Path.join(root, "priv/branding/icon.png"))
+    assert Icons.warnings(root) == []
+  end
+
   test "without a picture there is one thing to do, not two", %{tmp_dir: root} do
     File.rm_rf!(Path.join(root, "priv"))
 

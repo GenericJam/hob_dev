@@ -3,7 +3,7 @@ defmodule Hob.DevServer.Launcher.Signal do
   # Kills what the launcher started, process by process: never a process group (an
   # exited app's group id can be reused by an unrelated group before `kill` runs), never
   # the caller (a launched app's endpoint file could name it), pid 1 or anything that
-  # isn't a pid.
+  # isn't a pid. `Hob.DevServer.Launcher.Tie` may signal a group: the one it is in itself.
   #
   # The operand always follows `--`. Without it, the procps `kill` of Ubuntu 24.04 (4.0.4,
   # Launchpad #2166756) keeps only a negative operand's first digit: `-TERM -1443247`

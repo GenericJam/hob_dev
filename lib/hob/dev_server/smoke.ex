@@ -7,6 +7,8 @@ defmodule Hob.DevServer.Smoke do
   # `attempts`, `report` (the app's `run_flow` reply, string keys) or `error` (the app
   # couldn't be asked), and `trace` (the kept trace directory, if any).
 
+  alias HobDev.Release.XML
+
   @type result :: %{
           required(:name) => String.t(),
           required(:file) => Path.t(),
@@ -269,8 +271,20 @@ defmodule Hob.DevServer.Smoke do
 
   @doc "Whether the app's `run_flow` reply is a pass."
   @spec passed?(map() | nil) :: boolean()
-  def passed?(%{"passed" => true}), do: true
+  def passed?(%{"passed" => true} = report), do: failures(report) == []
   def passed?(_report), do: false
+
+  defp findings(report), do: get_in(report, ["health", "findings"]) || []
+  defp failures(report), do: Enum.filter(findings(report), &failure?(&1, report))
+
+  # Only hob 0.1.0-rc.1 needs more than the first line. It masks a flow's secrets in the report's own
+  # words as well: with the secret `failure` it calls an error `[masked]`, and the flow passed. So
+  # there any level counts as a failure that isn't known to be none, also a masked `warning`: better
+  # a flow that fails wrongly than one that passes wrongly. Health that wasn't checked has only a note.
+  # The other lines can go once hob_dev requires hob 0.1.0-rc.2 (GenericJam/hob#82).
+  defp failure?(%{"level" => "failure"}, _report), do: true
+  defp failure?(_finding, %{"health" => %{"checked" => false}}), do: false
+  defp failure?(%{"level" => level}, _report), do: level not in ["warning", "note"]
 
   @doc "Why one flow failed, as lines, or `[]`."
   @spec failure_lines(result()) :: [String.t()]
@@ -293,9 +307,7 @@ defmodule Hob.DevServer.Smoke do
       end
 
     health =
-      for %{"level" => "failure", "message" => message} <-
-            get_in(report, ["health", "findings"]) || [],
-          do: "health: #{message}"
+      for finding <- failures(report), do: "health: #{finding["message"]}"
 
     case step ++ health do
       [] -> ["failed"]
@@ -305,15 +317,12 @@ defmodule Hob.DevServer.Smoke do
 
   @doc "Health findings that don't fail the run, as lines."
   @spec notes(result()) :: [String.t()]
-  def notes(%{report: %{"health" => %{"findings" => findings}}}),
-    do:
-      for(
-        %{"level" => level, "message" => message} <- findings,
-        level != "failure",
-        do: "#{level}: #{message}"
-      )
+  def notes(result) do
+    report = result[:report]
 
-  def notes(_result), do: []
+    for finding <- findings(report) -- failures(report),
+        do: "#{finding["level"]}: #{finding["message"]}"
+  end
 
   @doc """
   How reports name a flow: its name, with its file (relative to here) when another flow
@@ -399,12 +408,15 @@ defmodule Hob.DevServer.Smoke do
 
   defp health_cell(:not_run, _report), do: "-"
 
-  defp health_cell(_status, %{"health" => %{"checked" => checked, "findings" => findings}}) do
-    failures = Enum.count(findings, &(&1["level"] == "failure"))
+  defp health_cell(
+         _status,
+         %{"health" => %{"checked" => checked, "findings" => findings}} = report
+       ) do
+    failures = length(failures(report))
     warnings = Enum.count(findings, &(&1["level"] == "warning"))
 
     cond do
-      not checked -> "not checked"
+      not checked and failures == 0 -> "not checked"
       failures + warnings == 0 -> "ok"
       true -> "#{failures} failure(s), #{warnings} warning(s)"
     end
@@ -460,13 +472,6 @@ defmodule Hob.DevServer.Smoke do
 
   defp format_s(seconds), do: :erlang.float_to_binary(seconds / 1, decimals: 3)
 
-  defp xml(text) do
-    text
-    |> to_string()
-    |> String.replace(~r/[\x00-\x08\x0B\x0C\x0E-\x1F]/, "")
-    |> String.replace("&", "&amp;")
-    |> String.replace("<", "&lt;")
-    |> String.replace(">", "&gt;")
-    |> String.replace("\"", "&quot;")
-  end
+  # `XML.escape/1` leaves out what isn't text. Here a sign stays, for whoever looks for the error.
+  defp xml(text), do: text |> String.replace_invalid("?") |> XML.escape()
 end

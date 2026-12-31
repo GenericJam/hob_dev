@@ -3,8 +3,10 @@ defmodule Hob.DevServer.LauncherTest do
 
   alias Hob.DevServer.{Apps, Launcher, Tools}
   alias Hob.Inspector.Client
+  alias HobDev.TestSupport.Target
 
   @fake_app Path.expand("../support/fake_app.exs", __DIR__)
+  @windows match?({:win32, _}, :os.type())
 
   setup do
     Phoenix.PubSub.subscribe(Hob.DevServer.PubSub, "apps")
@@ -25,6 +27,43 @@ defmodule Hob.DevServer.LauncherTest do
     {out, 0} = System.cmd("ps", ["-o", "pgid=", "-p", to_string(os_pid)])
     String.trim(out)
   end
+
+  # What the script printed after `name`.
+  defp await_pid(launcher, handle, name, tries \\ 200) do
+    {:ok, %{lines: lines}} = launcher.(:output, [handle])
+
+    case Enum.find_value(lines, &Regex.run(~r/^#{name} (\d+)$/, &1)) do
+      [_line, pid] ->
+        pid
+
+      nil when tries > 0 ->
+        Process.sleep(50)
+        await_pid(launcher, handle, name, tries - 1)
+    end
+  end
+
+  defp alive?(os_pid),
+    do: match?({_, 0}, System.cmd("kill", ["-0", to_string(os_pid)], stderr_to_stdout: true))
+
+  defp gone_within?(os_pid, ms) do
+    cond do
+      not alive?(os_pid) -> true
+      ms <= 0 -> false
+      true -> then(Process.sleep(50), fn :ok -> gone_within?(os_pid, ms - 50) end)
+    end
+  end
+
+  defp in_group(pgid) do
+    {out, 0} = System.cmd("ps", ["-axo", "pgid=,pid="])
+    for line <- String.split(out, "\n", trim: true), [^pgid, pid] <- [String.split(line)], do: pid
+  end
+
+  # What stays when it is asked to end, and notes that it was.
+  defp stubborn(asked),
+    do: ~s(trap 'echo TERM > "#{asked}"' TERM; echo "me $$"; while :; do sleep 0.1; done)
+
+  # As `xvfb-run` starts what it is given: not in its own place, and it doesn't pass signals on.
+  defp script(child), do: ["sh", "-c", ~s((#{child}\) & echo "child $!"; echo "me $$"; wait)]
 
   defp launch!(spec) do
     assert {:ok, info} = Launcher.launch(Map.put_new(spec, "timeout", 30_000))
@@ -121,6 +160,177 @@ defmodule Hob.DevServer.LauncherTest do
     assert {:ok, %{lines: lines}} = Launcher.output("group")
     assert "fake app stopping" in lines
     assert calls(log) == ["-s TERM -- -#{app_group}"]
+  end
+
+  @tag :tmp_dir
+  @tag skip: @windows && "a killed server leaves its apps running on Windows"
+  test "a server that is killed takes its apps with it, also one that ignores SIGTERM",
+       %{tmp_dir: tmp} do
+    vm = Target.start_vm()
+    :ok = Target.call(vm, :code, :add_pathsa, [:code.get_path()])
+    {:ok, _started} = Target.call(vm, Application, :ensure_all_started, [:phoenix_pubsub])
+
+    # Under a supervisor that is there, as a link to the process of this call would end them.
+    for child <- [{Phoenix.PubSub, name: Hob.DevServer.PubSub}, Launcher] do
+      child = Supervisor.child_spec(child, [])
+      {:ok, _pid} = Target.call(vm, Supervisor, :start_child, [:kernel_safe_sup, child])
+    end
+
+    remote = &Target.call(vm, Launcher, &1, &2)
+
+    {:ok, app} = remote.(:launch, [%{"command" => "elixir #{@fake_app}", "name" => "app"}])
+    on_exit(fn -> File.rm(app.endpoint_file) end)
+    asked = for name <- ["stubborn", "script"], do: Path.join(tmp, name)
+    [alone, below] = Enum.map(asked, &stubborn/1)
+
+    for {name, command} <- [{"stubborn", ["sh", "-c", alone]}, {"script", script(below)}] do
+      spec = %{"command" => command, "name" => name, "timeout" => 0}
+      {:ok, %{status: :starting}} = remote.(:launch, [spec])
+    end
+
+    pids =
+      [app.os_pid, await_pid(remote, "stubborn", "me")] ++
+        for name <- ["me", "child"], do: await_pid(remote, "script", name)
+
+    assert Enum.all?(pids, &alive?/1)
+    server = Target.call(vm, System, :pid, [])
+    {_out, 0} = System.cmd("kill", ["-s", "KILL", "--", server])
+
+    assert Enum.reject(pids, &gone_within?(&1, 10_000)) == []
+    assert Enum.map(asked, &File.read!/1) == ["TERM\n", "TERM\n"]
+  end
+
+  @tag skip: @windows && "no sh on Windows"
+  test "an app ends with the launcher, and so does what a script started for it" do
+    spec = %{"command" => script("sleep 300"), "name" => "script", "timeout" => 0}
+    {:ok, _info} = Launcher.launch(spec)
+    pids = for name <- ["me", "child"], do: await_pid(&apply(Launcher, &1, &2), "script", name)
+    assert Enum.all?(pids, &alive?/1)
+
+    stop_supervised!(Launcher)
+    assert Enum.reject(pids, &gone_within?(&1, 10_000)) == []
+  end
+
+  @tag skip: @windows && "no sh on Windows"
+  test "an app that ends by itself leaves what it started alone, and nothing of the launcher's" do
+    script = ~S(sleep 300 >/dev/null 2>&1 & echo "child $!"; echo "me $$"; exit 3)
+
+    {:error, _exited} =
+      Launcher.launch(%{"command" => ["sh", "-c", script], "name" => "background"})
+
+    [me, child] =
+      for name <- ["me", "child"],
+          do: await_pid(&apply(Launcher, &1, &2), "background", name)
+
+    # Its pid is the one the launcher knows.
+    assert {:ok, %{exit_status: 3, os_pid: os_pid}} = Launcher.info("background")
+    assert to_string(os_pid) == me
+
+    # The shell that waited for the launcher's end has gone by now, and would have asked it to end.
+    assert Enum.find(1..100, fn _try -> in_group(me) == [child] || Process.sleep(50) == :never end)
+
+    {_out, 0} = System.cmd("kill", ["-s", "KILL", "--", child])
+  end
+
+  test "an app doesn't get the server's token, unless it is launched with one" do
+    names = ["HOB_DEV_TOKEN", "HOB_DEV_SERVER_FILE"]
+    before = Map.new(names, &{&1, System.get_env(&1)})
+    on_exit(fn -> System.put_env(before) end)
+    System.put_env(Map.new(names, &{&1, "the server's"}))
+
+    seen = fn handle ->
+      {:ok, endpoint} = Apps.endpoint(handle)
+
+      for name <- names do
+        {:ok, %{"value" => value}} = Client.request(endpoint, "getenv", %{"name" => name})
+        value
+      end
+    end
+
+    launch!(%{"command" => "elixir #{@fake_app}", "name" => "plain"})
+    assert seen.("plain") == [nil, nil]
+    Launcher.stop("plain")
+
+    env = %{"HOB_DEV_TOKEN" => "its own"}
+    launch!(%{"command" => "elixir #{@fake_app}", "name" => "given", "env" => env})
+    assert seen.("given") == ["its own", nil]
+    Launcher.stop("given")
+  end
+
+  test "a line that never ends is kept in pieces, and what isn't UTF-8 is still sent" do
+    print = ~S'''
+    :io.setopts(:standard_io, encoding: :latin1)
+    IO.binwrite(["caf", 0xE9, "\n", String.duplicate("q", 40_000)])
+    Process.sleep(:infinity)
+    '''
+
+    spec = %{"command" => ["elixir", "-e", print], "name" => "endless", "timeout" => 0}
+    {:ok, _starting} = Launcher.launch(spec)
+    await_line("endless", String.duplicate("q", 16_384))
+    await_line("endless", "caf\uFFFD")
+
+    assert {:ok, [%{"text" => text}]} = Tools.call("output", %{"app" => "endless"})
+    assert "caf\uFFFD" in JSON.decode!(text)["lines"]
+    Launcher.stop("endless")
+  end
+
+  @print %{
+    "command" => ["elixir", "-e", ~S|IO.puts("got " <> System.get_env("PW")); System.halt(1)|],
+    "env" => %{"PW" => "hunter2"},
+    "timeout" => 30_000
+  }
+
+  test "an app keeps the secrets it was launched with when it is started again" do
+    spec = Map.put(@print, "name", "secretive")
+    assert {:error, message} = Launcher.launch(spec, ["hunter2"])
+    assert message =~ "got [masked]"
+
+    assert {:error, message} = Launcher.restart("secretive", 30_000)
+    assert [_before, _first, _again] = String.split(message, "got [masked]")
+    refute message =~ "hunter2"
+  end
+
+  test "neither an app's secrets nor its output are in what is said of its process" do
+    {:error, _exited} = Launcher.launch(Map.put(@print, "name", "quiet"), ["hunter2"])
+    {:error, _exited} = Launcher.launch(Map.put(@print, "name", "silent"), ["other-secret"])
+
+    [quiet, silent] =
+      for name <- ["quiet", "silent"] do
+        [{pid, _value}] = Registry.lookup(Hob.DevServer.Launcher.Registry, name)
+        pid
+      end
+
+    # As a map, with every field.
+    everything = silent |> :sys.get_state() |> Map.from_struct() |> inspect(limit: :infinity)
+    assert everything =~ "got hunter2"
+    refute everything =~ "other-secret"
+    refute inspect(:sys.get_status(quiet), limit: :infinity) =~ "hunter2"
+
+    # A call it doesn't know ends it, with its state as an argument in the stack trace.
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {{:function_clause, _stacktrace}, _call} =
+                 catch_exit(GenServer.call(quiet, :unknown))
+
+        refute Process.alive?(quiet)
+        Logger.flush()
+      end)
+
+    assert log =~ "terminating"
+    refute log =~ "hunter2"
+  end
+
+  test "the last line of an app that hangs is shown, also if it hasn't ended" do
+    hangs = ["elixir", "-e", ~S|IO.write("waiting for hunter2"); Process.sleep(:infinity)|]
+    spec = %{"command" => hangs, "name" => "hangs", "timeout" => 0}
+    {:ok, _starting} = Launcher.launch(spec, ["hunter2"])
+
+    assert Enum.find(1..200, fn _try ->
+             Launcher.tail("hangs", 5) == {:ok, ["waiting for [masked]"]} ||
+               Process.sleep(50) == :never
+           end)
+
+    Launcher.stop("hangs")
   end
 
   test "host tools act on the most recent live app when no app is given" do

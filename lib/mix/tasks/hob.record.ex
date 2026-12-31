@@ -85,9 +85,7 @@ defmodule Mix.Tasks.Hob.Record do
     launched =
       attached ||
         Targets.launch(@handle,
-          # Ctrl-C at the break prompt ends this VM without cleanup: the app goes with it.
-          command:
-            Targets.tied_to_this_vm(opts[:command] || Hob.DevServer.Launcher.default_command()),
+          command: opts[:command],
           cwd: opts[:cwd],
           env: Map.new(Keyword.get_values(opts, :env), &Targets.env_pair!/1),
           timeout: opts[:timeout]

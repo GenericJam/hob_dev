@@ -71,10 +71,10 @@ drive an app you start yourself, run it with `HOB_INSPECT=1` (or put
 ## Start the server
 
 ```bash
-mix hob.server                 # http://127.0.0.1:4050
-mix hob.server --port 0        # any free port
-mix hob.server --token SECRET  # fixed token (or HOB_DEV_TOKEN); random per run otherwise
-mix hob.server --open          # also open the dashboard
+mix hob.server                    # http://127.0.0.1:4050
+mix hob.server --port 0           # any free port
+mix hob.server --token-file PATH  # fixed token (or HOB_DEV_TOKEN); random per run otherwise
+mix hob.server --open             # also open the dashboard
 ```
 
 It prints how to connect:
@@ -100,8 +100,17 @@ other `Host`, `host.docker.internal` included, and requests from web pages of an
 `Origin`.
 
 The token is the password for the run. A new token invalidates earlier MCP
-configurations, so give a fixed one with `--token` or `HOB_DEV_TOKEN` if you
-don't want to re-add the server after every restart.
+configurations, so give a fixed one if you don't want to re-add the server after every
+restart:
+
+- **`--token-file PATH`** is the one to prefer: a file with the token and nothing else in it, which
+  only you can read. `(umask 077; openssl rand -hex 32 > ~/.hob-dev-token)` makes one. The server
+  warns if the file's mode lets others read it; on Windows it doesn't look.
+- **`HOB_DEV_TOKEN`** hides it from other users as well. Every program started from the same shell
+  gets it, except the apps the server launches.
+- **`--token SECRET`** still works, but every user of the machine can read it in the list of
+  processes while the server runs. So can they during `claude mcp add` with the token written out,
+  and `--open` gives the browser a link with the token in it.
 
 ## Connect an agent
 
@@ -109,7 +118,7 @@ don't want to re-add the server after every restart.
 
 ```bash
 claude mcp add --transport http hob http://127.0.0.1:4050/mcp \
-  --header "Authorization: Bearer $HOB_DEV_TOKEN"
+  --header "Authorization: Bearer $(cat ~/.hob-dev-token)"
 ```
 
 **Any MCP client with Streamable HTTP**
@@ -312,7 +321,16 @@ server launched.
 
 ## Notes
 
-- Apps launched by the server are stopped when the server shuts down normally. If
-  the server is killed, they keep running; stop them yourself.
+- **On macOS and Linux** the apps end with the server, also when it is killed: they get SIGTERM, and
+  SIGKILL after 5 seconds if they are still there. The same goes for `mix hob.smoke`,
+  `mix hob.monkey` and `mix hob.record`. A script given as the command ends with the programs it
+  started, except those that left its process group. If the script itself has ended before, what it
+  started in the background stays.
+- **On Windows** they end only when the server shuts down normally. If it is killed, they keep
+  running, also headless ones, which you can't see: end them in the Task Manager.
+- Nothing can be typed into a launched app's standard input. It stays open and empty.
+- Launched apps don't inherit `HOB_DEV_TOKEN` and `HOB_DEV_SERVER_FILE`. One that needs them can get
+  them through `env`.
+- Output is kept up to 10,000 lines per app. A line of more than 16 KB counts as several.
 - The `launch` command line is split like a shell would split it, but it is not run
   by a shell: no pipes, redirection or variable expansion. Use `env` for variables.

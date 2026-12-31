@@ -10,6 +10,10 @@ defmodule HobDev.Release.Icons do
   @source "#{@branding}/icon.png"
   @small_source "#{@branding}/icon-small.png"
 
+  # The picture of a new project: priv/templates/hob.new/icon.png in GenericJam/hob_new. When it changes
+  # there, `sha256sum` of the new one is added here, and the old one stays for the projects that have it.
+  @defaults ["380b2c88faf67023aa94b28d98ddad6370ae9e74bbcc201e91e9f8595d57f6c5"]
+
   # Git writes files in any order, so both can be of the same moment.
   @tolerance_seconds 2
 
@@ -55,6 +59,22 @@ defmodule HobDev.Release.Icons do
 
       true ->
         []
+    end
+  end
+
+  @doc "What to know about the picture in the project at `root`, as sentences."
+  @spec warnings(Path.t()) :: [String.t()]
+  def warnings(root) do
+    with {:ok, picture} <- root |> Path.join(@source) |> File.read(),
+         digest = :sha256 |> :crypto.hash(picture) |> Base.encode16(case: :lower),
+         true <- digest in @defaults do
+      [
+        "The app has the icon of every new hob project. This installs your own picture: " <>
+          "mix hob.icon --source PATH --platforms"
+      ]
+    else
+      # Another picture, or none, which `problems/3` reports.
+      _own_or_none -> []
     end
   end
 

@@ -8,21 +8,7 @@ defmodule Hob.DevServer.Targets do
   alias Hob.DevServer.Launcher.Crash
   alias Hob.Inspector.Client
 
-  # Runs the command in the background and stops it (SIGTERM) when stdin reaches its end,
-  # which happens when this VM goes away however it ends; otherwise exits as it does.
-  # (A background job's stdin is /dev/null unless redirected: hence fd 3.)
-  @tie """
-  exec 3<&0
-  "$@" </dev/null 3<&- &
-  app=$!
-  (cat <&3; kill -TERM "$app") >/dev/null 2>&1 &
-  exec 3<&-
-  watcher=$!
-  wait "$app"
-  status=$?
-  kill "$watcher" 2>/dev/null
-  exit "$status"
-  """
+  @tail_lines 40
 
   @doc "Starts the launcher (and the PubSub it reports on) for a task; returns the supervisor."
   @spec start_launcher() :: pid()
@@ -39,7 +25,8 @@ defmodule Hob.DevServer.Targets do
 
   @doc """
   Launches the app as `handle`: `:command` (default `mix run --no-halt`), `:cwd`, `:env`
-  (a map), `:headless`, `:timeout` (ms to wait for its endpoint, default 120000).
+  (a map), `:headless`, `:timeout` (ms to wait for its endpoint, default 120000), `:secrets` (texts
+  to mask in the app's output, which an error has).
   """
   @spec launch(String.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def launch(handle, opts) do
@@ -54,36 +41,19 @@ defmodule Hob.DevServer.Targets do
       "timeout" => timeout
     }
 
-    case Launcher.launch(spec) do
+    case Launcher.launch(spec, opts[:secrets] || []) do
       {:ok, %{status: :running}} ->
         {:ok, %{handle: handle, endpoint: endpoint!(handle), launched: true, timeout: timeout}}
 
       {:ok, %{status: status}} ->
         tail = output_tail(handle)
         Launcher.stop(handle)
-        {:error, "the app is still #{status} after #{timeout} ms:\n" <> tail}
+        {:error, Enum.join(["the app is still #{status} after #{timeout} ms:" | tail], "\n")}
 
       {:error, message} ->
         {:error, "the app didn't start: " <> message}
     end
   end
-
-  @doc """
-  `command` (a string split like a shell would, or a list) wrapped so the app it starts
-  is stopped when this VM exits, even abruptly (Ctrl-C at the break prompt, a kill): the
-  app is signalled once the launcher's end of its standard input closes. On Windows,
-  where Ctrl-C reaches the whole console anyway, the command is left as it is.
-  """
-  @spec tied_to_this_vm(String.t() | [String.t()]) :: String.t() | [String.t()]
-  def tied_to_this_vm(command) do
-    case :os.type() do
-      {:win32, _} -> command
-      _unix -> ["sh", "-c", @tie, "hob-app" | argv(command)]
-    end
-  end
-
-  defp argv(command) when is_binary(command), do: OptionParser.split(command)
-  defp argv(command) when is_list(command), do: command
 
   @doc "An app already running with `HOB_INSPECT=1`: `file:` its endpoint file, or `app:`."
   @spec attach(keyword()) :: {:ok, map()} | {:error, String.t()}
@@ -140,14 +110,16 @@ defmodule Hob.DevServer.Targets do
 
   @doc """
   What there is to say about a launched app that stopped: how it exited, the crash details
-  the launcher gathered, and its last output.
+  the launcher gathered, and its last output, with the secrets it was launched with masked in
+  both.
   """
   @spec exit_report(String.t()) :: [String.t()]
   def exit_report(handle) do
     case Launcher.info(handle) do
       {:ok, info} ->
         status = ["the app #{info.status}" <> exit_status(info[:exit_status])]
-        status ++ crash_lines(info[:crash]) ++ ["last output:" | indent(output_tail(handle))]
+        tail = Enum.map(output_tail(handle), &("  " <> &1))
+        status ++ crash_lines(handle, info[:crash]) ++ ["last output:" | tail]
 
       {:error, message} ->
         [message]
@@ -157,17 +129,18 @@ defmodule Hob.DevServer.Targets do
   defp exit_status(nil), do: ""
   defp exit_status(status), do: " (exit status #{status})"
 
-  defp crash_lines(nil), do: []
-  defp crash_lines(crash), do: Crash.lines(crash)
+  defp crash_lines(_handle, nil), do: []
 
-  defp indent(text), do: text |> String.split("\n") |> Enum.map(&("  " <> &1))
+  defp crash_lines(handle, crash) do
+    {:ok, lines} = Launcher.mask(handle, Crash.lines(crash))
+    lines
+  end
 
-  @doc "The launched app's last `lines` lines of output."
-  @spec output_tail(String.t(), pos_integer()) :: String.t()
-  def output_tail(handle, lines \\ 40) do
-    case Launcher.output(handle, nil, lines) do
-      {:ok, %{lines: lines}} -> Enum.join(lines, "\n")
-      {:error, _} -> ""
+  # The launched app's last lines of output.
+  defp output_tail(handle) do
+    case Launcher.tail(handle, @tail_lines) do
+      {:ok, lines} -> lines
+      {:error, _} -> []
     end
   end
 

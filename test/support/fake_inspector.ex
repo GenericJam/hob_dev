@@ -3,7 +3,8 @@ defmodule Hob.TestSupport.DevServer.FakeInspector do
   # A stand-in for a running application's inspector endpoint (`Hob.Inspector.Server`):
   # one JSON object per line each way, with a token, announced by an endpoint file. Each
   # request is sent to the owner as `{:inspector_request, cmd, args}` and answered by
-  # `handler.(cmd, args)` (`{:ok, result}` or `{:error, message}`).
+  # `handler.(cmd, args)` (`{:ok, result}` or `{:error, message}`). One that asks to stay out of a
+  # trace the application is recording is also sent as `{:inspector_untraced, cmd}`.
 
   @spec start((String.t(), map() -> {:ok, term()} | {:error, String.t()}), keyword()) :: map()
   def start(handler, opts \\ []) do
@@ -79,6 +80,7 @@ defmodule Hob.TestSupport.DevServer.FakeInspector do
 
   defp answer(%{"token" => token} = request, token, handler, owner) do
     send(owner, {:inspector_request, request["cmd"], request["args"]})
+    if request["trace"] == false, do: send(owner, {:inspector_untraced, request["cmd"]})
 
     case handler.(request["cmd"], request["args"]) do
       {:ok, result} -> %{ok: true, result: result}
