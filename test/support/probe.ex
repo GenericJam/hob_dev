@@ -37,12 +37,35 @@ defmodule HobDev.TestSupport.Probe do
     end
   end
 
+  @doc "Starts a process that keeps the messages it gets, for `collected/2`."
+  def start_collector, do: spawn(fn -> collect([]) end)
+
+  @doc "The messages a collector got, once there are `count`."
+  def collected(collector, count) do
+    send(collector, {:collected, self(), count})
+
+    receive do
+      {^collector, messages} -> messages
+    end
+  end
+
+  defp collect(messages) do
+    receive do
+      {:collected, from, count} when length(messages) >= count ->
+        send(from, {self(), Enum.reverse(messages)})
+        collect(messages)
+
+      message when elem(message, 0) != :collected ->
+        collect([message | messages])
+    end
+  end
+
   @doc "Pairs with a host in this VM through the network, and pushes. Returns what came of it."
   def pair_and_push(host, modules) do
     identity = Identity.generate()
     words = Host.open_pairing(host)
 
-    with {:ok, target} <- Push.pair(Host.address(host), words, identity, "laptop"),
+    with {:ok, target, _system} <- Push.pair(Host.address(host), words, identity, "laptop"),
          {:ok, connection} <- Push.connect(target, identity) do
       result = Push.push(connection, modules)
       Push.close(connection)

@@ -5,7 +5,7 @@ defmodule HobDev.PushTest do
 
   alias HobDev.{Host, Push}
   alias HobDev.Host.Loader
-  alias HobDev.Push.{Identity, Manifest, Protocol, Version}
+  alias HobDev.Push.{Build, Identity, Manifest, Protocol, Version}
   alias HobDev.TestSupport.{BeamFixture, Files, Probe, Target, Wire}
 
   @moduletag :capture_log
@@ -39,13 +39,16 @@ defmodule HobDev.PushTest do
       first = BeamFixture.modules([BeamFixture.counter(name, :first)])
       second = BeamFixture.modules([BeamFixture.counter(name, :second)])
 
-      assert Push.push(context.connection, first) == {:ok, %{loaded: [name], deleted: []}}
+      assert Push.push(context.connection, first) ==
+               {:ok, %{loaded: [name], deleted: [], left: []}}
 
       {:ok, counter} = Target.call(vm, GenServer, :start, [String.to_atom(name), 0])
       for count <- 1..3, do: assert(Target.call(vm, GenServer, :call, [counter, :add]) == count)
       assert Target.call(vm, GenServer, :call, [counter, :read]) == {:first, 3}
 
-      assert Push.push(context.connection, second) == {:ok, %{loaded: [name], deleted: []}}
+      assert Push.push(context.connection, second) ==
+               {:ok, %{loaded: [name], deleted: [], left: []}}
+
       assert Target.call(vm, GenServer, :call, [counter, :read]) == {:second, 3}
     end
 
@@ -74,7 +77,7 @@ defmodule HobDev.PushTest do
 
       refute Target.loaded?(vm, gone)
       assert Push.manifest(connection) == {:ok, Manifest.hashes(later)}
-      assert Push.push(connection, later) == {:ok, %{loaded: [], deleted: []}}
+      assert Push.push(connection, later) == {:ok, %{loaded: [], deleted: [], left: []}}
     end
 
     # The files, the wire and the VM together, over many steps.
@@ -105,18 +108,143 @@ defmodule HobDev.PushTest do
         end
       end
     end
+  end
 
-    test "from a build directory runs on the target", %{vm: vm} = context do
-      ebin = Path.join([Files.temp_dir(), "lib", "my_app", "ebin"])
-      File.mkdir_p!(ebin)
-      {name, beam} = BeamFixture.compile(BeamFixture.value(BeamFixture.unique_name("Built"), 7))
-      File.write!(Path.join(ebin, name <> ".beam"), beam)
-      File.write!(Path.join(ebin, "my_app.app"), "{application, my_app, []}.")
-
-      {:ok, modules} = Manifest.from_build(Path.expand("../../..", ebin), :my_app)
-      assert {:ok, %{loaded: [^name]}} = Push.push(context.connection, modules)
-      assert Target.value(vm, name) == 7
+  describe "modules of the app's own build" do
+    setup do
+      dir = Path.join(Files.temp_dir(), "ebin")
+      File.mkdir_p!(dir)
+      %{dir: dir}
     end
+
+    defp build_app(vm, dir, sources) do
+      for source <- sources,
+          {name, beam} = BeamFixture.compile(source),
+          do: File.write!(Path.join(dir, name <> ".beam"), beam)
+
+      true = Target.call(vm, :code, :add_patha, [String.to_charlist(dir)])
+    end
+
+    defp connect_to_app(vm, dir) do
+      build = %Build{app: "my_app", dirs: %{"my_app" => dir}}
+      {target, identity} = Target.pair(vm, Target.start_host(vm, build: build))
+      {:ok, connection} = Push.connect(target, identity, build)
+      connection
+    end
+
+    defp values(names, value),
+      do: BeamFixture.modules(Enum.map(names, &BeamFixture.value(&1, value)))
+
+    test "aren't sent if they are the same, and are replaced if not", %{vm: vm, dir: dir} do
+      [same, changed] = for _nth <- 1..2, do: BeamFixture.unique_name("Own")
+      build_app(vm, dir, for(name <- [same, changed], do: BeamFixture.value(name, 1)))
+      connection = connect_to_app(vm, dir)
+      assert connection.apps == ["my_app"]
+      nothing = {:ok, %{loaded: [], deleted: [], left: []}}
+      assert Push.push(connection, values([same, changed], 1)) == nothing
+
+      for value <- [2, 1] do
+        modules = Map.merge(values([same], 1), values([changed], value))
+
+        assert Push.push(connection, modules) ==
+                 {:ok, %{loaded: [changed], deleted: [], left: []}}
+
+        assert {Target.value(vm, same), Target.value(vm, changed)} == {1, value}
+        assert Push.push(connection, modules) == nothing
+      end
+    end
+
+    # The VM would load it from its file at the first call.
+    test "are those the host started with, whatever is compiled later", %{vm: vm, dir: dir} do
+      name = BeamFixture.unique_name("Later")
+      build_app(vm, dir, [BeamFixture.value(name, 1)])
+      connection = connect_to_app(vm, dir)
+      build_app(vm, dir, [BeamFixture.value(name, 2)])
+
+      assert Push.push(connection, values([name], 1)) ==
+               {:ok, %{loaded: [], deleted: [], left: []}}
+
+      assert Target.value(vm, name) == 1
+    end
+
+    test "are sent if the VM ran something else than the file when the host started", context do
+      %{vm: vm, dir: dir} = context
+      name = BeamFixture.unique_name("Stale")
+      build_app(vm, dir, [BeamFixture.value(name, 1)])
+      assert Target.call(vm, String.to_atom(name), :value, []) == 1
+      build_app(vm, dir, [BeamFixture.value(name, 2)])
+      connection = connect_to_app(vm, dir)
+
+      assert {:ok, %{loaded: [^name]}} = Push.push(connection, values([name], 2))
+      assert Target.value(vm, name) == 2
+    end
+
+    # The VM doesn't have such a module, so it doesn't run what is here.
+    test "are sent if their @on_load function failed there, and why is said", context do
+      %{vm: vm, dir: dir} = context
+      name = BeamFixture.unique_name("Unloaded")
+      source = BeamFixture.on_load(name, {:error, :no_library})
+      build_app(vm, dir, [source])
+      connection = connect_to_app(vm, dir)
+      refute Target.loaded?(vm, name)
+
+      assert {:error, {:incomplete, %{loaded: []}, [{^name, text}]}} =
+               Push.push(connection, BeamFixture.modules([source]))
+
+      assert text =~ "@on_load function failed"
+
+      # Once it can be loaded, it is.
+      right = BeamFixture.modules([BeamFixture.on_load(name, :ok)])
+      assert {:ok, %{loaded: [^name]}} = Push.push(connection, right)
+      assert Target.value(vm, name) == :loaded
+    end
+
+    test "are left if they are gone here, also when a push has replaced them", context do
+      %{vm: vm, dir: dir} = context
+      name = BeamFixture.unique_name("Left")
+      build_app(vm, dir, [BeamFixture.value(name, 1)])
+      connection = connect_to_app(vm, dir)
+      left = {:ok, %{loaded: [], deleted: [], left: [name]}}
+      assert Push.push(connection, %{}) == left
+      assert {:ok, %{loaded: [^name]}} = Push.push(connection, values([name], 2))
+      assert Push.push(connection, %{}) == left
+      assert Target.value(vm, name) == 2
+
+      # A client that asks for it all the same.
+      {:ok, manifest} = Push.manifest(connection)
+      :ok = Protocol.send_message(connection.socket, push_of([], [name], manifest))
+
+      assert {:ok, {:push_refused, [{^name, text}]}} =
+               Protocol.recv_message(connection.socket, [:push_refused, :push_reply], 30_000)
+
+      assert text =~ "in the target's own build"
+    end
+
+    test "don't open the way to any other module", %{vm: vm, dir: dir} do
+      connection = connect_to_app(vm, dir)
+
+      # The last is one of a dependency that isn't given as a path.
+      for module <- [:lists, :ssl, :httpc, Enum, Host, Loader, Push, Phoenix] do
+        true = Target.call(vm, :code, :add_pathz, [~c"#{:code.lib_dir(:phoenix)}/ebin"])
+        entries = BeamFixture.entries([BeamFixture.compile_empty(module)])
+        assert {:error, {:refused, [{_name, text}]}} = Push.push(connection, entries)
+        assert text =~ "it isn't the app's"
+      end
+    end
+  end
+
+  test "who asked to know is told what a push did, and by whom", %{vm: vm} do
+    collector = Target.call(vm, Probe, :start_collector, [])
+    host = Target.start_host(vm, notify: collector)
+    connection = Target.connect(Target.pair(vm, host))
+    name = BeamFixture.unique_name("Told")
+    modules = BeamFixture.modules([BeamFixture.value(name, 1)])
+    {:ok, _summary} = Push.push(connection, modules)
+    md5 = modules[name].md5
+    outcome = %{loaded: [{name, md5}], deleted: [], not_loaded: []}
+
+    assert Target.call(vm, Probe, :collected, [collector, 2]) ==
+             [{Host, {:paired, "test"}}, {Host, {:pushed, "test", outcome}}]
   end
 
   describe "a connection" do
@@ -163,13 +291,13 @@ defmodule HobDev.PushTest do
 
     test "to a target with another native library explains the difference", context do
       native = %{version: "0.1.0", variant: "inspect", sources: "aaaa"}
-      host = Target.start_host(context.vm, native: native)
+      host = Target.start_host(context.vm, build: %Build{native: native})
       {target, identity} = Target.pair(context.vm, host)
 
-      assert {:ok, _connection} = Push.connect(target, identity, native)
+      assert {:ok, _connection} = Push.connect(target, identity, %Build{native: native})
 
       assert {:error, {:version_mismatch, [text]}} =
-               Push.connect(target, identity, %{native | sources: "bbbb"})
+               Push.connect(target, identity, %Build{native: %{native | sources: "bbbb"}})
 
       assert text =~ "the target has aaaa, this machine bbbb"
       assert text =~ "build it again on the target"
@@ -324,7 +452,7 @@ defmodule HobDev.PushTest do
       assert {:error, {:incomplete, %{loaded: [^other]}, [{^native, text}]}} =
                Push.push(connection, second)
 
-      assert text =~ "restart the target"
+      assert text =~ "start it again"
       assert {Target.value(vm, native), Target.value(vm, other)} == {1, 2}
 
       # It isn't taken for done: the next push tries again.
@@ -428,7 +556,7 @@ defmodule HobDev.PushTest do
 
     connection = Target.connect(Target.pair(vm, Target.start_host(vm)))
     assert Push.manifest(connection) == {:ok, Manifest.hashes(modules)}
-    assert Push.push(connection, %{}) == {:ok, %{loaded: [], deleted: [name]}}
+    assert Push.push(connection, %{}) == {:ok, %{loaded: [], deleted: [name], left: []}}
     refute Target.loaded?(vm, name)
   end
 
@@ -571,9 +699,15 @@ defmodule HobDev.PushTest do
     {port, _task} =
       Wire.start_fake(identity, fn tls ->
         {:ok, _hello} = Protocol.recv_message(tls, [:hello], 30_000)
-        :ok = Protocol.send_message(tls, {:hello_reply, %{accepted?: true, texts: []}})
+
+        :ok =
+          Protocol.send_message(
+            tls,
+            {:hello_reply, %{accepted?: true, apps: [], texts: [], missing: []}}
+          )
+
         {:ok, _request} = Protocol.recv_message(tls, [:manifest_request], 30_000)
-        :ok = Protocol.send_message(tls, {:manifest, manifest})
+        :ok = Protocol.send_message(tls, {:manifest, %{modules: manifest, built: []}})
         {:ok, _push} = Protocol.recv_message(tls, [:push], 30_000)
         if reply, do: Protocol.send_message(tls, reply)
         :ssl.close(tls)

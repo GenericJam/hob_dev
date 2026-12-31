@@ -12,12 +12,7 @@ defmodule HobDev.Host.Trust do
 
   @doc "Makes the directory if it isn't there, and refuses one that others can write to."
   @spec prepare(Path.t()) :: :ok | {:error, {:open_to_others | File.posix(), Path.t()}}
-  def prepare(dir) do
-    case PrivateFile.make_dir(dir) do
-      :ok -> PrivateFile.check_unwritable(dir)
-      {:error, reason} -> {:error, {reason, dir}}
-    end
-  end
+  def prepare(dir), do: PrivateFile.prepare_dir(dir)
 
   @doc "Whether the key `fingerprint` is trusted. If its file can't be read as it was written, it isn't."
   @spec trusted?(Path.t(), String.t()) :: boolean()
@@ -30,7 +25,9 @@ defmodule HobDev.Host.Trust do
          do: {:ok, for(file <- files, label = label(dir, file), into: %{}, do: {file, label})}
   end
 
-  defp label(dir, fingerprint) do
+  @doc "The name the machine with this key gave itself, or nil if the key isn't trusted."
+  @spec label(Path.t(), String.t()) :: String.t() | nil
+  def label(dir, fingerprint) do
     with true <- fingerprint?(fingerprint),
          {:ok, label} <- File.read(Path.join(dir, fingerprint)),
          true <- Protocol.label?(label) do

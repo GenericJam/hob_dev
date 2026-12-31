@@ -87,7 +87,7 @@ defmodule HobDev.Push.ProtocolTest do
 
   # Found by the property above: the second entry used to win without a word.
   test "a manifest that names a module twice is an error" do
-    entry = <<8::16, "Elixir.A", 0::256>>
+    entry = <<8::16, "Elixir.A", 0, 0::256>>
     assert {:ok, _manifest} = Protocol.decode(:manifest, <<1::32, entry::binary>>)
 
     assert Protocol.decode(:manifest, <<2::32, entry::binary, entry::binary>>) ==
@@ -102,7 +102,7 @@ defmodule HobDev.Push.ProtocolTest do
         delete: [name <> "2"]
       }
 
-      for message <- [{:push, push}, {:manifest, %{(name <> "3") => hash}}] do
+      for message <- [{:push, push}, {:manifest, %{modules: %{(name <> "3") => hash}, built: []}}] do
         assert read(frame(message)) == {:ok, message, ""}
       end
 
@@ -135,7 +135,7 @@ defmodule HobDev.Push.ProtocolTest do
 
   test "another protocol version is told apart from something else entirely" do
     assert Protocol.decode_header(<<"HOBP", 9, 200, 0::32>>, []) ==
-             {:error, {:protocol_version, 9, 2}}
+             {:error, {:protocol_version, 9, 3}}
 
     assert Protocol.decode_header("GET / HTTP", []) == {:error, :not_hob}
   end

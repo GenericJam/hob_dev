@@ -73,6 +73,42 @@ defmodule HobDev.Push.Address do
     end
   end
 
+  @doc """
+  Reads an address as a person types it, with a port or without: `192.168.1.20`, `192.168.1.20:4051`,
+  `fd00::1`, `[fd00::1]:4051`. Names of machines aren't looked up.
+  """
+  @spec parse(String.t(), :inet.port_number()) ::
+          {:ok, {:inet.ip_address(), :inet.port_number()}} | :error
+  def parse(text, default_port) do
+    {address, port} =
+      case Regex.run(~r/\A(?:\[([^\]]*)\]|([^:]*))(?::([0-9]{1,5}))?\z/, text) do
+        [_all, "", v4 | port] -> {v4, port}
+        [_all, v6 | rest] -> {v6, Enum.drop(rest, 1)}
+        nil -> {text, []}
+      end
+
+    port = if port == [], do: default_port, else: port |> hd() |> String.to_integer()
+
+    with true <- port in 1..65_535 and address =~ ~r/\A[0-9a-fA-F:.]+\z/,
+         {:ok, ip} <- address |> String.to_charlist() |> :inet.parse_strict_address() do
+      {:ok, {ip, port}}
+    else
+      _wrong -> :error
+    end
+  end
+
+  @doc "An address as `parse/2` reads it, without the port if it is the default one."
+  @spec to_text({:inet.ip_address(), :inet.port_number()}, :inet.port_number()) :: String.t()
+  def to_text({ip, port}, default_port) do
+    text = ip |> :inet.ntoa() |> List.to_string()
+
+    cond do
+      port == default_port -> text
+      tuple_size(ip) == 8 -> "[#{text}]:#{port}"
+      true -> "#{text}:#{port}"
+    end
+  end
+
   @doc "This machine's addresses, of the network interfaces that are up."
   @spec own() :: [:inet.ip_address()]
   def own do

@@ -23,9 +23,20 @@ defmodule HobDev.TestSupport.PushGenerators do
   def version do
     native = fixed_map(%{version: text(), variant: text(), sources: text()})
 
-    gen all(otp <- text(), elixir <- text(), native <- one_of([constant(nil), native])) do
-      %Version{otp: otp, elixir: elixir, native: native}
+    gen all(
+          otp <- text(),
+          elixir <- text(),
+          native <- one_of([constant(nil), native]),
+          app <- one_of([constant(nil), text()])
+        ) do
+      %Version{otp: otp, elixir: elixir, native: native, app: app}
     end
+  end
+
+  # Few names and hashes, so that two machines have some in common.
+  def deps do
+    names = member_of(~w(ecto jason plug req))
+    map(list_of({names, map(integer(0..2), &<<&1::256>>)}, max_length: 6), &Map.new/1)
   end
 
   def message do
@@ -43,15 +54,31 @@ defmodule HobDev.TestSupport.PushGenerators do
       message(:pair_start, fixed_map(%{a: binary(length: 256)})),
       message(:pair_challenge, fixed_map(%{salt: binary(length: 16), b: binary(length: 256)})),
       message(:pair_proof, fixed_map(%{proof: binary(length: 32), label: label()})),
-      message(:pair_reply, fixed_map(%{proof: binary(length: 32)})),
+      message(
+        :pair_reply,
+        fixed_map(%{proof: binary(length: 32), system: member_of(Protocol.systems())})
+      ),
       message(:pair_reply, fixed_map(%{refusal: member_of(Protocol.refusals())})),
-      message(:hello, version()),
+      message(
+        :hello,
+        map({version(), deps()}, fn {version, deps} -> %{version | deps: deps} end)
+      ),
       message(
         :hello_reply,
-        fixed_map(%{accepted?: boolean(), texts: list_of(text(), max_length: 4)})
+        fixed_map(%{
+          accepted?: boolean(),
+          apps: names,
+          texts: list_of(text(), max_length: 4),
+          missing: list_of(text(), max_length: 4)
+        })
       ),
       message(:manifest_request, constant(%{})),
-      message(:manifest, manifest()),
+      message(
+        :manifest,
+        map({manifest(), manifest()}, fn {modules, other} ->
+          %{modules: modules, built: Enum.filter(Map.keys(modules), &is_map_key(other, &1))}
+        end)
+      ),
       message(
         :push,
         fixed_map(%{

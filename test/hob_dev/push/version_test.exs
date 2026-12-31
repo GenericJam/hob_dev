@@ -18,9 +18,9 @@ defmodule HobDev.Push.VersionTest do
     assert {:error, [text]} = Version.check(@version, %{@version | elixir: "1.19.5"})
     assert text =~ "the target runs 1.20.1, this machine 1.19.5"
 
-    assert {:ok, [patch]} = Version.check(@version, %{@version | elixir: "1.20.2"})
+    assert {:ok, [patch], []} = Version.check(@version, %{@version | elixir: "1.20.2"})
     assert patch =~ "this machine 1.20.2"
-    assert {:ok, [_note]} = Version.check(@version, %{@version | elixir: "1.20.0-rc.5"})
+    assert {:ok, [_note], []} = Version.check(@version, %{@version | elixir: "1.20.0-rc.5"})
   end
 
   test "each difference in the native library is a problem that says to build it again" do
@@ -40,6 +40,69 @@ defmodule HobDev.Push.VersionTest do
     assert text =~ "this machine named none"
   end
 
+  test "another app is a problem that names both" do
+    host = %{@version | app: "notes"}
+    assert {:error, [text]} = Version.check(host, %{@version | app: "calc"})
+    assert text =~ "The target runs notes, and this project is calc"
+    assert {:error, [_text]} = Version.check(host, @version)
+    assert {:error, [_text]} = Version.check(@version, host)
+  end
+
+  test "a dependency that is another one there is missing, and doesn't stop the push" do
+    host = %{@version | deps: %{"jason" => <<1::256>>}}
+    client = %{@version | deps: %{"jason" => <<2::256>>}}
+
+    for project <- [<<0::256>>, <<1::256>>] do
+      assert {:ok, [], [text]} = Version.check(host, %{client | project: project})
+      assert text =~ "jason is another one there"
+      assert text =~ "mix deps.get"
+    end
+  end
+
+  test "a dependency the target doesn't have is a note if mix.exs is the same" do
+    client = %{@version | deps: %{"new" => <<1::256>>}}
+    assert {:ok, [note], []} = Version.check(@version, client)
+    assert note =~ "has no dependency new, though mix.exs is the same"
+    assert note =~ "another system, environment or variable"
+  end
+
+  test "a dependency the target doesn't have is missing if mix.exs differs" do
+    client = %{@version | deps: %{"new" => <<1::256>>}, project: <<1::256>>}
+    assert {:ok, [], [text]} = Version.check(@version, client)
+    assert text =~ "has no dependency new"
+    assert text =~ "the target needs a build of its own"
+  end
+
+  test "a dependency that only the target has is a note, whatever mix.exs is" do
+    host = %{@version | deps: %{"old" => <<1::256>>}}
+
+    for project <- [<<0::256>>, <<1::256>>] do
+      assert {:ok, [note], []} = Version.check(host, %{@version | project: project})
+      assert note =~ "Only the target has the dependency old"
+    end
+  end
+
+  property "every dependency that isn't the same on both is named once, and no other" do
+    check all(
+            host <- PushGenerators.deps(),
+            client <- PushGenerators.deps(),
+            project <- map(integer(0..1), &<<&1::256>>)
+          ) do
+      {:ok, notes, missing} =
+        Version.check(%{@version | deps: host}, %{@version | deps: client, project: project})
+
+      names = Enum.uniq(Map.keys(host) ++ Map.keys(client))
+      differ = for name <- names, host[name] != client[name], do: name
+
+      told =
+        for text <- notes ++ missing,
+            [_all, name] = Regex.run(~r/dependency (\w+)/, text),
+            do: name
+
+      assert Enum.sort(told) == Enum.sort(differ)
+    end
+  end
+
   test "problems are reported together, without the notes" do
     client = %Version{otp: "28", elixir: "1.20.0", native: %{@native | sources: "def"}}
     assert {:error, [otp, native]} = Version.check(@version, client)
@@ -49,7 +112,7 @@ defmodule HobDev.Push.VersionTest do
 
   property "the same versions give neither a problem nor a note" do
     check all(version <- PushGenerators.version()) do
-      assert Version.check(version, version) == {:ok, []}
+      assert Version.check(version, version) == {:ok, [], []}
     end
   end
 
@@ -60,7 +123,13 @@ defmodule HobDev.Push.VersionTest do
             client <- PushGenerators.version(),
             host != client
           ) do
-      assert {_result, [_text | _more]} = Version.check(host, client)
+      texts =
+        case Version.check(host, client) do
+          {:ok, notes, []} -> notes
+          {:error, problems} -> problems
+        end
+
+      assert texts != []
     end
   end
 

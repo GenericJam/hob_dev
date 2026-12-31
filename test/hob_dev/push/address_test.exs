@@ -158,6 +158,46 @@ defmodule HobDev.Push.AddressTest do
     end
   end
 
+  property "an address is read back as it is written, with a port and without" do
+    check all(ip <- address(), port <- integer(1..65_535), default <- member_of([port, 4051])) do
+      text = Address.to_text({ip, port}, default)
+      assert Address.parse(text, default) == {:ok, {ip, port}}
+    end
+  end
+
+  property "any text is an address or an error" do
+    part =
+      member_of(["1", "192.168.1.20", ":", "::", "[", "]", "fd00::1", "%eth0", " ", "é", "70000"])
+
+    check all(text <- one_of([string(:printable), binary(), map(list_of(part), &Enum.join/1)])) do
+      case Address.parse(text, 4051) do
+        {:ok, {ip, port}} -> assert :inet.is_ip_address(ip) and port in 1..65_535
+        :error -> :ok
+      end
+    end
+  end
+
+  test "an address is read as people write it" do
+    v6 = {0xFD00, 0, 0, 0, 0, 0, 0, 1}
+
+    for {text, expected} <- [
+          {"192.168.1.20", {:ok, {{192, 168, 1, 20}, 4051}}},
+          {"192.168.1.20:80", {:ok, {{192, 168, 1, 20}, 80}}},
+          {"fd00::1", {:ok, {v6, 4051}}},
+          {"[fd00::1]", {:ok, {v6, 4051}}},
+          {"[fd00::1]:80", {:ok, {v6, 80}}},
+          {"192.168.1", :error},
+          {"192.168.1.20:0", :error},
+          {"192.168.1.20:65536", :error},
+          {"192.168.1.20:", :error},
+          {"studio-pc", :error},
+          {"fe80::1%eth0", :error},
+          {"", :error}
+        ] do
+      assert {text, Address.parse(text, 4051)} == {text, expected}
+    end
+  end
+
   test "this machine's addresses have loopback among them" do
     assert {127, 0, 0, 1} in Address.own()
   end

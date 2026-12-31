@@ -221,20 +221,21 @@ defmodule Hob.DevServer.Launcher.App do
         pair -> pair
       end)
 
-    port =
-      Port.open({:spawn_executable, executable}, [
-        :binary,
-        :exit_status,
-        :stderr_to_stdout,
-        :use_stdio,
-        :hide,
-        {:line, 16_384},
-        args: args,
-        cd: cwd,
-        env: env
-      ])
+    with {:ok, port} <- open_port(executable, args: args, cd: cwd, env: env),
+         do: {:ok, opened(state, port)}
+  end
 
-    {:os_pid, os_pid} = Port.info(port, :os_pid)
+  # Only this is rescued: `ErlangError` also catches a mistake such as a failed match.
+  defp open_port(executable, options) do
+    defaults = [:binary, :exit_status, :stderr_to_stdout, :use_stdio, :hide, {:line, 16_384}]
+    {:ok, Port.open({:spawn_executable, executable}, defaults ++ options)}
+  rescue
+    error in ErlangError -> {:error, "can't start #{executable}: #{inspect(error.original)}"}
+  end
+
+  defp opened(state, port) do
+    # A program that ends at once may be gone already. Its exit status is in the mailbox then.
+    os_pid = with {:os_pid, os_pid} <- Port.info(port, :os_pid), do: os_pid
     send(self(), :poll)
 
     state = %{
@@ -246,10 +247,7 @@ defmodule Hob.DevServer.Launcher.App do
     }
 
     broadcast(state, :changed)
-    {:ok, state}
-  rescue
-    error in ErlangError ->
-      {:error, "can't start #{state.run.executable}: #{inspect(error.original)}"}
+    state
   end
 
   defp begin_stop(state) do
@@ -324,7 +322,7 @@ defmodule Hob.DevServer.Launcher.App do
         app: other["app"],
         endpoint_file: other["file"],
         message:
-          "the launched process #{state.os_pid} exited; endpoint #{other["file"]} belongs to " <>
+          "the launched process#{state.os_pid && " #{state.os_pid}"} exited; endpoint #{other["file"]} belongs to " <>
             "pid #{other["os_pid"]} (#{other["app"]}), which is still running: an app that " <>
             "allows one instance hands off to its running copy and exits. Drive that copy, " <>
             "or stop it and launch again"

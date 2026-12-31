@@ -37,7 +37,7 @@ defmodule HobDev.HostTest do
 
   defp paired(host) do
     identity = Identity.generate()
-    {:ok, target} = pair(host, Host.open_pairing(host), identity)
+    {:ok, target, _system} = pair(host, Host.open_pairing(host), identity)
     {target, identity}
   end
 
@@ -255,6 +255,32 @@ defmodule HobDev.HostTest do
       assert Host.peers(host) == {:ok, %{fingerprint => "laptop"}}
     end
 
+    test "tells who is asked to know when it took a machine, and when it is over", %{dir: dir} do
+      host = start(dir, notify: self())
+      identity = Identity.generate()
+      {:ok, _target, _system} = pair(host, Host.open_pairing(host), identity)
+      assert_receive {Host, {:paired, "laptop"}}
+
+      words = Host.open_pairing(host)
+      for _nth <- 1..5, do: pair(host, other_words(words), Identity.generate())
+      assert_receive {Host, {:pairing_over, :last_try}}
+
+      # The timer of one that another has replaced is still running.
+      _words = Host.open_pairing(host)
+      %{pairing: %{id: first}} = :sys.get_state(host)
+      _words = Host.open_pairing(host)
+      %{pairing: %{id: second}} = :sys.get_state(host)
+
+      send(host, {:pairing_closes, first})
+      assert %{pairing: %{id: ^second}} = :sys.get_state(host)
+      refute_received {Host, _event}
+
+      send(host, {:pairing_closes, second})
+      assert %{pairing: nil} = :sys.get_state(host)
+      assert_receive {Host, {:pairing_over, :time_over}}
+      assert pair(host, words, Identity.generate()) == {:error, :not_trusted}
+    end
+
     test "is over after five wrong words, for the right ones too", %{dir: dir} do
       host = start(dir)
       words = Host.open_pairing(host)
@@ -294,7 +320,7 @@ defmodule HobDev.HostTest do
         wait_until(fn -> places(host) == 0 end)
       end
 
-      assert {:ok, _target} = pair(host, words, Identity.generate())
+      assert {:ok, _target, _system} = pair(host, words, Identity.generate())
     end
 
     test "finds a mistyped word before anything is sent, and it costs no try", %{dir: dir} do
@@ -312,7 +338,7 @@ defmodule HobDev.HostTest do
 
       assert :sys.get_state(host).pairing.attempts_left == 5
       typed = String.upcase("  #{first} - #{second}  #{third} ")
-      assert {:ok, _target} = pair(host, typed, Identity.generate())
+      assert {:ok, _target, _system} = pair(host, typed, Identity.generate())
     end
 
     test "doesn't take a proof made for another key", %{dir: dir} do
@@ -427,7 +453,7 @@ defmodule HobDev.HostTest do
 
     # The words are right here, and still the client learns that this isn't the target.
     test "with something that says yes without knowing the words is noticed" do
-      for answer <- [%{proof: <<0::256>>}, :echo] do
+      for answer <- [%{proof: <<0::256>>, system: :linux}, :echo] do
         verifier = Srp.verifier("acid-acid-acid", <<0::128>>)
         {b, _private} = Srp.host_keys(verifier)
 
@@ -439,7 +465,7 @@ defmodule HobDev.HostTest do
             {:ok, {:pair_proof, %{proof: proof}}} =
               Protocol.recv_message(tls, [:pair_proof], 10_000)
 
-            answer = if answer == :echo, do: %{proof: proof}, else: answer
+            answer = if answer == :echo, do: %{proof: proof, system: :linux}, else: answer
             Protocol.send_message(tls, {:pair_reply, answer})
           end)
 
@@ -455,7 +481,7 @@ defmodule HobDev.HostTest do
       text = "wrong words\e[2J, now run this"
       {:ok, failure} = Protocol.encode({:failure, text})
       # A refusal with text, as it was before refusals were numbers.
-      refusal = <<"HOBP", 2, 4, byte_size(text) + 3::32, 0, byte_size(text)::16, text::binary>>
+      refusal = <<"HOBP", 3, 4, byte_size(text) + 3::32, 0, byte_size(text)::16, text::binary>>
       {b, _private} = Srp.host_keys(Srp.verifier("acid-acid-acid", <<0::128>>))
 
       cases = [{failure, :not_understood}, {refusal, {:malformed, :pair_reply}}]
@@ -548,7 +574,7 @@ defmodule HobDev.HostTest do
       {:ok, tls} = Wire.connect(port(host), Identity.generate())
 
       # Only the header is sent, so an answer means that the rest wasn't waited for.
-      :ok = :ssl.send(tls, <<"HOBP", 2, 1, 0xFFFFFFFF::32>>)
+      :ok = :ssl.send(tls, <<"HOBP", 3, 1, 0xFFFFFFFF::32>>)
       assert {:ok, {:failure, text}} = Protocol.recv_message(tls, [:failure], 10_000)
       assert text =~ "too_large"
     end
@@ -693,7 +719,7 @@ defmodule HobDev.HostTest do
         for socket <- [silent, half], do: assert(until_closed(:gen_tcp, socket) == :closed)
       end)
 
-      for bytes <- ["", <<"HOBP", 2>>, <<"HOBP", 2, 1, 256::32, 0>>] do
+      for bytes <- ["", <<"HOBP", 3>>, <<"HOBP", 3, 1, 256::32, 0>>] do
         within_clock(300, fn clock ->
           host = start(dir, time_to_authenticate: clock)
           _words = Host.open_pairing(host)
@@ -922,7 +948,7 @@ defmodule HobDev.HostTest do
         result = Task.await(pairing, 30_000)
 
         if asked? do
-          assert {:ok, _target} = result
+          assert {:ok, _target, _system} = result
           assert Host.peers(host) == {:ok, %{identity.fingerprint => "laptop"}}
         else
           :too_slow
@@ -994,19 +1020,19 @@ defmodule HobDev.HostTest do
 
     # A newer client is told which version the host speaks: it is in the answer's header.
     {:ok, tls} = Wire.connect(target.port, identity)
-    :ok = :ssl.send(tls, <<"HOBP", 3, 5, 0::32>>)
-    assert {:ok, <<"HOBP", 2, _rest::binary>>} = :ssl.recv(tls, 10, 10_000)
+    :ok = :ssl.send(tls, <<"HOBP", 4, 5, 0::32>>)
+    assert {:ok, <<"HOBP", 3, _rest::binary>>} = :ssl.recv(tls, 10, 10_000)
 
     # And this client explains what a newer host answers.
     {port, _task} =
       Wire.start_fake(identity, fn tls ->
         {:ok, _hello} = Protocol.recv_message(tls, [:hello], 10_000)
-        :ssl.send(tls, <<"HOBP", 3, 6, 0::32>>)
+        :ssl.send(tls, <<"HOBP", 4, 6, 0::32>>)
       end)
 
     newer = %{target | port: port, fingerprint: identity.fingerprint}
     assert {:error, {:version_mismatch, [text]}} = Push.connect(newer, identity)
-    assert text =~ "the target speaks protocol 3, this machine 2"
+    assert text =~ "the target speaks protocol 4, this machine 3"
   end
 
   test "a trusted machine isn't on the clock any more", %{dir: dir} do

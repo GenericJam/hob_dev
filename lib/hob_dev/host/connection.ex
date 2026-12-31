@@ -37,13 +37,14 @@ defmodule HobDev.Host.Connection do
     :trust_dir,
     :table,
     :version,
+    :apps,
     :time_to_authenticate
   ]
   defstruct @enforce_keys
 
   @typedoc """
   `table` has the open pairing, for the handshakes, because the host may be busy loading, and a row for
-  each caller: the process that serves it and its address.
+  each caller: the process that serves it and its address. `apps` are those a push may replace.
   """
   @type t :: %__MODULE__{
           host: pid(),
@@ -53,6 +54,7 @@ defmodule HobDev.Host.Connection do
           trust_dir: Path.t(),
           table: :ets.table(),
           version: Version.t(),
+          apps: [String.t()],
           time_to_authenticate: pos_integer()
         }
 
@@ -239,7 +241,7 @@ defmodule HobDev.Host.Connection do
         :ok ->
           begin_last_words(clock, context.time_to_authenticate)
           proof = Srp.host_proof(key, exchange, proof)
-          Protocol.send_message(tls, {:pair_reply, %{proof: proof}})
+          Protocol.send_message(tls, {:pair_reply, %{proof: proof, system: system()}})
 
         {:error, refusal} ->
           begin_last_words(clock)
@@ -254,15 +256,29 @@ defmodule HobDev.Host.Connection do
   defp refuse(tls, refusal), do: Protocol.send_message(tls, {:pair_reply, %{refusal: refusal}})
 
   defp check_version(tls, version, fingerprint, clock, context) do
+    reply = %{apps: context.apps, missing: []}
+
     case Version.check(context.version, version) do
-      {:ok, notes} ->
+      {:ok, notes, missing} ->
         stop_clock(clock)
 
-        with :ok <- Protocol.send_message(tls, {:hello_reply, %{accepted?: true, texts: notes}}),
+        reply = Map.merge(reply, %{accepted?: true, texts: notes, missing: missing})
+
+        with :ok <- Protocol.send_message(tls, {:hello_reply, reply}),
              do: answer(tls, fingerprint, context.host)
 
       {:error, problems} ->
-        Protocol.send_message(tls, {:hello_reply, %{accepted?: false, texts: problems}})
+        reply = Map.merge(reply, %{accepted?: false, texts: problems})
+        Protocol.send_message(tls, {:hello_reply, reply})
+    end
+  end
+
+  defp system do
+    case :os.type() do
+      {:win32, _name} -> :windows
+      {:unix, :darwin} -> :macos
+      {:unix, :linux} -> :linux
+      _other -> :other
     end
   end
 

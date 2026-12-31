@@ -6,8 +6,8 @@ hob_dev is to hob what mob_dev is to mob.
 
 ## Status
 
-**The development server, packaging, and the functions for pushing to another machine exist.** The
-first version, 0.1.0-rc.1, is for trying it out: names can still change.
+**The development server, packaging, and pushing changes to other machines exist.** The first version,
+0.1.0-rc.1, is for trying it out: names can still change. The commands for pushing came after it.
 
 - `mix hob.server`, `hob.smoke`, `hob.monkey`, `hob.record` and `hob.gen.flow_test` start, drive and
   test hob apps on this machine; see
@@ -24,16 +24,16 @@ first version, 0.1.0-rc.1, is for trying it out: names can still change.
 - `HobDev.Release.Windows` makes a folder, a zip and an installer from a finished `mix release`. **It
   has not run on Windows yet**; see
   [docs/release-windows.md](https://github.com/GenericJam/hob_dev/blob/main/docs/release-windows.md).
-- `HobDev.Host` and `HobDev.Push` send changed modules into a running VM, also on another machine of the
-  same network, once the two are paired with three words. They are functions to call from Elixir, without
-  a Mix task yet. **They have only been tried on one Linux machine**, not between two.
+- `mix hob.host` starts an app on another machine of the same network, `mix hob.pair` pairs the two with
+  three words, and `mix hob.push` sends what you changed into the running app, which keeps its state.
+  **They have only been tried on one Linux machine**, not between two; see [docs/push.md](https://github.com/GenericJam/hob_dev/blob/main/docs/push.md).
 - `HobDev.Release.Linux` makes a `.deb`, and a tarball that installs without root, from a finished
   `mix release`. A tarball's app has opened its window. **It hasn't been tried with `apt`**; see
   [docs/release-linux.md](https://github.com/GenericJam/hob_dev/blob/main/docs/release-linux.md).
 
 Nothing else described on this page is implemented here yet.
 
-- Developing for three systems from one machine is a plan, apart from pushing modules.
+- Bringing logs, screenshots and the inspector back from another machine is a plan.
 - The order of work is in the [roadmap](https://github.com/GenericJam/hob/issues/1): one machine
   for three systems is step 5.
 
@@ -45,7 +45,7 @@ You would want hob_dev if you write a hob app and want to:
 
 - let a coding agent start the app, click and type in it, and see the result;
 - keep a set of recorded flows that must still work before you release;
-- work at one computer and see your change on Linux, Windows and macOS (planned).
+- work at one computer and see your change on Linux, Windows and macOS (so far tried on Linux only).
 
 ### Only for development
 
@@ -82,7 +82,8 @@ These come from `gpui_dev`, the tools of the GPUI fork that hob started from, an
 
 ## One machine, three systems
 
-Planned. The first part exists, on one machine only: see Status.
+The first step exists, and the second as far as loading into the running app. Neither has been tried between
+two machines: see Status. The rest is planned.
 
 You edit on one machine. Each other system you support, a real computer or a virtual machine, runs a
 small host program. It has to run inside the logged-in desktop session, because a program started
@@ -94,7 +95,7 @@ From the development machine, hob_dev then:
 2. starts the app there, or loads the modules into the running one;
 3. brings logs, screenshots and the inspector back, so that the same smoke flow can run on all three.
 
-Compiled Elixir modules are the same on every system, which is what makes this possible. **Native code
+Compiled Elixir modules run on every system, which is what makes this possible. **Native code
 is not.** A change to Rust code, or to a dependency with a NIF, still has to be built for each
 system, on the target or in CI. Pushing modules doesn't replace that.
 
@@ -105,7 +106,7 @@ says why, and what someone else on the network can and can't do.
 
 ## Commands
 
-These exist, for apps on this machine:
+These exist. All but the last three are for apps on this machine:
 
 | Command | What it does |
 | --- | --- |
@@ -115,6 +116,9 @@ These exist, for apps on this machine:
 | `mix hob.record` | Records what you do in the app as a flow |
 | `mix hob.gen.flow_test` | Writes a flow as an ExUnit test |
 | `mix hob.release` | Makes the packages people install, for the system it runs on |
+| `mix hob.host` | On a target: starts the app, and takes changes from machines that are paired |
+| `mix hob.pair` | Pairs this machine with a target, once, and lists the targets |
+| `mix hob.push` | Compiles, and sends the changed modules into the app on the targets |
 
 `mix hob.inspect` and `mix hob.doctor` come with `hob` itself.
 
@@ -123,7 +127,6 @@ These exist, for apps on this machine:
 | Command | What it is meant to do |
 | --- | --- |
 | `mix hob.smoke` on targets | Replay the smoke flows on the connected targets too |
-| `mix hob.push` | Compile, and send the changed modules to the targets |
 | `mix hob.connect` | Connect to an app running on a target |
 | `mix hob.doctor` for targets | Check the targets, not only this machine, for what development needs |
 

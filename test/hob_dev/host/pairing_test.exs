@@ -65,6 +65,8 @@ defmodule HobDev.Host.PairingTest do
   test "it is open until its time is up" do
     pairing = Pairing.open("ivory-tunnel-goat", 0)
     assert Pairing.open?(pairing, 5 * @minutes - 1)
+    assert Pairing.time_left(pairing, 2 * @minutes) == 3 * @minutes
+    assert Pairing.time_left(pairing, 6 * @minutes) == 0
     refute Pairing.open?(pairing, 5 * @minutes)
     refute Pairing.open?(nil, 0)
   end

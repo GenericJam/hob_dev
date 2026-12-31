@@ -14,7 +14,9 @@ GPUI. Read this before changing anything.
 - `lib/hob_dev/release/`: the packagers. Their pages in `docs/` say what has never run on the system it
   is for. `priv/notices` has the licence texts of the OTP and Elixir in `.tool-versions`: when those
   change, go through the sources again, as `decisions/2026-12-30-licence-notices.md` says.
-- `HobDev.Host` and `HobDev.Push`: send modules to a running VM, here or on another machine of the network.
+- `mix hob.host`, `hob.pair` and `hob.push`, over `HobDev.Host` and `HobDev.Push`: send modules into the app
+  running here or on another machine of the network. `docs/push.md` is for authors. What the tasks need of
+  hob is in `Mix.HobApp`. A change to a message needs a new `@version` in `HobDev.Push.Protocol`.
 
 The README describes the goal; its Status section says what exists. Don't add modules, tasks or stubs
 to stand in for what doesn't.
@@ -60,6 +62,8 @@ Know which one to edit before you change anything.
 - **A test listens on loopback**, or in a network of its own (`Target.start_vm_in_own_network/1`). Where the
   system doesn't allow that, those tests are skipped. In CI `HOB_DEV_NETWORK_TESTS=required` makes that a
   failure.
+- The tasks for other machines are tested as people run them, in projects that
+  `HobDev.TestSupport.ScratchApp` makes. An edit there has to change a file's size, or Mix may miss it.
 - **A test writes nowhere but in its own folder.** Whatever it starts gets a `HOME` and `XDG_*` of its
   own, `XDG_RUNTIME_DIR` included, or it lands in the folders of whoever runs the tests.
 - Tests that need one system's tools skip on the others (`@moduletag skip:`). Those of the Linux
