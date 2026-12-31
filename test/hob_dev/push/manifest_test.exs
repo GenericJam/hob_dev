@@ -147,7 +147,13 @@ defmodule HobDev.Push.ManifestTest do
       build(dir, :included, [])
       build(dir, :unrelated, [])
 
-      assert Manifest.needed(dir, :my_app) == {:ok, [:deeper, :included, :my_app, :needed]}
+      needed = [:deeper, :included, :my_app, :needed]
+      assert Manifest.needed(dir, :my_app) == {:ok, needed}
+
+      # What only the caller knows of, if it is in the build and something leads to the app that wants it.
+      assert Manifest.needed(dir, :my_app, %{elsewhere: [:unrelated]}) == {:ok, needed}
+      wanted = %{deeper: [:unrelated, :not_built]}
+      assert Manifest.needed(dir, :my_app, wanted) == {:ok, needed ++ [:unrelated]}
     end
 
     test "are an error for an app that isn't there", %{dir: dir} do

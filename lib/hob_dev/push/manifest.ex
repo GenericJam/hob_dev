@@ -100,15 +100,17 @@ defmodule HobDev.Push.Manifest do
   `_build/dev`.
 
   It follows the `.app` files. An app that isn't in the build is one of Erlang's or Elixir's. So a
-  dependency with `runtime: false`, as hob_dev is, isn't among them.
+  dependency with `runtime: false`, as hob_dev is, isn't among them. `wanted` has, by app, what these files may
+  not have yet.
   """
-  @spec needed(Path.t(), atom()) :: {:ok, [atom()]} | {:error, {Path.t(), term()}}
-  def needed(build_path, app) do
+  @spec needed(Path.t(), atom(), %{atom() => [atom()]}) ::
+          {:ok, [atom()]} | {:error, {Path.t(), term()}}
+  def needed(build_path, app, wanted \\ %{}) do
     ebin = &ebin(build_path, &1)
 
     # Without this, a misspelled name would be an app without modules.
     if File.dir?(ebin.(app)) do
-      with {:ok, apps} <- needed([app], MapSet.new(), ebin), do: {:ok, Enum.sort(apps)}
+      with {:ok, apps} <- needed([app], MapSet.new(), ebin, wanted), do: {:ok, Enum.sort(apps)}
     else
       {:error, {ebin.(app), :enoent}}
     end
@@ -118,11 +120,11 @@ defmodule HobDev.Push.Manifest do
   @spec ebin(Path.t(), atom()) :: Path.t()
   def ebin(build_path, app), do: Path.join([build_path, "lib", Atom.to_string(app), "ebin"])
 
-  defp needed([], seen, _ebin), do: {:ok, seen}
+  defp needed([], seen, _ebin, _wanted), do: {:ok, seen}
 
-  defp needed([app | rest], seen, ebin) do
+  defp needed([app | rest], seen, ebin, wanted) do
     if app in seen or not File.dir?(ebin.(app)) do
-      needed(rest, seen, ebin)
+      needed(rest, seen, ebin, wanted)
     else
       path = Path.join(ebin.(app), "#{app}.app")
 
@@ -131,9 +133,9 @@ defmodule HobDev.Push.Manifest do
           # `applications` has the optional ones as well.
           next =
             Keyword.get(properties, :applications, []) ++
-              Keyword.get(properties, :included_applications, [])
+              Keyword.get(properties, :included_applications, []) ++ Map.get(wanted, app, [])
 
-          needed(next ++ rest, MapSet.put(seen, app), ebin)
+          needed(next ++ rest, MapSet.put(seen, app), ebin, wanted)
 
         {:ok, _other} ->
           {:error, {path, :not_an_app_file}}

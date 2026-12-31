@@ -30,7 +30,7 @@ defmodule HobDev.Push.Build do
     app = Mix.Project.config()[:app]
     build_path = Mix.Project.build_path()
 
-    with {:ok, needed} <- Manifest.needed(build_path, app) do
+    with {:ok, needed} <- Manifest.needed(build_path, app, wanted(app)) do
       scms = Mix.Project.deps_scms()
       lock = Mix.Dep.Lock.read()
       # It is no part of any app, also where someone made it one.
@@ -46,6 +46,22 @@ defmodule HobDev.Push.Build do
          native: native
        }}
     end
+  end
+
+  # What the project, and its dependencies given as a path, want now. Mix writes an app's `.app` file again if
+  # `mix.exs` is newer, not if a variable that `mix.exs` reads has changed, so the file may lack one.
+  defp wanted(app) do
+    deps = Mix.Dep.cached()
+
+    by_path =
+      for %{scm: Mix.SCM.Path} = dep <- deps, into: %{}, do: {dep.app, at_run_time(dep.deps)}
+
+    Map.put(by_path, app, deps |> Enum.filter(& &1.top_level) |> at_run_time())
+  end
+
+  # As Mix chooses them for the file. One with `app: false` has no such file.
+  defp at_run_time(deps) do
+    for %{app: app, opts: opts} <- deps, opts[:runtime] != false, opts[:app] != false, do: app
   end
 
   # Git may write other line ends on Windows.

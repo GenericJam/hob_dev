@@ -228,42 +228,53 @@ defmodule Mix.Tasks.Hob.PushTest do
     refute eval(host, "Code.ensure_loaded?(Extra)")
   end
 
-  # Why mix.exs leaves it out there can't be known here: for the system, or for a variable as in this test.
+  # Why mix.exs leaves it out there can't be known here: for the system, or for a variable as in this test. The
+  # app asks for one such dependency, and its dependency given as a path for the other.
   test "a dependency that the same mix.exs leaves out there is named, and the push complete",
        context do
     %{here: here, there: there} = context
 
-    write(here.root, "../for_here/mix.exs", """
-    defmodule ForHere.MixProject do
-      use Mix.Project
-      def project, do: [app: :for_here, version: "0.1.0"]
-    end
-    """)
-
-    write(here.root, "../for_here/lib/for_here.ex", "defmodule ForHere, do: def(value, do: 1)")
-
-    for app <- [here, there] do
-      edit(app, "mix.exs", "deps: deps(),", "deps: deps() ++ for_here(),")
-
-      edit(app, "mix.exs", ~r/end\s*\z/, """
-        defp for_here do
-          if System.get_env("FOR_HERE"), do: [{:for_here, path: "../for_here"}], else: []
-        end
+    for name <- ["one", "two"] do
+      write(here.root, "../#{name}/mix.exs", """
+      defmodule #{String.capitalize(name)}.MixProject do
+        use Mix.Project
+        def project, do: [app: :#{name}, version: "0.1.0"]
       end
       """)
+
+      write(
+        here.root,
+        "../#{name}/lib/#{name}.ex",
+        "defmodule #{String.capitalize(name)}, do: nil"
+      )
     end
 
+    wanted = &~s|if(System.get_env("FOR_HERE"), do: [{:#{&1}, path: "../#{&1}"}], else: [])|
+
+    for app <- [here, there] do
+      edit(app, "mix.exs", "deps: deps(),", "deps: deps() ++ #{wanted.("one")},")
+      version = ~s(version: "0.1.0")
+      edit(app, "../notes_ui/mix.exs", version, "#{version}, deps: #{wanted.("two")}")
+    end
+
+    # Mix writes the `.app` files without them now, and doesn't write them again for the variable's sake.
+    assert {_output, 0} = mix(here, ["compile"])
     {_host, _output} = host_and_pair(here, there, ["--name", "pc"])
     variable = [{"FOR_HERE", "1"}]
     assert {output, 0} = mix(here, ["hob.push"], variable)
     assert output =~ "pc  nothing to send: it runs what is here"
-    assert output =~ "The target has no dependency for_here, though mix.exs is the same there."
+
+    for name <- ["one", "two"],
+        do:
+          assert(
+            output =~ "The target has no dependency #{name}, though mix.exs is the same there."
+          )
 
     # After an edit it can't be told from one that is new.
     edit(here, "mix.exs", ~s(version: "0.1.0"), ~s(version: "0.10.0"))
     assert {output, 1} = mix(here, ["hob.push"], variable)
     assert output =~ "pc  not complete: "
-    assert output =~ "The target has no dependency for_here, and its mix.exs is another one."
+    assert output =~ "The target has no dependency one, and its mix.exs is another one."
   end
 
   test "a folder of targets that others can write to is refused", context do
