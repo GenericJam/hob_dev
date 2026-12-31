@@ -248,7 +248,8 @@ defmodule HobDev.Release.MacOSTest do
 
       write_tree!("/", %{
         paths.launcher => launcher(app),
-        Path.join([paths.release, "bin", app.otp_app]) => @report
+        # Waits for a line, so that it is still there when the port is asked for its number.
+        Path.join([paths.release, "bin", app.otp_app]) => @report <> "\nread -r _line\n"
       })
 
       port =
@@ -259,6 +260,7 @@ defmodule HobDev.Release.MacOSTest do
         ])
 
       {:os_pid, pid} = Port.info(port, :os_pid)
+      Port.command(port, "go\n")
       assert_receive {^port, {:exit_status, 0}}, 5000
       assert_received {^port, {:data, output}}
       assert output |> String.split("\n") |> hd() == Integer.to_string(pid)

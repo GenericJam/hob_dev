@@ -15,7 +15,7 @@ first version, 0.1.0-rc.1, is for trying it out: names can still change.
   from hob's repository. Since the move they have run on Linux and macOS, **but not on Windows**.
 - `mix hob.release` checks an app, builds its production release and makes the packages for the system
   it runs on, with the three packagers below. It has run on Linux and macOS, each with an app that
-  opens a window. **It hasn't run on Windows**; see
+  has a window. **It hasn't run on Windows**; see
   [docs/release.md](https://github.com/GenericJam/hob_dev/blob/main/docs/release.md).
 - `HobDev.Release.MacOS` makes a macOS app bundle from a finished `mix release`, with the steps to
   sign, notarize and wrap it. It works on a Mac with a signature for that Mac only. **Signing for

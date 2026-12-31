@@ -14,8 +14,9 @@ the camera and microphone prompts.
 
 [`mix hob.release`](release.md) does all of this, with the options from `hob.exs`: it builds the release,
 signs it, and makes the disk image. With a certificate and a notary profile it also notarizes and staples.
-**The task itself hasn't run on a Mac yet**, only in tests with scripts in place of Apple's tools. What
-follows is what it calls.
+It has run on a Mac without a certificate: the app from its disk image starts and answers clicks, tried
+with `HOB_HEADLESS=1`, so with its window off the screen.
+What follows is what it calls.
 
 Build the release on a Mac, for the processor it is for: a release carries its own Erlang.
 
@@ -48,9 +49,9 @@ identity = "Developer ID Application: Example (TEAMID)"
 - `mix release` replaces the symlinks in an app's `priv` with copies, and `codesign` then refuses a
   framework. `package/3` puts back the ones every framework has (`Versions/Current`, and those beside
   `Versions`), where the copies are the same as what they stand for. Others stay copies.
-- Every native library of hob in the release is shipped, also the inspector's, at 16 to 29 MB each: their
-  names don't show which one the release loads. Delete the others from `hob_native`'s
-  `priv/native` before `mix release`.
+- A release has every native library of hob that was ever built or downloaded for the app, also the
+  inspector's, at up to 36 MB each. The bundle gets only the one the release loads. If the release
+  can't say which that is (`hob_native` before 0.1.0-rc.1), it gets all of them.
 
 ## In the bundle
 
@@ -61,7 +62,7 @@ My Notes.app/Contents/
   MacOS/beam.smp            Erlang's emulator, with epmd, erl_child_setup and inet_gethost
   Resources/icon.icns
   Resources/THIRD-PARTY-NOTICES.txt
-  Resources/release/        a copy of the release, less its tmp/ and what `unshipped/1` lists
+  Resources/release/        a copy of the release, less its tmp/, what `unshipped/1` lists and spare libraries
 ```
 
 The emulator is in `Contents/MacOS` because macOS decides which app a process belongs to by the path

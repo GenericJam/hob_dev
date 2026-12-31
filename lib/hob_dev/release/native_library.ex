@@ -14,7 +14,7 @@ defmodule HobDev.Release.NativeLibrary do
   Removes the libraries from `release` that it doesn't load.
 
   Nothing is removed if the release has no `hob_native`, or one that doesn't say, or if the library
-  it names isn't there.
+  it names isn't there. If the same library is there twice, built here and downloaded, both stay.
   """
   @spec drop_spare(Path.t()) :: :ok
   def drop_spare(release) do
