@@ -38,7 +38,7 @@ defmodule Mix.Tasks.Hob.PushTest do
       "for _nth <- 1..3, do: {:ok, _} = Hob.Runtime.send_view(Notes.Runtime, 1, :add)\n:ok"
     )
 
-    assert shown(host) == "Notes: 3"
+    wait_until_shown(host, "Notes: 3")
   end
 
   test "an edit here is in the app that runs there, which keeps its state", context do
@@ -65,9 +65,9 @@ defmodule Mix.Tasks.Hob.PushTest do
 
     # Nobody has clicked since: the window was drawn again.
     wait_for(host, ~r/sent a change, in memory only:\n  Notes.New\n  Notes.Window\n  NotesUi/)
-    assert shown(host) == "Counted: 3"
+    wait_until_shown(host, "Counted: 3")
     eval(host, "Hob.Runtime.send_view(Notes.Runtime, 1, :add)\n:ok")
-    assert shown(host) == "Counted: 103"
+    wait_until_shown(host, "Counted: 103")
     assert eval(host, "Notes.New.value()") == :new
 
     assert {output, 0} = mix(here, ["hob.push"])
@@ -94,10 +94,10 @@ defmodule Mix.Tasks.Hob.PushTest do
     host = host(there, ["--address", address_of_target(here)])
     assert said(host) =~ "Paired with this machine: "
     refute said(host) =~ "hob.pair"
-    assert shown(host) == "Notes: 0"
+    wait_until_shown(host, "Notes: 0")
     assert {output, 0} = mix(here, ["hob.push"])
     assert output =~ "pc  loaded NotesUi\n"
-    assert shown(host) == "Counted: 0"
+    wait_until_shown(host, "Counted: 0")
   end
 
   defp address_of_target(here) do
@@ -141,7 +141,7 @@ defmodule Mix.Tasks.Hob.PushTest do
     assert {output, 1} = mix(here, ["hob.push"])
     assert output =~ "on  loaded NotesUi"
     assert output =~ "off  off: nothing answers there. Start `mix hob.host` on it"
-    assert shown(on) == "Counted: 0"
+    wait_until_shown(on, "Counted: 0")
 
     assert {_output, 0} = mix(here, ["hob.push", "on"])
     assert {output, 1} = mix(here, ["hob.push", "on", "nobody"])
@@ -163,7 +163,7 @@ defmodule Mix.Tasks.Hob.PushTest do
       assert output =~ said
     end
 
-    assert shown(host) == "Counted: 0"
+    wait_until_shown(host, "Counted: 0")
     assert eval(host, "NotesUi.Native.version()") == 1
   end
 
@@ -191,7 +191,7 @@ defmodule Mix.Tasks.Hob.PushTest do
     )
 
     assert {_output, 0} = mix(here, ["hob.push"])
-    assert shown(host) == "Total: 3"
+    wait_until_shown(host, "Total: 3")
   end
 
   test "a target whose project is older gets the modules, and what is missing is named",
@@ -221,7 +221,7 @@ defmodule Mix.Tasks.Hob.PushTest do
     assert {output, 1} = mix(here, ["hob.push"])
     assert output =~ "pc  loaded NotesUi\n"
     assert output =~ "The target has no dependency extra. Update the project on the target"
-    assert shown(host) == "Counted: 0"
+    wait_until_shown(host, "Counted: 0")
     refute eval(host, "Code.ensure_loaded?(Extra)")
   end
 
@@ -232,13 +232,13 @@ defmodule Mix.Tasks.Hob.PushTest do
     edit(here, "lib/notes/window.ex", "@impl true\n  def render", "@impl true\n  def rend(er")
     assert {output, 1} = mix(here, ["hob.push"])
     refute output =~ "pc  "
-    assert shown(host) == "Notes: 0"
+    wait_until_shown(host, "Notes: 0")
 
     edit(here, "lib/notes/window.ex", "def rend(er", "def render")
     edit(here, "mix.exs", "app: :notes,", "app: :other_notes,")
     assert {output, 1} = mix(here, ["hob.push"])
     assert output =~ "The target runs notes, and this project is other_notes."
-    assert shown(host) == "Notes: 0"
+    wait_until_shown(host, "Notes: 0")
   end
 
   test "another native library there is refused, and says to build it again", context do

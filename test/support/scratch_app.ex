@@ -35,7 +35,8 @@ defmodule HobDev.TestSupport.ScratchApp do
 
     @impl true
     def start(_type, _args) do
-      children = [{Notes.App, name: Notes.Runtime, display: Hob.Test.Display}, Notes.Asked]
+      display = [display: Hob.Test.Display, display_opts: [name: Notes.Display]]
+      children = [{Notes.App, [name: Notes.Runtime] ++ display}, Notes.Asked]
       Supervisor.start_link(children, strategy: :one_for_one)
     end
   end
@@ -274,14 +275,30 @@ defmodule HobDev.TestSupport.ScratchApp do
     end
   end
 
-  @doc "What the app's window shows, as its display last got it."
-  def shown(host) do
-    eval(host, """
-    {:ok, snapshot} = Hob.Runtime.snapshot(Notes.Runtime)
-    text = inspect(snapshot, structs: false, limit: :infinity, printable_limit: :infinity)
-    [shown] = Regex.run(~r/(Notes|Counted|Total): \\d+/, text, capture: :first)
-    shown
-    """)
+  @doc """
+  Waits until the app's window shows `text`: what its display was given last. The runtime isn't asked, because
+  it draws anew for whoever asks.
+  """
+  def wait_until_shown(host, text, tries \\ 200) do
+    shown =
+      eval(host, """
+      snapshot = Hob.Test.Display.latest_snapshot(Notes.Display)
+      text = inspect(snapshot, structs: false, limit: :infinity, printable_limit: :infinity)
+      [shown] = Regex.run(~r/(Notes|Counted|Total): \\d+/, text, capture: :first)
+      shown
+      """)
+
+    cond do
+      shown == text ->
+        :ok
+
+      tries == 0 ->
+        raise "the window shows #{inspect(shown)}, not #{inspect(text)}:\n#{said(host)}"
+
+      true ->
+        Process.sleep(20)
+        wait_until_shown(host, text, tries - 1)
+    end
   end
 
   @doc "The line the host shows for the other machine, as arguments of Mix."
