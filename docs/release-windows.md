@@ -55,7 +55,7 @@ itself isn't changed.
   logs a warning for each package without a licence file, or calls the function you give as `warn:` with
   it; `mix hob.release` prints them with the others. `HobDev.Release.Notices.collect/1` returns the
   same warnings. Not covered are, among others, your app's own licence, the launcher and the VC++
-  runtime: see [the decision record](../decisions/2026-12-30-licence-notices.md). The installer
+  runtime: see [the decision record](https://github.com/GenericJam/hob_dev/blob/main/decisions/2026-12-30-licence-notices.md). The installer
   installs the file but shows no page with it.
 
 What the app prints goes to `%LOCALAPPDATA%\my_notes\Logs\console.log`; a crash dump and

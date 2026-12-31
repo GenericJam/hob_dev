@@ -1,0 +1,65 @@
+# Publishes hob_dev to Hex. Start it by hand on the tag of the version; AGENTS.md, "Publishing a
+# release", says how.
+name: Publish to Hex
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hex
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # Most of it is for the person who has to approve.
+    timeout-minutes: 60
+    env:
+      MIX_ENV: dev
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Is this the tag of the version?
+        id: version
+        run: |
+          version=$(sed -nE 's/^  @version "(.*)"$/\1/p' mix.exs)
+          if [ "$GITHUB_REF" != "refs/tags/v$version" ]; then
+            echo "::error::start this on the tag v$version, not on $GITHUB_REF"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: erlef/setup-beam@v1
+        with:
+          version-file: .tool-versions
+          version-type: strict
+
+      - run: mix deps.get --check-locked
+      - run: mix compile --warnings-as-errors
+
+      # Hex holds what a key publishes until an owner approves it, unless that is switched off
+      # for the package; --wait waits for that.
+      - name: Publish
+        env:
+          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ -z "$HEX_API_KEY" ]; then echo "::error::the secret HEX_API_KEY is missing"; exit 1; fi
+          if mix hex.info hob_dev "$VERSION" > /dev/null 2>&1; then
+            echo "::notice::hob_dev $VERSION is on Hex already"
+          else
+            mix hex.publish --yes --wait
+          fi
+
+      - name: Make the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release view "v$VERSION" > /dev/null 2>&1 && exit 0
+          case "$VERSION" in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "v$VERSION" --verify-tag $pre --title "hob_dev $VERSION" \
+            --notes "See https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/CHANGELOG.md"
