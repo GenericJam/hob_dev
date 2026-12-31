@@ -6,6 +6,7 @@ defmodule HobDev.Release.Linux do
 
   alias HobDev.Release.App
   alias HobDev.Release.Linux.Files
+  alias HobDev.Release.NativeLibrary
   alias HobDev.Release.Notices
 
   @required_tools %{
@@ -340,6 +341,8 @@ defmodule HobDev.Release.Linux do
 
     write!(Path.join(target, "launch"), Files.launch_script(app), 0o755)
 
+    NativeLibrary.drop_spare(target)
+
     target
     |> Path.join("lib")
     |> File.ls!()
@@ -350,8 +353,9 @@ defmodule HobDev.Release.Linux do
   end
 
   # A production build loads hob_nif_<variant>.so, or a precompiled libhob_nif-v<version>-*.so.
-  # Beside it lie Rustler's plain copy of the same library, and the inspector's builds, which are
-  # for development and large. Returns nothing unless something is wrong.
+  # Only that one is left if the release could say which it is. If not, there may be Rustler's plain
+  # copy of the same library, and the inspector's builds, which are for development and large.
+  # Returns nothing unless something is wrong.
   defp drop_unused_nifs(dir) do
     {development, others} = dir |> File.ls!() |> Enum.split_with(&(&1 =~ "inspect"))
     loaded? = Enum.any?(others, &(&1 =~ ~r/hob_nif[_-].+\.so\z/))

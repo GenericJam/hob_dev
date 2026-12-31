@@ -12,7 +12,7 @@ defmodule HobDev.Release.MacOS do
 
   require Logger
 
-  alias HobDev.Release.{App, MachO, Notices, XML}
+  alias HobDev.Release.{App, MachO, NativeLibrary, Notices, XML}
 
   @typedoc """
   A document type the app opens. `:extensions` and `:content_types` (uniform type identifiers)
@@ -711,6 +711,7 @@ defmodule HobDev.Release.MacOS do
   end
 
   defp drop_unshipped(release) do
+    NativeLibrary.drop_spare(release)
     files = for {path, :regular} <- walk(release), do: Path.relative_to(path, release)
     files |> unshipped() |> Enum.each(&File.rm!(Path.join(release, &1)))
     # Left by running the release where it was built: logs, and configuration evaluated there. The
@@ -728,8 +729,8 @@ defmodule HobDev.Release.MacOS do
     * the plain `hob_nif.so` that Rustler leaves where a source build of hob puts
       `hob_nif_<variant>.so`, which is the one it loads.
 
-  Of several variants all stay, the inspector's too. Which one a release loads was decided when it
-  was compiled, and the names don't show it.
+  Of several variants all stay, the inspector's too: the names don't show which one a release loads.
+  `HobDev.Release.NativeLibrary` asks the release, and leaves only that one.
   """
   @spec unshipped([Path.t()]) :: [Path.t()]
   def unshipped(files) do

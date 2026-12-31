@@ -14,8 +14,8 @@ first version, 0.1.0-rc.1, is for trying it out: names can still change.
   [docs/dev-server.md](https://github.com/GenericJam/hob_dev/blob/main/docs/dev-server.md). They came
   from hob's repository. Since the move they have run on Linux and macOS, **but not on Windows**.
 - `mix hob.release` checks an app, builds its production release and makes the packages for the system
-  it runs on, with the three packagers below. It has run on Linux, with an app that opens no window.
-  **It hasn't run on macOS or Windows**; see
+  it runs on, with the three packagers below. It has run on Linux and macOS, each with an app that
+  opens a window. **It hasn't run on Windows**; see
   [docs/release.md](https://github.com/GenericJam/hob_dev/blob/main/docs/release.md).
 - `HobDev.Release.MacOS` makes a macOS app bundle from a finished `mix release`, with the steps to
   sign, notarize and wrap it. It works on a Mac with a signature for that Mac only. **Signing for
@@ -28,7 +28,7 @@ first version, 0.1.0-rc.1, is for trying it out: names can still change.
   same network, once the two are paired with three words. They are functions to call from Elixir, without
   a Mix task yet. **They have only been tried on one Linux machine**, not between two.
 - `HobDev.Release.Linux` makes a `.deb`, and a tarball that installs without root, from a finished
-  `mix release`. **It hasn't been tried with a hob window, or with `apt`**; see
+  `mix release`. A tarball's app has opened its window. **It hasn't been tried with `apt`**; see
   [docs/release-linux.md](https://github.com/GenericJam/hob_dev/blob/main/docs/release-linux.md).
 
 Nothing else described on this page is implemented here yet.
