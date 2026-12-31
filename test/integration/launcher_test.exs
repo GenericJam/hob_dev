@@ -194,6 +194,7 @@ defmodule Hob.DevServer.LauncherTest do
 
   # With many others in the queue, the launcher asks for the number of a process that has ended.
   test "an app that is gone at once is reported as that, also on a busy machine" do
+    launch!(%{"command" => "elixir #{@fake_app}", "name" => "copy"})
     busy = for _nth <- 1..300, do: spawn(fn -> Enum.reduce(Stream.cycle([1]), 0, &(&1 + &2)) end)
     on_exit(fn -> for pid <- busy, do: Process.exit(pid, :kill) end)
 
@@ -202,6 +203,11 @@ defmodule Hob.DevServer.LauncherTest do
                Launcher.launch(%{"command" => ["sh", "-c", "exit 3"], "name" => "gone-#{nth}"})
 
       assert message =~ "exited with status 3"
+
+      # This one is taken for a second copy. If its number isn't known, no gap is left for it.
+      second = %{"command" => ["sh", "-c", "exit 0"], "name" => "second-#{nth}"}
+      assert {:error, message} = Launcher.launch(second)
+      assert message =~ ~r/the launched process( \d+)? exited;/
     end
   end
 
