@@ -301,7 +301,7 @@ defmodule HobDev.Release.MacOS do
       do: :ok,
       else:
         {:error,
-         "macOS takes an app identifier like com.example.my-notes, with only letters, digits, " <>
+         "macOS takes an app identifier like org.example.my-notes, with only letters, digits, " <>
            "hyphens and dots, not #{inspect(identifier)}."}
   end
 

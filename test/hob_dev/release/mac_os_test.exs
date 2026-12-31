@@ -170,7 +170,7 @@ defmodule HobDev.Release.MacOSTest do
 
       for identifier <- ["", "notes", "com.example.my_notes", "com..notes", "com.example.x\n"] do
         assert {:error, sentence} = MacOS.info_plist(sample_app(identifier: identifier))
-        assert sentence =~ "like com.example.my-notes"
+        assert sentence =~ "like org.example.my-notes"
         assert sentence =~ inspect(identifier)
       end
     end

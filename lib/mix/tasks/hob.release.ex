@@ -7,7 +7,8 @@ defmodule Mix.Tasks.Hob.Release do
       mix hob.release            # check, build, and put the packages in dist/
       mix hob.release --check    # only check, and build nothing
 
-  It first checks what can be known, and reports all that is missing at once. The publisher and
+  It first checks what can be known, and reports all that is missing at once. An id that is still
+  the placeholder of a new project (`com.example.`) is refused. The publisher and
   the options for each system are in `hob.exs`, beside `mix.exs`. The page is `docs/release.md`.
 
   It can't package for another system: a release carries the Erlang and the native libraries of
@@ -104,7 +105,10 @@ defmodule Mix.Tasks.Hob.Release do
         "(#{app.identifier}), for #{Release.name(system)}."
     )
 
-    print("Before you build:", Release.warnings(system, app, options))
+    warnings =
+      Facts.warnings(app) ++ Icons.warnings(".") ++ Release.warnings(system, app, options)
+
+    print("Before you build:", warnings)
     {app, options}
   end
 
@@ -139,7 +143,7 @@ defmodule Mix.Tasks.Hob.Release do
       {[], []} ->
         {:error,
          "No module that uses Hob.Application says what the app is called. Give it one: " <>
-           ~s|def identity, do: Hob.Application.Identity.new!(id: "com.example.app", name: "App")|}
+           ~s|def identity, do: Hob.Application.Identity.new!(id: "org.my-domain.my-app", name: "My App")|}
 
       {[], several} ->
         {:error,

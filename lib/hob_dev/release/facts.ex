@@ -44,8 +44,11 @@ defmodule HobDev.Release.Facts do
   def gather(system, project, identity, settings) do
     {identity, identity_problems} =
       case identity do
-        {:ok, identity} -> {%{name: identity.name, identifier: identity.id}, []}
-        {:error, sentence} -> {%{}, [sentence]}
+        {:ok, identity} ->
+          {%{name: identity.name, identifier: identity.id}, placeholder_problems(identity.id)}
+
+        {:error, sentence} ->
+          {%{}, [sentence]}
       end
 
     {otp_app, otp_app_problems} = otp_app(Atom.to_string(project[:app]))
@@ -80,6 +83,29 @@ defmodule HobDev.Release.Facts do
      identity_problems ++
        otp_app_problems ++
        text_problems ++ refused ++ release_problems(project) ++ dependency_problems(project)}
+  end
+
+  @doc "What `app` lacks and can be made without, as sentences."
+  @spec warnings(App.t()) :: [String.t()]
+  def warnings(%App{} = app) do
+    if app.description =~ ~r/\S/,
+      do: [],
+      else: [
+        "The app has no description, and the packages will show its name instead. Add " <>
+          "description: \"...\" to project in mix.exs."
+      ]
+  end
+
+  # What `mix hob.new` writes, for the author to replace. Somebody else's app can have the same.
+  defp placeholder_problems(id) do
+    if String.starts_with?(id, ["com.example.", "com.example-"]),
+      do: [
+        "The id #{id} is a placeholder. Choose one under a domain of yours, such as " <>
+          "org.my-domain.my-app, before the first release: by its id a system knows which installed " <>
+          "app a package replaces and where the app's data is, so it can't be changed later. " <>
+          @origins.identifier
+      ],
+      else: []
   end
 
   defp refused(:linux, app), do: Linux.Files.problems(app)

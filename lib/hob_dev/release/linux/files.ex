@@ -442,7 +442,7 @@ defmodule HobDev.Release.Linux.Files do
        "otp_app must be two or more lowercase letters, digits and underscores, starting with a letter"},
       {:identifier,
        app.identifier =~ @identifier and byte_size(app.identifier) <= @longest_identifier,
-       "identifier must be a reverse-DNS name such as com.example.my-notes"},
+       "identifier must be a reverse-DNS name such as org.example.my-notes"},
       {:version, match?({:ok, _version}, Version.parse(app.version)),
        "version must be a semantic version such as 1.2.0 or 1.2.0-rc.1"},
       {:categories, Enum.all?(app.categories, &(&1 =~ @category)),

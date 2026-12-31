@@ -13,7 +13,7 @@ defmodule Mix.Tasks.Hob.ReleaseTest do
     @moduletag skip: "makes real packages, which needs the Linux packager's tools"
   end
 
-  @id "com.example.sample-notes"
+  @id "org.example.sample-notes"
 
   @identity """
   defmodule SampleNotes do
@@ -248,6 +248,42 @@ defmodule Mix.Tasks.Hob.ReleaseTest do
     assert output =~ "Sample Notes 1.0.0 (#{@id}), for Linux"
     refute File.exists?(Path.join(root, "_build/prod"))
     refute File.exists?(Path.join(root, "dist"))
+  end
+
+  test "a new project's placeholders: the id is refused, the rest is a warning", context do
+    %{root: root} = context
+    complete(root)
+    placeholder = "com.example.sample-notes"
+    icon = Path.join(root, "priv/branding/icon.png")
+    File.cp!(Path.expand("../../support/new_project_icon.png", __DIR__), icon)
+
+    write_tree!(root, %{
+      "lib/sample_notes.ex" => String.replace(@identity, @id, placeholder),
+      "priv/branding/generated/hicolor/48x48/apps/#{placeholder}.png" => "png"
+    })
+
+    for args <- [["--check"], []] do
+      assert {output, 1} = hob_release(root, args)
+      assert output =~ "The id #{placeholder} is a placeholder"
+      assert output =~ "can't be changed later"
+      assert output =~ "Nothing was built"
+    end
+
+    # Mix can miss a file that changes again within the second.
+    File.rm_rf!(Path.join(root, "_build"))
+    write_tree!(root, %{"lib/sample_notes.ex" => @identity})
+    assert {output, 0} = hob_release(root, ["--check"])
+    assert [_there, warnings] = String.split(output, "Before you build:")
+    assert warnings =~ "The app has no description"
+    assert warnings =~ "The app has the icon of every new hob project"
+
+    described =
+      String.replace(mix_exs("1.0.0"), "version: ", ~s(description: "Notes.", version: ))
+
+    write_tree!(root, %{"mix.exs" => described, "priv/branding/icon.png" => "png"})
+    assert {output, 0} = hob_release(root, ["--check"])
+    refute output =~ "no description"
+    refute output =~ "every new hob project"
   end
 
   test "it packages for this system only, and says why", %{root: root} do

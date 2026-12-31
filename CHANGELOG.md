@@ -20,6 +20,9 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   takes the place of `:native`, and `HobDev.Push.connect/3` takes a `HobDev.Push.Build` instead of the
   native library. `HobDev.Push.pair/4` also returns the target's system. Both machines need this version:
   0.1.0-rc.1 speaks another protocol, and is told so.
+- `mix hob.release` and its `--check` refuse the id of a new project, which begins with `com.example.` or
+  `com.example-`: it can't be changed after the first release. They warn of a new project's icon and of a
+  missing `description` in `mix.exs`. (#32)
 
 ### Fixed
 

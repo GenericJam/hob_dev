@@ -11,7 +11,7 @@ defmodule HobDev.Release.FactsTest do
     homepage_url: "https://example.com",
     deps: [{:hob, "~> 1.0"}, {:hob_dev, path: "../hob_dev", only: :dev, runtime: false}]
   ]
-  @identity %{id: "com.example.my-notes", name: "My Notes"}
+  @identity %{id: "org.example.my-notes", name: "My Notes"}
   @settings [publisher: "Example Co", categories: ["Office"], linux: [max_glibc: "2.35"]]
 
   # What is wrong for a system: where it is written, a value, and what the sentence says.
@@ -59,7 +59,7 @@ defmodule HobDev.Release.FactsTest do
 
       assert %{
                name: "My Notes",
-               identifier: "com.example.my-notes",
+               identifier: "org.example.my-notes",
                otp_app: "my_notes",
                version: "1.2.0",
                description: "Keeps notes.",
@@ -102,6 +102,30 @@ defmodule HobDev.Release.FactsTest do
       assert [sentence] = problems
       assert sentence =~ "The app's name must be"
       assert app.otp_app == "app"
+    end
+  end
+
+  property "a new project's id is refused on every system, and one that only looks like it isn't" do
+    check all(
+            system <- member_of([:linux, :macos, :windows]),
+            separator <- member_of([".", "-"]),
+            rest <- string([?a..?z], min_length: 1, max_length: 8)
+          ) do
+      id = "com.example" <> separator <> rest
+      assert {_app, [sentence]} = gather(system, [{:identity, :id, id}])
+      assert sentence =~ "The id #{id} is a placeholder"
+      assert sentence =~ "can't be changed later"
+      assert sentence =~ "It is the id in identity/0."
+
+      for id <- ["com.example" <> rest, "org." <> id, "com.examples" <> separator <> rest],
+          do: assert({_app, []} = gather(system, [{:identity, :id, id}]))
+    end
+  end
+
+  test "an app without a description gets a warning" do
+    for {description, warnings} <- [{nil, 1}, {"", 1}, {" \n", 1}, {"Keeps notes.", 0}] do
+      {app, []} = gather(:linux, [{:project, :description, description}])
+      assert length(Facts.warnings(app)) == warnings
     end
   end
 
