@@ -13,6 +13,8 @@ defmodule Hob.DevServer.VisibleWindowE2ETest do
   @moduletag timeout: 900_000
   @moduletag skip: not match?({:win32, _}, :os.type()) && "asks Windows about its windows"
 
+  @console_title "hob_dev-window-test"
+
   # The launcher starts `mix` as `erl.exe`, and anything else as it is. A batch file has a console,
   # which must not show up beside the window.
   test "mix opens a window that is on the screen" do
@@ -22,7 +24,7 @@ defmodule Hob.DevServer.VisibleWindowE2ETest do
   # `tmp_dir` is named after the test, and cmd.exe ends a command at a comma.
   test "a batch file opens a window that is on the screen and no console", %{tmp_dir: tmp} do
     batch = Path.join(tmp, "app.bat")
-    File.write!(batch, "@call #{HobCheckout.form_command()}\r\n")
+    File.write!(batch, "@title #{@console_title}\r\n@call #{HobCheckout.form_command()}\r\n")
     assert_only_its_window(~s("#{batch}"))
   end
 
@@ -68,14 +70,21 @@ defmodule Hob.DevServer.VisibleWindowE2ETest do
     end
   end
 
-  # The app's new windows and any new console, which may be a window of Windows Terminal. What other
-  # programs open meanwhile doesn't count.
+  # The app's new windows and its console. What other programs open meanwhile doesn't count.
   defp opened_since(before, endpoint) do
-    for {handle, pid, class} = window <- on_screen(),
-        window not in before,
-        pid == to_string(endpoint["os_pid"]) or
-          class in ~w(ConsoleWindowClass CASCADIA_HOSTING_WINDOW_CLASS),
-        do: handle
+    before = MapSet.new(before, & &1.handle)
+
+    for window <- on_screen(),
+        window.handle not in before,
+        window.pid == to_string(endpoint["os_pid"]) or its_console?(window),
+        do: window.handle
+  end
+
+  # A console may be a window of Windows Terminal, which the app didn't start: only the title tells.
+  # It is the one the batch file gives it, or else the program's path.
+  defp its_console?(window) do
+    window.class in ~w(ConsoleWindowClass CASCADIA_HOSTING_WINDOW_CLASS) and
+      window.title =~ ~r/#{@console_title}|\berl\.exe/i
   end
 
   @script """
@@ -89,17 +98,19 @@ defmodule Hob.DevServer.VisibleWindowE2ETest do
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder title, int size);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int what, out int value, int size);
     public static List<string> Windows() {
       var found = new List<string>();
       EnumWindows((window, unused) => {
-        Rect rect; int cloaked; uint process; var name = new StringBuilder(256);
+        Rect rect; int cloaked; uint process; var name = new StringBuilder(256); var title = new StringBuilder(512);
         GetWindowRect(window, out rect);
         GetWindowThreadProcessId(window, out process);
         GetClassName(window, name, 256);
+        GetWindowText(window, title, 512);
         DwmGetWindowAttribute(window, 14, out cloaked, 4);
         if (IsWindowVisible(window) && cloaked == 0 && rect.Right > rect.Left && rect.Bottom > rect.Top)
-          found.Add((long)window + "\\t" + process + "\\t" + name);
+          found.Add((long)window + "\\t" + process + "\\t" + name + "\\t" + title.Replace('\\r', ' ').Replace('\\n', ' '));
         return true;
       }, IntPtr.Zero);
       return found;
@@ -109,13 +120,13 @@ defmodule Hob.DevServer.VisibleWindowE2ETest do
   [Screen]::Windows()
   """
 
-  # All windows the user can see: handle, process and class.
+  # All windows the user can see.
   defp on_screen do
     {out, 0} = System.cmd("powershell", ["-NoProfile", "-Command", @script])
 
     for line <- String.split(out, ["\r\n", "\n"], trim: true) do
-      [handle, pid, class] = String.split(line, "\t")
-      {String.to_integer(handle), pid, class}
+      [handle, pid, class, title] = String.split(line, "\t", parts: 4)
+      %{handle: String.to_integer(handle), pid: pid, class: class, title: title}
     end
   end
 end
