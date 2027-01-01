@@ -9,7 +9,8 @@ defmodule Mix.HobApp do
   # `hob_native` is the app's dependency and not this repository's.
   @request Hob.Native.NIF.Request
   @precompiled Hob.Native.Precompiled
-  @compile {:no_warn_undefined, [@request, @precompiled]}
+  # The hob on Hex has no `Hob.Windows.reopen/0` yet.
+  @compile {:no_warn_undefined, [@request, @precompiled, {Hob.Windows, :reopen, 0}]}
 
   @doc "Refuses to go on without a project, or in the root of an umbrella."
   @spec check_project!(String.t()) :: :ok
@@ -95,6 +96,31 @@ defmodule Mix.HobApp do
       {:error, :enoent} ->
         :ok
     end
+  end
+
+  @doc """
+  Has hob keep this VM running when the app's last window is closed, or its Quit is used. `mix hob.host`
+  runs in the same VM, and somebody would have to go to that machine to start it again.
+
+  To be called before the app starts. A hob that doesn't know the setting ignores it.
+  """
+  @spec stay_running() :: :ok
+  def stay_running, do: Application.put_env(:hob, :stay_running, true, persistent: true)
+
+  @doc "Whether this hob can open an app's first windows again."
+  @spec can_reopen?() :: boolean()
+  def can_reopen?, do: exported?(Hob.Windows, :reopen, 0)
+
+  @doc "Opens the app's first windows that aren't open, or returns why that can't be, as text."
+  @spec reopen() :: :ok | {:error, String.t()}
+  def reopen do
+    if can_reopen?(),
+      do: Hob.Windows.reopen(),
+      else: {:error, "This hob can't open the app's windows again. End this and start it again."}
+  rescue
+    # There is none, as in an app of `Hob.View` or while it starts again, or there are several.
+    error in [ArgumentError] ->
+      {:error, "The app's windows can't be opened again: #{Exception.message(error)}."}
   end
 
   @doc """

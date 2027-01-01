@@ -407,6 +407,8 @@ defmodule Mix.Tasks.Hob.PushTest do
     host = host(there, ["--address", "127.0.0.1:#{port}"])
     assert said(host) =~ "No machine may send any yet. Start this with --pair to let one in."
     assert said(host) =~ "for programs on this machine only"
+    # Or the app would end with its last window, and take the host along.
+    assert eval(host, "Application.get_env(:hob, :stay_running)") == true
 
     for {args, text} <- [
           {["--address", "127.0.0.1:#{port}"], "Another program uses this port"},

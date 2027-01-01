@@ -48,6 +48,10 @@ every target runs each module as it is here, and has the dependencies they need.
 **A push is in the memory of the running app only.** Start the app there again and it is the one that is
 built there. The next push sends what differs. So update the checkout there now and then.
 
+**Closing the app's last window doesn't end it there,** nor does its Quit, so you needn't walk over to start it
+again for the next push. Enter in that terminal opens its first windows again. This needs the hob after
+0.1.0-rc.2; with an older one an app that stops itself ends `mix hob.host` too.
+
 ## What is sent, and what isn't
 
 The modules of your app, and of its dependencies given as a `path:`. Not sent, so update the project on the
