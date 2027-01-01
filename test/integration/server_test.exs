@@ -243,29 +243,43 @@ defmodule Hob.DevServer.ServerTest do
     assert dashboard =~ "checkout"
   end
 
-  test "nothing outside a trace is served", %{info: info} do
+  # A trace, in a folder with a file beside it that isn't part of one.
+  defp trace_beside_secret do
     parent = Files.temp_dir()
     dir = Path.join(parent, "trace")
     File.mkdir!(dir)
     File.write!(Path.join(dir, "trace.jsonl"), "")
     File.write!(Path.join(parent, "secret.txt"), "secret")
     Traces.register(dir)
+    dir
+  end
 
+  defp trace_file_status(info, dir, path) do
+    target = "/traces/#{Traces.id(dir)}/#{path} HTTP/1.1\r\nhost: localhost"
+    {status, _body} = raw(info.port, "GET #{target}\r\n#{@auth}")
+    {path, status}
+  end
+
+  test "nothing outside a trace is served", %{info: info} do
+    dir = trace_beside_secret()
+    assert trace_file_status(info, dir, "trace.jsonl") == {"trace.jsonl", 200}
+
+    outside = ~w(../secret.txt %2e%2e/secret.txt ..%2fsecret.txt ..%5csecret.txt)
+    assert Enum.map(outside, &trace_file_status(info, dir, &1)) == Enum.map(outside, &{&1, 404})
+
+    assert trace_file_status(info, Path.dirname(dir), "secret.txt") == {"secret.txt", 404}
+  end
+
+  @tag skip: Files.no_links()
+  test "nothing that a link in a trace leads to is served", %{info: info} do
+    dir = trace_beside_secret()
+    parent = Path.dirname(dir)
     File.ln_s!(parent, Path.join(dir, "up"))
     File.ln_s!(Path.join(parent, "secret.txt"), Path.join(dir, "link.txt"))
+    assert trace_file_status(info, dir, "trace.jsonl") == {"trace.jsonl", 200}
 
-    fetch = fn dir, path ->
-      target = "/traces/#{Traces.id(dir)}/#{path} HTTP/1.1\r\nhost: localhost"
-      {status, _body} = raw(info.port, "GET #{target}\r\n#{@auth}")
-      {path, status}
-    end
-
-    assert fetch.(dir, "trace.jsonl") == {"trace.jsonl", 200}
-
-    outside = ~w(../secret.txt %2e%2e/secret.txt ..%2fsecret.txt link.txt up/secret.txt)
-    assert Enum.map(outside, &fetch.(dir, &1)) == Enum.map(outside, &{&1, 404})
-
-    assert fetch.(parent, "secret.txt") == {"secret.txt", 404}
+    linked = ~w(link.txt up/secret.txt)
+    assert Enum.map(linked, &trace_file_status(info, dir, &1)) == Enum.map(linked, &{&1, 404})
   end
 
   defp dashboard_session(info) do

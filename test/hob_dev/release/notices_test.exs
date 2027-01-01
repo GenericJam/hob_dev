@@ -3,20 +3,21 @@ defmodule HobDev.Release.NoticesTest do
   use ExUnitProperties
 
   import HobDev.Release.TestSupport
-  import HobDev.TestSupport.Files, only: [temp_dir: 0]
+  import HobDev.TestSupport.Files, only: [link!: 2, no_links: 0, temp_dir: 0]
 
   alias HobDev.Release.Notices
   alias HobDev.Release.Notices.{Files, Package, Runtime, Text}
 
   @moduletag :tmp_dir
 
+  @no_links no_links()
   @erts to_string(:erlang.system_info(:version))
   @hob_notices "lib/hob_native-0.1.0/priv/THIRD_PARTY_NOTICES.md"
 
   setup_all do
     project = temp_dir()
 
-    write_tree!(project, %{
+    files = %{
       "mix.exs" => """
       defmodule HobDev.NoticesTest.Sample do
         use Mix.Project
@@ -53,12 +54,7 @@ defmodule HobDev.Release.NoticesTest do
       "deps/over_git/apps/LICENSE" => "The licence above in a repository",
       "deps/over_git/apps/over_git/README.md" => "",
       "secret.txt" => "A secret of this computer",
-      "deps/linked/LICENSE" => {:link, "../../secret.txt"},
-      "deps/linked/COPYING" => {:link, "nowhere"},
-      "deps/linked/LICENSES" => {:link, "../../theirs"},
-      "deps/inside/LICENSE" => {:link, "docs/mit.txt"},
       "deps/inside/docs/mit.txt" => "The licence behind a link",
-      "deps/above/LICENSE" => {:link, "../../secret.txt"},
       "deps/above/apps/above/README.md" => "",
       "deps/large/LICENSE" => String.duplicate("a", Files.largest() + 1),
       "deps/largest/LICENSE" => String.duplicate("a", Files.largest()),
@@ -79,8 +75,17 @@ defmodule HobDev.Release.NoticesTest do
       "deps/scanned/LICENSE.pdf" => "%PDF" <> <<0, 1, 2>>,
       "deps/hob_native/LICENSE" => "The licence of hob",
       "deps/hob_native/native/compat/gpui/LICENSE-APACHE" => "The licence of gpui"
-    })
+    }
 
+    links = %{
+      "deps/linked/LICENSE" => {:link, "../../secret.txt"},
+      "deps/linked/COPYING" => {:link, "nowhere"},
+      "deps/linked/LICENSES" => {:link, "../../theirs"},
+      "deps/inside/LICENSE" => {:link, "docs/mit.txt"},
+      "deps/above/LICENSE" => {:link, "../../secret.txt"}
+    }
+
+    write_tree!(project, if(@no_links, do: files, else: Map.merge(files, links)))
     {:ok, project: project, mix: start_mix(project)}
   end
 
@@ -238,6 +243,7 @@ defmodule HobDev.Release.NoticesTest do
                  "and what was fetched of that has none above it either."
     end
 
+    @tag skip: @no_links
     test "names a link that leads out of its package, or nowhere, as left out", context do
       release = release(context.tmp_dir, ~w(sample-1.0.0 linked-1.0.0 above-1.0.0))
       {text, warnings} = collect(context.mix, release)
@@ -253,6 +259,7 @@ defmodule HobDev.Release.NoticesTest do
       assert Enum.any?(warnings, &(&1 =~ "linked 1.0.0 comes without a licence file"))
     end
 
+    @tag skip: @no_links
     test "reads a link to a file in the package", %{mix: mix, tmp_dir: tmp} do
       {text, warnings} = collect(mix, release(tmp, ~w(sample-1.0.0 inside-1.0.0)))
       assert warnings == []
@@ -385,13 +392,14 @@ defmodule HobDev.Release.NoticesTest do
     test "says so when no Mix project runs, and still names every package", %{tmp_dir: tmp} do
       release = release(tmp, ~w(sample-1.0.0 both-2.0.0))
 
-      script = """
+      # A file, because elixir.bat takes no -e of two lines.
+      File.write!(Path.join(tmp, "collect.exs"), """
       {:ok, notices} = HobDev.Release.Notices.collect(#{inspect(release)})
       IO.puts([Enum.intersperse(notices.warnings, "\\n"), "\\n", notices.text])
-      """
+      """)
 
       ebin = Path.join(Application.app_dir(:hob_dev), "ebin")
-      {output, 0} = System.cmd("elixir", ["-pa", ebin, "-e", script])
+      {output, 0} = System.cmd("elixir", ["-pa", ebin, "collect.exs"], cd: tmp)
       assert output =~ ~r/\ANo Mix project is running/
       assert output =~ "both 2.0.0: its source wasn't found"
       assert output =~ "- both 2.0.0: no licence found\n"
@@ -440,6 +448,7 @@ defmodule HobDev.Release.NoticesTest do
       [{root, elsewhere, true} | below]
     end
 
+    @tag skip: @no_links
     test "is only what is inside its root, wherever on the way to it a link is", context do
       dir = temp_dir()
 
@@ -464,9 +473,10 @@ defmodule HobDev.Release.NoticesTest do
           {link, moved, read?} <- links(root, file, Path.join(dir, "elsewhere")),
           target = Path.relative_to(moved, Path.dirname(link), force: true) do
         File.rename!(link, moved)
-        File.ln_s!(target, link)
+        link!(target, link)
         result = :peer.call(context.mix, Notices, :collect, [release], 30_000)
-        File.rm!(link)
+        # Only the link. File.rm!/1 takes none to a folder on Windows.
+        File.rm_rf!(link)
         File.rename!(moved, link)
         case = "#{link} -> #{target}"
 
@@ -485,6 +495,7 @@ defmodule HobDev.Release.NoticesTest do
       assert {^text, ^warnings} = collect(context.mix, release)
     end
 
+    @tag skip: @no_links
     test "isn't a linked folder of a package, which is named unless it is in the package",
          context do
       dir = temp_dir()
@@ -507,6 +518,26 @@ defmodule HobDev.Release.NoticesTest do
       assert priv =~ "shipped 1.0.0: priv isn't a file that can be read, and was left out."
     end
 
+    # Windows lets anyone make this kind of link, to a folder, and says of one that leads nowhere that
+    # it can't be read.
+    @tag skip: not match?({:win32, _name}, :os.type()) && "only Windows has junctions"
+    test "isn't a junction that leads nowhere", %{tmp_dir: tmp} do
+      release = release(tmp, ~w(sample-1.0.0 shipped-1.0.0))
+      shipped = Path.join(release, "lib/shipped-1.0.0")
+      junction = Path.join(shipped, "LICENSES")
+      arguments = Enum.map([junction, Path.join(shipped, "gone")], &String.replace(&1, "/", "\\"))
+      {_output, 0} = System.cmd("cmd", ["/c", "mklink", "/J" | arguments])
+      # File.rm_rf!/1 can't delete it, which ends with this folder.
+      on_exit(fn -> File.rmdir!(junction) end)
+
+      assert File.lstat!(junction).type == :symlink
+      assert Files.type(release, "lib/shipped-1.0.0/LICENSES") == {:error, :missing}
+      assert {:ok, %{warnings: [_, _ | _] = warnings}} = Notices.collect(release)
+
+      assert "shipped 1.0.0: LICENSES isn't a file that can be read, and was left out." in warnings
+    end
+
+    @tag skip: @no_links
     property "is what the system finds inside the root, and nothing that it finds outside",
              %{tmp_dir: tmp} do
       name = member_of(~w(a b))
@@ -522,8 +553,8 @@ defmodule HobDev.Release.NoticesTest do
         outside = Path.join(base, "root-outside")
         write_tree!(outside, %{"a" => "out", "b/a" => "out", "b/b/a" => "out"})
         File.mkdir_p!(root)
-        File.ln_s!("root", Path.join(base, "link"))
-        for {names, entry} <- entries, do: put(entry, names, root, outside)
+        link!("root", Path.join(base, "link"))
+        made = for {names, entry} <- entries, path = put(entry, names, root, outside), do: path
 
         for one <- ["a", "b"], two <- ["", "a", "b"], three <- ["", "a", "b"] do
           file = Path.join([one, two, three])
@@ -537,11 +568,13 @@ defmodule HobDev.Release.NoticesTest do
           end
         end
 
+        # The last first: Windows can't delete a link to a folder that is gone.
+        made |> Enum.reverse() |> Enum.each(&File.rm_rf!/1)
         File.rm_rf!(base)
       end
     end
 
-    # Nothing where something is already, or below a link or a file.
+    # The path, or nil and nothing made where something is already, or below a link or a file.
     defp put(entry, names, root, outside) do
       path = Path.join([root | names])
       folders = names |> Enum.scan(&Path.join(&2, &1)) |> Enum.drop(-1)
@@ -549,12 +582,15 @@ defmodule HobDev.Release.NoticesTest do
       if Enum.all?(folders, &(File.lstat(Path.join(root, &1)) |> free_or_folder?())) do
         File.mkdir_p!(Path.dirname(path))
 
-        case {File.lstat(path), entry} do
-          {{:ok, _stat}, _entry} -> :ok
-          {_free, :file} -> File.write!(path, "in")
-          {_free, {:relative, parts}} -> File.ln_s!(Path.join(["." | parts]), path)
-          {_free, {:root, parts}} -> File.ln_s!(Path.join([root | parts]), path)
-          {_free, {:outside, parts}} -> File.ln_s!(Path.join([outside | parts]), path)
+        if match?({:error, _free}, File.lstat(path)) do
+          case entry do
+            :file -> File.write!(path, "in")
+            {:relative, parts} -> link!(Path.join(["." | parts]), path)
+            {:root, parts} -> link!(Path.join([root | parts]), path)
+            {:outside, parts} -> link!(Path.join([outside | parts]), path)
+          end
+
+          path
         end
       end
     end

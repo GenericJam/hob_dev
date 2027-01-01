@@ -12,6 +12,11 @@ defmodule HobDev.Push.IdentityTest do
   test "is made once and read from then on", %{path: path} do
     assert {:ok, made} = Identity.load_or_create(path)
     assert Identity.load_or_create(path) == {:ok, made}
+  end
+
+  @tag skip: match?({:win32, _name}, :os.type()) && "Windows has no modes"
+  test "is made for the owner alone", %{path: path} do
+    {:ok, _identity} = Identity.load_or_create(path)
     assert Files.mode(path) == 0o600
   end
 
@@ -47,6 +52,7 @@ defmodule HobDev.Push.IdentityTest do
     end
   end
 
+  @tag skip: match?({:win32, _name}, :os.type()) && "Windows has no modes"
   test "a file that others can read or write is refused", %{path: path} do
     {:ok, _identity} = Identity.load_or_create(path)
 
@@ -57,10 +63,12 @@ defmodule HobDev.Push.IdentityTest do
   end
 
   # It used to try for ever.
+  @tag skip: Files.no_links()
   test "a link that leads nowhere is an error", %{path: path} do
     File.ln_s!(path <> ".missing", path)
     assert Identity.load_or_create(path) == {:error, {:enoent, path}}
-    assert {:ok, _link} = File.read_link(path)
+    # Not read_link/1, which Windows refuses for such a link.
+    assert File.lstat!(path).type == :symlink
   end
 
   # `:ssl` may ask about a certificate in more ways than a test can provoke.

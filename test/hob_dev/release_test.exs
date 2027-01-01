@@ -337,7 +337,7 @@ defmodule HobDev.ReleaseTest do
   end
 
   describe "run/5" do
-    setup :mac_release
+    setup :windows_release
 
     test "a release that doesn't build ends there, with nothing in the folder", context do
       dist = Path.join(context.tmp_dir, "dist")
