@@ -224,11 +224,11 @@ defmodule HobDev.Release.Windows.Files do
   The Inno Setup 6.3 script that makes `<name>-Setup.exe` in the script's own folder from
   `staged`, a folder `HobDev.Release.Windows.stage/4` filled.
 
-  `scope` is `:user`, which asks for no administrator, or `:machine`. With `signed?`, Inno Setup
-  stops until the uninstaller, which it leaves beside the script, is signed.
+  `scope` is `:user`, which asks for no administrator, or `:machine`. With `uninstaller_dir`,
+  Inno Setup stops until the uninstaller, which it leaves there, is signed.
   """
-  @spec inno_script(App.t(), Path.t(), :user | :machine, boolean()) :: String.t()
-  def inno_script(%App{} = app, staged, scope, signed? \\ false) do
+  @spec inno_script(App.t(), Path.t(), :user | :machine, Path.t() | nil) :: String.t()
+  def inno_script(%App{} = app, staged, scope, uninstaller_dir \\ nil) do
     name = file_name(app)
     {:ok, version} = version(app.version)
     text = &inno_text/1
@@ -255,7 +255,7 @@ defmodule HobDev.Release.Windows.Files do
     UninstallDisplayName="#{text.(app.name)}"
     AppPublisher="#{text.(app.publisher)}"
     #{if app.homepage, do: ~s(AppPublisherURL="#{text.(app.homepage)}")}
-    #{if signed?, do: "SignedUninstaller=yes"}
+    #{if uninstaller_dir, do: ~s(SignedUninstaller=yes\nSignedUninstallerDir="#{inno_path(uninstaller_dir)}")}
     DefaultDirName="#{programs}\\#{name}"
     ; A fixed place: with no folder to choose, nobody installs into one with other things in it.
     DisableDirPage=yes

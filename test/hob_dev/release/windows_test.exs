@@ -385,7 +385,8 @@ defmodule HobDev.Release.WindowsTest do
         for file; do cp '#{tmp}/signed.exe' "$file"; done
         """)
 
-      long = String.duplicate("a", 13_000)
+      # Each quote takes a backslash, which the signer doesn't see.
+      long = String.duplicate("a", 8_000) <> String.duplicate("\"", 5_000)
       assert Windows.sign(files, [signer, long, "{files}", "{files}"]) == :ok
 
       lengths =
@@ -395,7 +396,7 @@ defmodule HobDev.Release.WindowsTest do
         |> Enum.map(&String.to_integer/1)
 
       assert Enum.count_until(lengths, 100) < 100
-      assert Enum.max(lengths) < 32_767
+      assert Enum.max(lengths) + 5_000 < 32_767
     end
 
     test "refuses a command that can't work" do
@@ -524,7 +525,9 @@ defmodule HobDev.Release.WindowsPackageTest do
     assert out |> File.ls!() |> Enum.sort() ==
              ["Café Notes", "Café Notes-Setup.exe", "Café Notes-windows-x64.zip", "installer.iss"]
 
-    refute File.exists?(String.trim(File.read!(Path.join(context.tmp_dir, "build"))))
+    for temporary <- ["build", "uninstaller"],
+        do: refute(File.exists?(String.trim(File.read!(Path.join(context.tmp_dir, temporary)))))
+
     assert contents(app.release_dir) == before
   end
 

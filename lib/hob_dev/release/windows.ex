@@ -60,11 +60,7 @@ defmodule HobDev.Release.Windows do
     opts = Keyword.validate!(opts, scope: :user, sign: nil, tools: %{}, warn: &Logger.warning/1)
     tools = opts[:tools]
     # Not in output_dir, where it could meet an app of the same name, or the release.
-    build =
-      Path.join(
-        System.tmp_dir!(),
-        "hob-launcher-#{System.pid()}-#{System.unique_integer([:positive])}"
-      )
+    build = temporary("hob-launcher")
 
     try do
       with :ok <- Files.check(app),
@@ -84,6 +80,11 @@ defmodule HobDev.Release.Windows do
     after
       File.rm_rf(build)
     end
+  end
+
+  defp temporary(name) do
+    name = "#{name}-#{System.pid()}-#{System.unique_integer([:positive])}"
+    Path.join(System.tmp_dir!(), name)
   end
 
   @doc "What is wrong with the options of `package/3`, as sentences."
@@ -451,43 +452,38 @@ defmodule HobDev.Release.Windows do
     output_dir = Path.dirname(folder)
     script = Path.join(output_dir, "installer.iss")
     installer = Path.join(output_dir, Files.file_name(app) <> "-Setup.exe")
+    # Of its own, as somebody may keep signed uninstallers beside the script.
+    uninstaller_dir = if sign, do: temporary("hob-uninstaller")
 
     try do
       with :ok <- Files.check(app),
            {:ok, iscc} <- find_tool(:iscc, tools),
-           :ok <- File.write!(script, Files.inno_script(app, folder, scope, sign != nil)),
-           :ok <- if(sign, do: sign_uninstaller(iscc, script, sign), else: :ok),
+           :ok <- File.write!(script, Files.inno_script(app, folder, scope, uninstaller_dir)),
+           :ok <- if(sign, do: sign_uninstaller(iscc, script, uninstaller_dir, sign), else: :ok),
            :ok <- produce(installer, iscc, ["/Q", script]),
            :ok <- if(sign, do: sign(installer, sign), else: :ok) do
         {:ok, installer}
       end
     after
-      Enum.each(uninstallers(output_dir), &File.rm/1)
+      if uninstaller_dir, do: File.rm_rf(uninstaller_dir)
     end
   end
 
-  # Inno Setup stops at the uninstaller, leaves it beside the script, and takes it from there the next
-  # time, if it is signed. It could also run the command itself, but in a folder of its own and with other
+  # Inno Setup stops at the uninstaller, leaves it in `dir`, and takes it from there the next time, if it
+  # is signed. It could also run the command itself, but in a folder of its own and with other
   # rules for quotes.
-  defp sign_uninstaller(iscc, script, command) do
-    dir = Path.dirname(script)
-    Enum.each(uninstallers(dir), &File.rm!/1)
+  defp sign_uninstaller(iscc, script, dir, command) do
+    File.mkdir_p!(dir)
     stopped = run(iscc, ["/Q", script])
 
-    case uninstallers(dir) do
+    case File.ls!(dir) do
       [uninstaller] ->
-        sign(uninstaller, command)
+        sign(Path.join(dir, uninstaller), command)
 
       [] ->
         with {:ok, output} <- stopped,
              do: {:error, "#{iscc} left no uninstaller to sign:\n#{output}"}
     end
-  end
-
-  defp uninstallers(dir) do
-    for "uninst-" <> _rest = name <- File.ls!(dir),
-        Path.extname(name) == ".e32",
-        do: Path.join(dir, name)
   end
 
   @doc """
@@ -517,7 +513,7 @@ defmodule HobDev.Release.Windows do
     end)
   end
 
-  # Windows takes 32,767 characters in a command. The rest is for what has to be escaped.
+  # Windows takes 32,767 characters in a command.
   @longest_command 32_000
 
   defp signing_calls(program, args, files) do
@@ -552,8 +548,9 @@ defmodule HobDev.Release.Windows do
     )
   end
 
-  # With quotes and a space.
-  defp argument_length(argument), do: utf16_length(argument) + 3
+  # With a space, quotes around it, and a backslash before each that needs one.
+  defp argument_length(argument),
+    do: utf16_length(argument) + length(:binary.matches(argument, ["\"", "\\"])) + 3
 
   # Without the command, which can hold a password.
   defp check_command(command) do

@@ -316,8 +316,9 @@ defmodule HobDev.Release.Windows.FilesTest do
   describe "inno_script/4" do
     test "asks for a signed uninstaller only when there is something to sign with" do
       script = &Files.inno_script(sample_app(), "/out/Sample Notes", :user, &1)
-      assert directive(script.(true), "SignedUninstaller") == "yes"
-      refute script.(false) =~ "SignedUninstaller"
+      assert directive(script.("C:/a b"), "SignedUninstaller") == "yes"
+      assert directive(script.("C:/a b"), "SignedUninstallerDir") == ~S(C:\a b)
+      refute script.(nil) =~ "SignedUninstaller"
     end
 
     test "installs for one user and finds the same app again" do

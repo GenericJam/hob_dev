@@ -106,14 +106,15 @@ defmodule HobDev.Release.StandIns do
       # Stops, as Inno Setup does, until the uninstaller it leaves is signed.
       iscc:
         tool(tmp, "iscc", """
-        dir="$(dirname "$2")"
-        if grep -q '^SignedUninstaller=yes' "$2" && ! cmp -s "$dir/uninst-1.e32" '#{tmp}/signed.exe'
+        dir="$(sed -n 's/^SignedUninstallerDir="\\(.*\\)"/\\1/p' "$2" | tr '\\\\' /)"
+        if [ "$dir" ] && ! cmp -s "$dir/uninst-1.e32" '#{tmp}/signed.exe'
         then
           cp '#{tmp}/plain.exe' "$dir/uninst-1.e32"
           exit 2
         fi
+        echo "$dir" > '#{tmp}/uninstaller'
         echo "compile $(basename "$2")" >> '#{log}'
-        cp '#{tmp}/plain.exe' "$dir/Café Notes-Setup.exe"
+        cp '#{tmp}/plain.exe' "$(dirname "$2")/Café Notes-Setup.exe"
         """)
     }
 
