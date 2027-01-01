@@ -29,8 +29,8 @@ defmodule Hob.DevServer.VisibleWindowE2ETest do
   test "a headless app opens nothing on the screen" do
     before = on_screen()
 
-    with_app(HobCheckout.form_command(), true, fn _endpoint ->
-      assert MapSet.difference(on_screen(), before) == MapSet.new()
+    with_app(HobCheckout.form_command(), true, fn endpoint ->
+      assert opened_since(before, endpoint) == []
     end)
   end
 
@@ -41,8 +41,7 @@ defmodule Hob.DevServer.VisibleWindowE2ETest do
       assert {:ok, [%{"handle" => "0x" <> handle}]} =
                Client.request(endpoint, "windows", %{}, 60_000)
 
-      assert MapSet.difference(on_screen(), before) ==
-               MapSet.new([String.to_integer(handle, 16)])
+      assert opened_since(before, endpoint) == [String.to_integer(handle, 16)]
 
       # Reads wait until the window has drawn, which one that is hidden never does.
       assert {:ok, snapshot} = Client.request(endpoint, "aria_snapshot", %{}, 60_000)
@@ -69,24 +68,37 @@ defmodule Hob.DevServer.VisibleWindowE2ETest do
     end
   end
 
+  # The app's new windows and any new console, which may be a window of Windows Terminal. What other
+  # programs open meanwhile doesn't count.
+  defp opened_since(before, endpoint) do
+    for {handle, pid, class} = window <- on_screen(),
+        window not in before,
+        pid == endpoint["os_pid"] or class in ~w(ConsoleWindowClass CASCADIA_HOSTING_WINDOW_CLASS),
+        do: handle
+  end
+
   @script """
   Add-Type @"
-  using System; using System.Collections.Generic; using System.Runtime.InteropServices;
+  using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
   public static class Screen {
     delegate bool Each(IntPtr window, IntPtr unused);
     public struct Rect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr unused);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int size);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int what, out int value, int size);
-    public static List<long> Windows() {
-      var found = new List<long>();
+    public static List<string> Windows() {
+      var found = new List<string>();
       EnumWindows((window, unused) => {
-        Rect rect; int cloaked;
+        Rect rect; int cloaked; uint process; var name = new StringBuilder(256);
         GetWindowRect(window, out rect);
+        GetWindowThreadProcessId(window, out process);
+        GetClassName(window, name, 256);
         DwmGetWindowAttribute(window, 14, out cloaked, 4);
         if (IsWindowVisible(window) && cloaked == 0 && rect.Right > rect.Left && rect.Bottom > rect.Top)
-          found.Add((long)window);
+          found.Add((long)window + "\\t" + process + "\\t" + name);
         return true;
       }, IntPtr.Zero);
       return found;
@@ -96,9 +108,13 @@ defmodule Hob.DevServer.VisibleWindowE2ETest do
   [Screen]::Windows()
   """
 
-  # The handles of all windows the user can see.
+  # All windows the user can see: handle, process and class.
   defp on_screen do
     {out, 0} = System.cmd("powershell", ["-NoProfile", "-Command", @script])
-    for line <- String.split(out), into: MapSet.new(), do: String.to_integer(line)
+
+    for line <- String.split(out, ["\r\n", "\n"], trim: true) do
+      [handle, pid, class] = String.split(line, "\t")
+      {String.to_integer(handle), String.to_integer(pid), class}
+    end
   end
 end
