@@ -106,6 +106,60 @@ defmodule Mix.Tasks.Hob.PushTest do
     address
   end
 
+  if not (Code.ensure_loaded?(Hob.Windows) and function_exported?(Hob.Windows, :reopen, 0)),
+    do: @tag(skip: "this hob has no Hob.Windows.reopen/0, which comes after 0.1.0-rc.2")
+
+  test "the app goes on without a window, and the next push opens it again", context do
+    %{here: here, there: there} = context
+
+    for app <- [here, there] do
+      write(app.root, "lib/notes/list.ex", """
+      defmodule Notes.Windows, do: use(Hob.Windows, otp_app: :notes, name: "Notes")
+
+      defmodule Notes.List do
+        use Hob.Window, title: "List"
+
+        @impl true
+        def render(assigns), do: ~HOB"<text>{NotesUi.title(0)}</text>"
+      end
+      """)
+
+      windows = "{Notes.Windows, native: Hob.Test.Native, open: [{:list, Notes.List}]}"
+      edit(app, "lib/notes.ex", ", Notes.Asked]", ", #{windows}, Notes.Asked]")
+    end
+
+    {host, _output} = host_and_pair(here, there)
+    open = "for window <- Notes.Windows.list(), do: inspect(window.tree)"
+    assert [tree] = eval(host, open)
+    assert tree =~ "Notes: 0"
+
+    for {close, said} <- [
+          {"Notes.Windows.close(:list)", "Counted: "},
+          {"Notes.Windows.quit()", "Total: "}
+        ] do
+      assert eval(host, close) == :ok
+      wait_until(fn -> eval(host, open) == [] end)
+      edit(here, "../notes_ui/lib/notes_ui.ex", ~r/"\w+: /, ~s("#{said}))
+      assert {_output, 0} = mix(here, ["hob.push"])
+      wait_until(fn -> match?([_tree], eval(host, open)) end)
+      assert hd(eval(host, open)) =~ said <> "0"
+    end
+  end
+
+  defp wait_until(fun, tries \\ 200) do
+    cond do
+      fun.() ->
+        :ok
+
+      tries == 0 ->
+        flunk("it never came to that")
+
+      true ->
+        Process.sleep(50)
+        wait_until(fun, tries - 1)
+    end
+  end
+
   # Mix's consolidated protocols have a fixed list, and with a fallback to Any nothing would say so.
   test "a new implementation of a protocol is used, also of one of Elixir's own", context do
     %{here: here, there: there} = context

@@ -15,8 +15,8 @@ defmodule Mix.Tasks.Hob.Host do
   They end after five wrong tries or five minutes, and no others are shown unless you start this again.
 
   What is pushed is in the memory of this program only. Started again, the app is the one that is built
-  here. So the app goes on when its last window is closed, also where it would end otherwise: Enter in this
-  terminal opens its first windows again.
+  here. So the app goes on when its last window is closed or its Quit is used. The next change that is pushed
+  opens its first windows again.
 
   ## Options
 
@@ -93,20 +93,10 @@ defmodule Mix.Tasks.Hob.Host do
   end
 
   defp keep_running(reporter) do
-    if IEx.started?(), do: Process.unlink(reporter), else: reopen_at_enter()
+    # It doesn't read its input: in the background of a shell that stops the whole app, and under `nohup`
+    # it ends what the app writes with.
+    if IEx.started?(), do: Process.unlink(reporter), else: Process.sleep(:infinity)
     :ok
-  end
-
-  defp reopen_at_enter do
-    case IO.gets("") do
-      line when is_binary(line) ->
-        with {:error, text} <- Mix.HobApp.reopen(), do: say([:red, text])
-        reopen_at_enter()
-
-      # Started without a terminal.
-      _no_input ->
-        Process.sleep(:infinity)
-    end
   end
 
   defp introduce({ip, _port} = address, host, pair?) do
@@ -128,10 +118,6 @@ defmodule Mix.Tasks.Hob.Host do
     end
 
     if trusted != [], do: say("Paired with this machine: #{Enum.join(trusted, ", ")}.")
-
-    if Mix.HobApp.can_reopen?(),
-      do: say("The app goes on when its last window is closed. Press Enter to open it again.")
-
     say("Press Ctrl-C twice to end the app and this.")
   end
 

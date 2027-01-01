@@ -102,30 +102,17 @@ defmodule Mix.HobApp do
   Has hob keep this VM running when the app's last window is closed, or its Quit is used. `mix hob.host`
   runs in the same VM, and somebody would have to go to that machine to start it again.
 
-  To be called before the app starts. A hob that doesn't know the setting ignores it.
+  To be called before the app starts. It wins over the app's own config. A hob that doesn't know the setting
+  ignores it.
   """
   @spec stay_running() :: :ok
   def stay_running, do: Application.put_env(:hob, :stay_running, true, persistent: true)
 
-  @doc "Whether this hob can open an app's first windows again."
-  @spec can_reopen?() :: boolean()
-  def can_reopen?, do: exported?(Hob.Windows, :reopen, 0)
-
-  @doc "Opens the app's first windows that aren't open, or returns why that can't be, as text."
-  @spec reopen() :: :ok | {:error, String.t()}
-  def reopen do
-    if can_reopen?(),
-      do: Hob.Windows.reopen(),
-      else: {:error, "This hob can't open the app's windows again. End this and start it again."}
-  rescue
-    # There is none, as in an app of `Hob.View` or while it starts again, or there are several.
-    error in [ArgumentError] ->
-      {:error, "The app's windows can't be opened again: #{Exception.message(error)}."}
-  end
-
   @doc """
   Has every window drawn again, with the modules that are there now. Returns what went wrong, as text: a
   window whose new code fails keeps what it showed.
+
+  An app of `Hob.Windows` that has no window open gets its first ones again.
   """
   @spec draw_again() :: [String.t()]
   def draw_again do
@@ -134,6 +121,9 @@ defmodule Mix.HobApp do
 
   defp draw_again(runtime) do
     case Hob.Runtime.refresh(runtime) do
+      {:ok, %{windows: []}} ->
+        open_first_windows()
+
       {:ok, _snapshot} ->
         nil
 
@@ -146,5 +136,13 @@ defmodule Mix.HobApp do
   catch
     # It ended, or is busy for longer than the call waits. Neither may end the host.
     :exit, reason -> Exception.format_exit(reason)
+  end
+
+  defp open_first_windows do
+    if exported?(Hob.Windows, :reopen, 0), do: Hob.Windows.reopen()
+    nil
+  rescue
+    # An app of `Hob.Runtime`, which has no such windows, or one with several `Hob.Windows`.
+    ArgumentError -> nil
   end
 end
