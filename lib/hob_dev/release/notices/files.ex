@@ -88,7 +88,8 @@ defmodule HobDev.Release.Notices.Files do
     path = Path.join(at, name)
 
     with {:ok, %{type: :symlink}} when links > 0 <- File.lstat(path),
-         # Windows can't read a link that leads nowhere.
+         # Windows can't read a link that leads nowhere, nor one that was made for a file and leads to a
+         # folder. It still goes through the second kind, so what is below is refused, wherever it is.
          {:ok, target} <- File.read_link(path) do
       [top | names] = target |> Path.absname(at) |> Path.split()
       follow(names ++ rest, top, links - 1)

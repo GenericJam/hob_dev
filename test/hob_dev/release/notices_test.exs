@@ -561,8 +561,7 @@ defmodule HobDev.Release.NoticesTest do
           read = Files.open(Path.join(base, "link"), file, &IO.binread(&1, :eof))
 
           case File.read(Path.join(root, file)) do
-            {:ok, "in"} -> assert read == {:ok, "in"}
-            {:ok, "out"} -> assert read == {:error, :outside}
+            {:ok, text} -> assert read == expected(text, root, file)
             # The system takes no `file/.`, which is harmless here.
             {:error, _reason} -> assert read != {:ok, "out"}
           end
@@ -571,6 +570,41 @@ defmodule HobDev.Release.NoticesTest do
         # The last first: Windows can't delete a link to a folder that is gone.
         made |> Enum.reverse() |> Enum.each(&File.rm_rf!/1)
         File.rm_rf!(base)
+      end
+    end
+
+    # Found by the property above, on Windows: there a link is for a file or for a folder, and one that is
+    # made before what it leads to is for a file.
+    @tag skip: @no_links
+    test "isn't what is behind a link that was made before the folder it leads to", %{
+      tmp_dir: tmp
+    } do
+      root = Path.join(tmp, "root")
+      write_tree!(tmp, %{"outside/a" => "out", "root/file" => "in"})
+      link!("b", Path.join(root, "a"))
+      link!("../outside", Path.join(root, "b"))
+
+      assert File.read(Path.join(root, "a/a")) == {:ok, "out"}
+      assert Files.open(root, "a/a", &IO.binread(&1, :eof)) == expected("out", root, "a/a")
+      assert Files.open(root, "b/a", &IO.binread(&1, :eof)) == {:error, :outside}
+    end
+
+    # What is to be read of `file`, in which the system finds `text`. A link that can't be read, which only
+    # Windows has, is refused whether it leads out or not.
+    defp expected(text, root, file) do
+      unreadable? =
+        file
+        |> Path.split()
+        |> Enum.scan(&Path.join(&2, &1))
+        |> Enum.map(&Path.join(root, &1))
+        |> Enum.any?(fn path ->
+          File.lstat!(path).type == :symlink and match?({:error, _reason}, File.read_link(path))
+        end)
+
+      cond do
+        unreadable? -> {:error, :missing}
+        text == "out" -> {:error, :outside}
+        text == "in" -> {:ok, "in"}
       end
     end
 
