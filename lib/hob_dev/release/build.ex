@@ -23,7 +23,8 @@ defmodule HobDev.Release.Build do
     build_path = build_path(project)
     libraries = Path.join(build_path, "lib")
 
-    with :ok <- check_folders([build_path, libraries]) do
+    with :ok <- check_parent(Path.dirname(build_path)),
+         :ok <- check_folders([build_path, libraries]) do
       delete_in(libraries, [app | copied(libraries)])
       release(app, project, build_path, release_dir)
     end
@@ -71,6 +72,15 @@ defmodule HobDev.Release.Build do
     end
   end
 
+  # Asked separately, because Windows says of what is below a file that it isn't there. This one may be
+  # a link, as nothing is deleted but below `build_path`.
+  defp check_parent(folder) do
+    case File.stat(folder) do
+      {:ok, %{type: type}} when type != :directory -> not_a_folder(folder)
+      _folder_or_nothing_yet -> :ok
+    end
+  end
+
   # What is behind a link isn't known to be Mix's, so nothing is deleted there.
   defp check_folders(folders) do
     Enum.find_value(folders, :ok, fn folder ->
@@ -85,13 +95,15 @@ defmodule HobDev.Release.Build do
           {:error, "#{folder} is a link, and what it leads to would be deleted. #{@remove}"}
 
         {:ok, _file} ->
-          {:error, "#{folder} isn't a folder. #{@remove}"}
+          not_a_folder(folder)
 
         {:error, reason} ->
           {:error, "Can't use #{folder} for the build: #{:file.format_error(reason)}."}
       end
     end)
   end
+
+  defp not_a_folder(path), do: {:error, "#{path} isn't a folder. #{@remove}"}
 
   # Dependencies given as a path, siblings in an umbrella among them.
   defp copied(libraries) do

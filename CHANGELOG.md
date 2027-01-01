@@ -46,6 +46,10 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `mix hob.smoke` refuses a `--secret` without a value. (#30)
 - On Windows an app started without `headless` is on the screen. It ran with a window that nobody could see,
   so `mix hob.record` had nothing to click in. (GenericJam/hob#28)
+- On Windows `mix hob.release` says that `_build` isn't a folder when it is a file. It said only that mix
+  release failed.
+- On Windows `mix hob.release` no longer fails because a package has a link that leads nowhere. Where a
+  licence would be, the licence notices name it as left out.
 
 ## [0.1.0-rc.1] - 2026-12-31
 

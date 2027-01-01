@@ -87,16 +87,14 @@ defmodule HobDev.Release.Notices.Files do
   defp follow([name | rest], at, links) do
     path = Path.join(at, name)
 
-    case File.lstat(path) do
-      {:ok, %{type: :symlink}} when links > 0 ->
-        [top | names] = path |> File.read_link!() |> Path.absname(at) |> Path.split()
-        follow(names ++ rest, top, links - 1)
-
-      {:ok, %{type: type}} when type != :symlink ->
-        follow(rest, path, links)
-
-      _nowhere_or_in_a_circle ->
-        {:error, :missing}
+    with {:ok, %{type: :symlink}} when links > 0 <- File.lstat(path),
+         # Windows can't read a link that leads nowhere.
+         {:ok, target} <- File.read_link(path) do
+      [top | names] = target |> Path.absname(at) |> Path.split()
+      follow(names ++ rest, top, links - 1)
+    else
+      {:ok, %{type: type}} when type != :symlink -> follow(rest, path, links)
+      _nowhere_or_in_a_circle -> {:error, :missing}
     end
   end
 end
