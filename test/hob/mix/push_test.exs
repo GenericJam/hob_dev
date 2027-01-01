@@ -106,8 +106,8 @@ defmodule Mix.Tasks.Hob.PushTest do
     address
   end
 
-  if not (Code.ensure_loaded?(Hob.Windows) and function_exported?(Hob.Windows, :reopen, 0)),
-    do: @tag(skip: "this hob has no Hob.Windows.reopen/0, which comes after 0.1.0-rc.2")
+  if not (Code.ensure_loaded?(Hob.Windows) and function_exported?(Hob.Windows, :reopen, 1)),
+    do: @tag(skip: "this hob has no Hob.Windows.reopen/1, which comes after 0.1.0-rc.2")
 
   test "the app goes on without a window, and the next push opens it again", context do
     %{here: here, there: there} = context
@@ -124,14 +124,29 @@ defmodule Mix.Tasks.Hob.PushTest do
       end
       """)
 
-      windows = "{Notes.Windows, native: Hob.Test.Native, open: [{:list, Notes.List}]}"
+      first = "open: [{:list, Notes.List}, {:other, Notes.List}]"
+      windows = "{Notes.Windows, native: Hob.Test.Native, #{first}}"
       edit(app, "lib/notes.ex", ", Notes.Asked]", ", #{windows}, Notes.Asked]")
+      # A runtime without a window isn't an app without one.
+      edit(
+        app,
+        "lib/notes.ex",
+        ~s|[window("main", "Notes", do: root(Notes.Window, count: 0))]|,
+        "[]"
+      )
     end
 
     {host, _output} = host_and_pair(here, there)
     open = "for window <- Notes.Windows.list(), do: inspect(window.tree)"
-    assert [tree] = eval(host, open)
-    assert tree =~ "Notes: 0"
+    assert [_list, _other] = eval(host, open)
+
+    # One that is closed beside another stays closed. The new text is there, so the push was drawn.
+    assert eval(host, "Notes.Windows.close(:other)") == :ok
+    edit(here, "../notes_ui/lib/notes_ui.ex", "Notes: ", "Listed: ")
+    assert {_output, 0} = mix(here, ["hob.push"])
+    wait_until(fn -> Enum.any?(eval(host, open), &(&1 =~ "Listed: 0")) end)
+    Process.sleep(500)
+    assert eval(host, "for window <- Notes.Windows.list(), do: window.name") == [:list]
 
     for {close, said} <- [
           {"Notes.Windows.close(:list)", "Counted: "},
@@ -141,7 +156,8 @@ defmodule Mix.Tasks.Hob.PushTest do
       wait_until(fn -> eval(host, open) == [] end)
       edit(here, "../notes_ui/lib/notes_ui.ex", ~r/"\w+: /, ~s("#{said}))
       assert {_output, 0} = mix(here, ["hob.push"])
-      wait_until(fn -> match?([_tree], eval(host, open)) end)
+      wait_until(fn -> match?([_list, _other], eval(host, open)) end)
+      assert eval(host, "Notes.Windows.close(:other)") == :ok
       assert hd(eval(host, open)) =~ said <> "0"
     end
   end

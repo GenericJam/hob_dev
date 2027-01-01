@@ -15,8 +15,8 @@ defmodule Mix.Tasks.Hob.Host do
   They end after five wrong tries or five minutes, and no others are shown unless you start this again.
 
   What is pushed is in the memory of this program only. Started again, the app is the one that is built
-  here. So the app goes on when its last window is closed or its Quit is used. The next change that is pushed
-  opens its first windows again.
+  here. So the app goes on when its last window is closed or its Quit is used, and the next change that is
+  pushed opens its first windows again. `docs/push.md` says which hob that needs.
 
   ## Options
 

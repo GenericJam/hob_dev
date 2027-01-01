@@ -9,8 +9,8 @@ defmodule Mix.HobApp do
   # `hob_native` is the app's dependency and not this repository's.
   @request Hob.Native.NIF.Request
   @precompiled Hob.Native.Precompiled
-  # The hob on Hex has no `Hob.Windows.reopen/0` yet.
-  @compile {:no_warn_undefined, [@request, @precompiled, {Hob.Windows, :reopen, 0}]}
+  # The hob on Hex has no `Hob.Windows.reopen/1` yet.
+  @compile {:no_warn_undefined, [@request, @precompiled, {Hob.Windows, :reopen, 1}]}
 
   @doc "Refuses to go on without a project, or in the root of an umbrella."
   @spec check_project!(String.t()) :: :ok
@@ -112,7 +112,8 @@ defmodule Mix.HobApp do
   Has every window drawn again, with the modules that are there now. Returns what went wrong, as text: a
   window whose new code fails keeps what it showed.
 
-  An app of `Hob.Windows` that has no window open gets its first ones again.
+  An app of `Hob.Windows` that has no window open gets its first ones again. If one can't be opened, hob
+  logs it.
   """
   @spec draw_again() :: [String.t()]
   def draw_again do
@@ -121,11 +122,8 @@ defmodule Mix.HobApp do
 
   defp draw_again(runtime) do
     case Hob.Runtime.refresh(runtime) do
-      {:ok, %{windows: []}} ->
-        open_first_windows()
-
       {:ok, _snapshot} ->
-        nil
+        open_first_windows(runtime)
 
       {:error, {:render_failed, error, stack}} when is_exception(error) ->
         Exception.format(:error, error, stack)
@@ -138,11 +136,13 @@ defmodule Mix.HobApp do
     :exit, reason -> Exception.format_exit(reason)
   end
 
-  defp open_first_windows do
-    if exported?(Hob.Windows, :reopen, 0), do: Hob.Windows.reopen()
+  # Not by the snapshot: a window that is still opening isn't in it, and then one that the person has closed
+  # would come back beside it. A `Hob.Runtime` can't be asked for its first windows.
+  defp open_first_windows(runtime) do
+    if match?({Hob.Windows, :init, _arity}, :proc_lib.translate_initial_call(runtime)) and
+         exported?(Hob.Windows, :reopen, 1) and Hob.Windows.list(runtime) == [],
+       do: Hob.Windows.reopen(runtime)
+
     nil
-  rescue
-    # An app of `Hob.Runtime`, which has no such windows, or one with several `Hob.Windows`.
-    ArgumentError -> nil
   end
 end

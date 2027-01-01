@@ -11,7 +11,8 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   words, and send what you changed into the running app, which keeps its state. Tried on one Linux machine
   only. The page is
   [docs/push.md](https://github.com/GenericJam/hob_dev/blob/main/docs/push.md). The app goes on there when its
-  last window is closed, and the next change opens it again; this needs the hob after 0.1.0-rc.2.
+  last window is closed, and the next change opens it again; this needs the hob after 0.1.0-rc.2 and an
+  app of `Hob.Windows`.
 - `mix hob.server --token-file PATH` reads the token from a file. Prefer it, or `HOB_DEV_TOKEN`, to
   `--token`, which every user of the machine can read in the list of processes. (#28)
 
