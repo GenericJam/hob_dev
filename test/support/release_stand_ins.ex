@@ -103,16 +103,17 @@ defmodule HobDev.Release.StandIns do
         echo "brand $(basename "$1")" >> '#{log}'
         printf 'Café Notes' | iconv -t UTF-16LE >> "$1"
         """),
-      # Signs as Inno Setup does, with the command it is given as /S, and its $q and $f.
+      # Stops, as Inno Setup does, until the uninstaller it leaves is signed.
       iscc:
         tool(tmp, "iscc", """
-        for script; do :; done
-        echo "compile $(basename "$script")" >> '#{log}'
-        setup="$(dirname "$script")/Café Notes-Setup.exe"
-        cp '#{tmp}/plain.exe' "$setup"
-        case "$2" in
-          /Shob=*) eval "$(echo "${2#*=}" | sed -e 's/[$]q/"/g' -e 's/[$]f/"$setup"/g')";;
-        esac
+        dir="$(dirname "$2")"
+        if grep -q '^SignedUninstaller=yes' "$2" && ! cmp -s "$dir/uninst-1.e32" '#{tmp}/signed.exe'
+        then
+          cp '#{tmp}/plain.exe' "$dir/uninst-1.e32"
+          exit 2
+        fi
+        echo "compile $(basename "$2")" >> '#{log}'
+        cp '#{tmp}/plain.exe' "$dir/Café Notes-Setup.exe"
         """)
     }
 

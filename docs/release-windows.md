@@ -100,8 +100,8 @@ sign: ["C:/sdk/signtool.exe", "sign", "/n", "Example Co", "/fd", "SHA256",
        "/tr", "http://timestamp.digicert.com", "/td", "SHA256", "{file}"]
 ```
 
-It is run on every program and library in the package that isn't signed yet, and by Inno Setup on the
-installer and the uninstaller. What Microsoft or somebody else has signed keeps that signature. If one is
+It is run on every program and library in the package that isn't signed yet, on the uninstaller and on
+the installer. What Microsoft or somebody else has signed keeps that signature. If one is
 still unsigned afterwards, there is no package. Batch files and the app's own code aren't signed.
 
 With `"{files}"` instead, as an argument of its own, the command gets many files at once. That is faster

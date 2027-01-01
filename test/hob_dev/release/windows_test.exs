@@ -336,28 +336,14 @@ defmodule HobDev.Release.WindowsTest do
     end
 
     test "a failure shows what the tool said", context do
-      iscc = tool(context.tmp_dir, "iscc", "echo 'Error on line 7' >&2; exit 2")
+      tools = %{iscc: tool(context.tmp_dir, "iscc", "echo 'Error on line 7' >&2; exit 2")}
 
-      assert {:error, message} =
-               Windows.build_installer(context.app, context.folder, :user, %{iscc: iscc})
+      for sign <- [nil, ["true", "{file}"]] do
+        assert {:error, message} =
+                 Windows.build_installer(context.app, context.folder, :user, tools, sign)
 
-      assert message =~ "failed with 2" and message =~ "Error on line 7"
-    end
-
-    test "an installer that comes out unsigned is an error when it should be signed", context do
-      File.write!(Path.join(context.tmp_dir, "plain.exe"), program("plain"))
-
-      iscc =
-        tool(context.tmp_dir, "iscc", """
-        cp '#{context.tmp_dir}/plain.exe' "$(dirname "$3")/Café Notes-Setup.exe"
-        """)
-
-      sign = ["true", "{file}"]
-
-      assert {:error, message} =
-               Windows.build_installer(context.app, context.folder, :user, %{iscc: iscc}, sign)
-
-      assert message =~ "not signed: #{context.installer}"
+        assert message =~ "failed with 2" and message =~ "Error on line 7"
+      end
     end
   end
 
@@ -375,6 +361,10 @@ defmodule HobDev.Release.WindowsTest do
       File.write!(file, program(@unsigned))
       assert {:error, message} = Windows.sign(file, ["true", "{file}"])
       assert message =~ "not signed: #{file}"
+
+      spoiler = tool(context.tmp_dir, "spoiler", ~s(echo "too many requests" > "$1"))
+      assert {:error, message} = Windows.sign(file, [spoiler, "{file}"])
+      assert message =~ "not signed: #{file}"
     end
 
     test "gives a command with {files} many at once, but no more than Windows takes", context do
@@ -391,10 +381,12 @@ defmodule HobDev.Release.WindowsTest do
       signer =
         tool(tmp, "signer", """
         echo "$*" | wc -m >> '#{tmp}/calls'
+        shift
         for file; do cp '#{tmp}/signed.exe' "$file"; done
         """)
 
-      assert Windows.sign(files, [signer, "{files}"]) == :ok
+      long = String.duplicate("a", 13_000)
+      assert Windows.sign(files, [signer, long, "{files}", "{files}"]) == :ok
 
       lengths =
         Path.join(tmp, "calls")
@@ -402,8 +394,8 @@ defmodule HobDev.Release.WindowsTest do
         |> String.split()
         |> Enum.map(&String.to_integer/1)
 
-      assert Enum.count_until(lengths, 10) in 2..9
-      assert Enum.max(lengths) < 32_000
+      assert Enum.count_until(lengths, 100) < 100
+      assert Enum.max(lengths) < 32_767
     end
 
     test "refuses a command that can't work" do
@@ -514,6 +506,7 @@ defmodule HobDev.Release.WindowsPackageTest do
              "sign erl.exe",
              "sign sample_notes.exe",
              "sign ours.node",
+             "sign uninst-1.e32",
              "compile installer.iss",
              "sign Café Notes-Setup.exe"
            ]

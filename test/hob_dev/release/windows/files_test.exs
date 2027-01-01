@@ -313,28 +313,13 @@ defmodule HobDev.Release.Windows.FilesTest do
     body |> String.split("\n", trim: true) |> Enum.map_join(&(String.trim_leading(&1) <> "\n"))
   end
 
-  describe "signing in Inno Setup" do
-    test "the script names the command only when there is one" do
-      signed = Files.inno_script(sample_app(), "/out/Sample Notes", :user, true)
-      assert directive(signed, "SignTool") == Files.inno_sign_tool()
-      assert directive(signed, "SignedUninstaller") == "yes"
-      refute Files.inno_script(sample_app(), "/out/Sample Notes", :user) =~ "SignTool"
+  describe "inno_script/4" do
+    test "asks for a signed uninstaller only when there is something to sign with" do
+      script = &Files.inno_script(sample_app(), "/out/Sample Notes", :user, &1)
+      assert directive(script.(true), "SignedUninstaller") == "yes"
+      refute script.(false) =~ "SignedUninstaller"
     end
 
-    test "the command is one line, with each argument in quotes" do
-      command = ["C:/a b/signtool.exe", "/d", "", "/f:{file}", "{files}"]
-
-      assert Files.inno_command(command) ==
-               "$qC:/a b/signtool.exe$q $q/d$q $q$q $q/f:$q$f $f"
-    end
-
-    test "quotes, dollar signs and backslashes arrive as they are" do
-      assert Files.inno_command(["a$b \"c\\"]) == ~S($qa$$b \$qc\\$q)
-      assert Files.inno_command([~S(a\"b), ~S(\\server\x)]) == ~S($qa\\\$qb$q $q\\server\x$q)
-    end
-  end
-
-  describe "inno_script/3" do
     test "installs for one user and finds the same app again" do
       script =
         Files.inno_script(
