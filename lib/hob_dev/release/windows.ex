@@ -495,7 +495,8 @@ defmodule HobDev.Release.Windows do
 
   defp signing_calls(args, files) do
     if "{files}" in args do
-      for some <- batches(files), do: Enum.flat_map(args, &if(&1 == "{files}", do: some, else: [&1]))
+      for some <- batches(files),
+          do: Enum.flat_map(args, &if(&1 == "{files}", do: some, else: [&1]))
     else
       for file <- files, do: Enum.map(args, &String.replace(&1, "{file}", file))
     end

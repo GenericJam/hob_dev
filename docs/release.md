@@ -69,7 +69,7 @@ config :hob_dev,
 | `macos:` `build_version`, `minimum_system_version` | `"42"`, and `"13.0"` unless given |
 | `windows:` `rcedit` | Where `rcedit-x64.exe` is, if it isn't in `PATH` |
 | `windows:` `scope` | `:user`, or `:machine` to install for everyone |
-| `windows:` `sign` | The command that signs a file, as a list with `"{file}"` in it |
+| `windows:` `sign` | The command that [signs](release-windows.md#signing), as a list with `"{file}"` or `"{files}"` in it |
 
 - An option that isn't in this table is an error. One that is `nil` isn't set.
 - **No passwords in this file.** A keychain profile's name is fine. So is a certificate's.

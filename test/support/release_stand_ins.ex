@@ -103,10 +103,16 @@ defmodule HobDev.Release.StandIns do
         echo "brand $(basename "$1")" >> '#{log}'
         printf 'Café Notes' | iconv -t UTF-16LE >> "$1"
         """),
+      # Signs as Inno Setup does, with the command it is given as /S, and its $q and $f.
       iscc:
         tool(tmp, "iscc", """
-        echo "compile $(basename "$2")" >> '#{log}'
-        cp '#{tmp}/plain.exe' "$(dirname "$2")/Café Notes-Setup.exe"
+        for script; do :; done
+        echo "compile $(basename "$script")" >> '#{log}'
+        setup="$(dirname "$script")/Café Notes-Setup.exe"
+        cp '#{tmp}/plain.exe' "$setup"
+        case "$2" in
+          /Shob=*) eval "$(echo "${2#*=}" | sed -e 's/[$]q/"/g' -e 's/[$]f/"$setup"/g')";;
+        esac
         """)
     }
 

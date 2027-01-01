@@ -343,6 +343,22 @@ defmodule HobDev.Release.WindowsTest do
 
       assert message =~ "failed with 2" and message =~ "Error on line 7"
     end
+
+    test "an installer that comes out unsigned is an error when it should be signed", context do
+      File.write!(Path.join(context.tmp_dir, "plain.exe"), program("plain"))
+
+      iscc =
+        tool(context.tmp_dir, "iscc", """
+        cp '#{context.tmp_dir}/plain.exe' "$(dirname "$3")/Café Notes-Setup.exe"
+        """)
+
+      sign = ["true", "{file}"]
+
+      assert {:error, message} =
+               Windows.build_installer(context.app, context.folder, :user, %{iscc: iscc}, sign)
+
+      assert message =~ "not signed: #{context.installer}"
+    end
   end
 
   describe "sign/2" do
@@ -358,7 +374,36 @@ defmodule HobDev.Release.WindowsTest do
 
       File.write!(file, program(@unsigned))
       assert {:error, message} = Windows.sign(file, ["true", "{file}"])
-      assert message =~ "is not signed"
+      assert message =~ "not signed: #{file}"
+    end
+
+    test "gives a command with {files} many at once, but no more than Windows takes", context do
+      %{tmp_dir: tmp} = context
+      File.write!(Path.join(tmp, "signed.exe"), program("signed", 64))
+
+      files =
+        for n <- 1..300 do
+          file = Path.join(tmp, "#{n} #{String.duplicate("x", 120)}.dll")
+          File.write!(file, program(@unsigned))
+          file
+        end
+
+      signer =
+        tool(tmp, "signer", """
+        echo "$*" | wc -m >> '#{tmp}/calls'
+        for file; do cp '#{tmp}/signed.exe' "$file"; done
+        """)
+
+      assert Windows.sign(files, [signer, "{files}"]) == :ok
+
+      lengths =
+        Path.join(tmp, "calls")
+        |> File.read!()
+        |> String.split()
+        |> Enum.map(&String.to_integer/1)
+
+      assert length(lengths) > 1 and length(lengths) < 10
+      assert Enum.max(lengths) < 32_000
     end
 
     test "refuses a command that can't work" do
@@ -444,8 +489,14 @@ defmodule HobDev.Release.WindowsPackageTest do
 
   setup [:windows_release, :windows_tools]
 
-  test "package/3 signs each program before it is packed, and the installer last", context do
+  test "package/3 signs what isn't signed before it is packed, and the installer last", context do
     %{app: app, out: out} = context
+
+    write_tree!(app.release_dir, %{
+      "lib/notes-1.2.3/priv/ours.node" => program("a library"),
+      "lib/notes-1.2.3/priv/theirs.node" => program("signed by its maker", 64)
+    })
+
     before = contents(app.release_dir)
     folder = Path.join(out, "Café Notes")
 
@@ -460,7 +511,9 @@ defmodule HobDev.Release.WindowsPackageTest do
     assert context.log |> File.read!() |> String.split("\n", trim: true) == [
              "brand sample_notes.exe",
              "sign Café Notes.exe",
+             "sign erl.exe",
              "sign sample_notes.exe",
+             "sign ours.node",
              "compile installer.iss",
              "sign Café Notes-Setup.exe"
            ]
@@ -471,6 +524,8 @@ defmodule HobDev.Release.WindowsPackageTest do
     assert zipped == contents(folder)
     assert zipped["Café Notes.exe"] == signed
     assert zipped["erts-17.0/bin/sample_notes.exe"] == signed
+    assert zipped["lib/notes-1.2.3/priv/ours.node"] == signed
+    assert zipped["lib/notes-1.2.3/priv/theirs.node"] == program("signed by its maker", 64)
     assert File.read!(folder <> "-Setup.exe") == signed
 
     assert out |> File.ls!() |> Enum.sort() ==
