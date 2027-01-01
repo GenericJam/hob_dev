@@ -402,7 +402,7 @@ defmodule HobDev.Release.WindowsTest do
         |> String.split()
         |> Enum.map(&String.to_integer/1)
 
-      assert length(lengths) > 1 and length(lengths) < 10
+      assert Enum.count_until(lengths, 10) in 2..9
       assert Enum.max(lengths) < 32_000
     end
 
