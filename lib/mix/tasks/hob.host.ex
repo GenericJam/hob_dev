@@ -15,7 +15,8 @@ defmodule Mix.Tasks.Hob.Host do
   They end after five wrong tries or five minutes, and no others are shown unless you start this again.
 
   What is pushed is in the memory of this program only. Started again, the app is the one that is built
-  here.
+  here. So the app goes on when its last window is closed or its Quit is used, and the next change that is
+  pushed opens its first windows again. `docs/push.md` says which hob that needs.
 
   ## Options
 
@@ -73,6 +74,7 @@ defmodule Mix.Tasks.Hob.Host do
     System.argv([])
     Mix.Task.run("app.config")
     Mix.HobApp.use_open_protocols()
+    Mix.HobApp.stay_running()
 
     reporter = spawn_link(&report/0)
     options = [dir: Host.default_dir(), ip: ip, port: port, build: Mix.HobApp.build!()]
@@ -91,6 +93,8 @@ defmodule Mix.Tasks.Hob.Host do
   end
 
   defp keep_running(reporter) do
+    # It doesn't read its input: in the background of a shell that stops the whole app, and under `nohup`
+    # it ends what the app writes with.
     if IEx.started?(), do: Process.unlink(reporter), else: Process.sleep(:infinity)
     :ok
   end

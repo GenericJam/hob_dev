@@ -14,7 +14,9 @@ It needs hob 0.1.0-rc.2.
 - `mix hob.host`, `mix hob.pair` and `mix hob.push`: start the app on another machine, pair the two with three
   words, and send what you changed into the running app, which keeps its state. Tried on one Linux machine
   only. The page is
-  [docs/push.md](https://github.com/GenericJam/hob_dev/blob/main/docs/push.md).
+  [docs/push.md](https://github.com/GenericJam/hob_dev/blob/main/docs/push.md). The app goes on there when its
+  last window is closed, and the next change opens it again; this needs the hob after 0.1.0-rc.2 and an
+  app of `Hob.Windows`.
 - `mix hob.server --token-file PATH` reads the token from a file. Prefer it, or `HOB_DEV_TOKEN`, to
   `--token`, which every user of the machine can read in the list of processes. (#28)
 
@@ -48,6 +50,12 @@ It needs hob 0.1.0-rc.2.
   hob 0.1.0-rc.1 and a secret is also a word of its report, such as `failure`. With the secret `warning`,
   a logged warning now fails the flow there. (#30)
 - `mix hob.smoke` refuses a `--secret` without a value. (#30)
+- On Windows an app started without `headless` is on the screen. It ran with a window that nobody could see,
+  so `mix hob.record` had nothing to click in. (GenericJam/hob#28)
+- On Windows `mix hob.release` says that `_build` isn't a folder when it is a file. It said only that mix
+  release failed.
+- On Windows `mix hob.release` no longer fails because a package has a link that leads nowhere. Where a
+  licence would be, the licence notices name it as left out.
 
 ## [0.1.0-rc.1] - 2026-12-31
 

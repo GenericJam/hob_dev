@@ -106,6 +106,76 @@ defmodule Mix.Tasks.Hob.PushTest do
     address
   end
 
+  if not (Code.ensure_loaded?(Hob.Windows) and function_exported?(Hob.Windows, :reopen, 1)),
+    do: @tag(skip: "this hob has no Hob.Windows.reopen/1, which comes after 0.1.0-rc.2")
+
+  test "the app goes on without a window, and the next push opens it again", context do
+    %{here: here, there: there} = context
+
+    for app <- [here, there] do
+      write(app.root, "lib/notes/list.ex", """
+      defmodule Notes.Windows, do: use(Hob.Windows, otp_app: :notes, name: "Notes")
+
+      defmodule Notes.List do
+        use Hob.Window, title: "List"
+
+        @impl true
+        def render(assigns), do: ~HOB"<text>{NotesUi.title(0)}</text>"
+      end
+      """)
+
+      first = "open: [{:list, Notes.List}, {:other, Notes.List}]"
+      windows = "{Notes.Windows, native: Hob.Test.Native, #{first}}"
+      edit(app, "lib/notes.ex", ", Notes.Asked]", ", #{windows}, Notes.Asked]")
+      # A runtime without a window isn't an app without one.
+      edit(
+        app,
+        "lib/notes.ex",
+        ~s|[window("main", "Notes", do: root(Notes.Window, count: 0))]|,
+        "[]"
+      )
+    end
+
+    {host, _output} = host_and_pair(here, there)
+    open = "for window <- Notes.Windows.list(), do: inspect(window.tree)"
+    assert [_list, _other] = eval(host, open)
+
+    # One that is closed beside another stays closed. The new text is there, so the push was drawn.
+    assert eval(host, "Notes.Windows.close(:other)") == :ok
+    edit(here, "../notes_ui/lib/notes_ui.ex", "Notes: ", "Listed: ")
+    assert {_output, 0} = mix(here, ["hob.push"])
+    wait_until(fn -> Enum.any?(eval(host, open), &(&1 =~ "Listed: 0")) end)
+    Process.sleep(500)
+    assert eval(host, "for window <- Notes.Windows.list(), do: window.name") == [:list]
+
+    for {close, said} <- [
+          {"Notes.Windows.close(:list)", "Counted: "},
+          {"Notes.Windows.quit()", "Total: "}
+        ] do
+      assert eval(host, close) == :ok
+      wait_until(fn -> eval(host, open) == [] end)
+      edit(here, "../notes_ui/lib/notes_ui.ex", ~r/"\w+: /, ~s("#{said}))
+      assert {_output, 0} = mix(here, ["hob.push"])
+      wait_until(fn -> match?([_list, _other], eval(host, open)) end)
+      assert eval(host, "Notes.Windows.close(:other)") == :ok
+      assert hd(eval(host, open)) =~ said <> "0"
+    end
+  end
+
+  defp wait_until(fun, tries \\ 200) do
+    cond do
+      fun.() ->
+        :ok
+
+      tries == 0 ->
+        flunk("it never came to that")
+
+      true ->
+        Process.sleep(50)
+        wait_until(fun, tries - 1)
+    end
+  end
+
   # Mix's consolidated protocols have a fixed list, and with a fallback to Any nothing would say so.
   test "a new implementation of a protocol is used, also of one of Elixir's own", context do
     %{here: here, there: there} = context
@@ -407,6 +477,8 @@ defmodule Mix.Tasks.Hob.PushTest do
     host = host(there, ["--address", "127.0.0.1:#{port}"])
     assert said(host) =~ "No machine may send any yet. Start this with --pair to let one in."
     assert said(host) =~ "for programs on this machine only"
+    # Or the app would end with its last window, and take the host along.
+    assert eval(host, "Application.get_env(:hob, :stay_running)") == true
 
     for {args, text} <- [
           {["--address", "127.0.0.1:#{port}"], "Another program uses this port"},

@@ -4,6 +4,7 @@ defmodule HobDev.Release.TestSupport do
   use ExUnitProperties
 
   alias HobDev.Release.App
+  alias HobDev.TestSupport.Files
 
   # A test that reads XML makes xmerl reachable with Mix.ensure_application!/1. Nothing in
   # hob_dev itself needs it.
@@ -67,12 +68,13 @@ defmodule HobDev.Release.TestSupport do
   @doc "Writes `files`, a map of path to contents, under `dir`. Contents `{:link, to}` is a symlink."
   @spec write_tree!(Path.t(), %{Path.t() => binary() | {:link, String.t()}}) :: Path.t()
   def write_tree!(dir, files) do
-    for {path, contents} <- files do
+    # Links last: on Windows one to a folder has to be made when the folder is there.
+    for {path, contents} <- Enum.sort_by(files, &match?({_path, {:link, _target}}, &1)) do
       path = Path.join(dir, path)
       File.mkdir_p!(Path.dirname(path))
 
       case contents do
-        {:link, target} -> File.ln_s!(target, path)
+        {:link, target} -> Files.link!(target, path)
         bytes -> File.write!(path, bytes)
       end
 

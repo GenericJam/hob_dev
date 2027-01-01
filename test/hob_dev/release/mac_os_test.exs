@@ -12,12 +12,18 @@ defmodule HobDev.Release.MacOSTest do
   # What the licence notices of a made-up release lack.
   @moduletag :capture_log
 
+  # What needs a shell, or a release with links: a Mac app isn't made on Windows.
+  @no_unix match?({:win32, _name}, :os.type()) && "needs a Unix shell"
+
   setup_all do
     Mix.ensure_application!(:xmerl)
     :ok
   end
 
   describe "safe_bundle_stem/1" do
+    @tag skip:
+           match?({:win32, _name}, :os.type()) &&
+             "a Mac's file name can have a backslash, which Path splits at on Windows"
     property "is one visible file name, whatever the app is called" do
       check all(name <- awkward_text()) do
         stem = MacOS.safe_bundle_stem(name)
@@ -211,6 +217,7 @@ defmodule HobDev.Release.MacOSTest do
     printf '%s\\n' "$$" "$#" "$1" "$RELEASE_DISTRIBUTION" "$RELEASE_TMP" "$ERL_CRASH_DUMP"
     """
 
+    @tag skip: @no_unix
     property "starts the release from any folder, under any name", %{tmp_dir: dir} do
       check all(
               folder <- map(awkward_text(), &MacOS.safe_bundle_stem/1),
@@ -242,6 +249,7 @@ defmodule HobDev.Release.MacOSTest do
       end
     end
 
+    @tag skip: @no_unix
     test "keeps the process macOS started", %{tmp_dir: dir} do
       app = sample_app()
       paths = MacOS.layout(app, dir)
@@ -266,6 +274,7 @@ defmodule HobDev.Release.MacOSTest do
       assert output |> String.split("\n") |> hd() == Integer.to_string(pid)
     end
 
+    @tag skip: @no_unix
     test "finds its app when started by a relative path under a CDPATH", %{tmp_dir: dir} do
       app = sample_app()
       launcher = "Sample Notes.app/Contents/MacOS/Sample Notes"
@@ -284,6 +293,7 @@ defmodule HobDev.Release.MacOSTest do
       assert output =~ "start\nnone\n"
     end
 
+    @tag skip: @no_unix
     test "doesn't start the release without its temporary folder", %{tmp_dir: dir} do
       app = sample_app()
       paths = MacOS.layout(app, dir)
@@ -310,6 +320,7 @@ defmodule HobDev.Release.MacOSTest do
     end
   end
 
+  @tag skip: @no_unix
   property "sh_quote/1 makes one word of any text" do
     check all(value <- awkward_text(), not String.contains?(value, "\0")) do
       assert {^value, 0} = System.cmd("/bin/sh", ["-c", "printf %s " <> MacOS.sh_quote(value)])
@@ -379,6 +390,8 @@ defmodule HobDev.Release.MacOSTest do
   end
 
   describe "broken_links/1" do
+    @describetag skip: @no_unix
+
     property "accepts a relative link exactly when it stays in the bundle", %{tmp_dir: dir} do
       bundle = write_tree!(Path.join(dir, "N.app"), %{"a/b/file" => "", "c/file" => ""})
       write_tree!(dir, %{"file" => "", "a/file" => "", "c/file" => ""})
@@ -419,6 +432,8 @@ defmodule HobDev.Release.MacOSTest do
   end
 
   describe "package/3" do
+    @describetag skip: @no_unix
+
     # As Mix writes it, less what doesn't matter here.
     setup :mac_release
 
@@ -923,6 +938,7 @@ defmodule HobDev.Release.MacOSToolsTest do
   alias HobDev.Release.MacOS
 
   @moduletag :tmp_dir
+  if match?({:win32, _name}, :os.type()), do: @moduletag(skip: "needs a Unix shell")
 
   setup_all do
     Mix.ensure_application!(:xmerl)

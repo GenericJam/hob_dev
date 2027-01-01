@@ -43,3 +43,33 @@ jobs:
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: mix ci
       - run: mix do app.start + deps.audit
+
+  windows:
+    name: mix ci on Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: erlef/setup-beam@v1
+        with:
+          version-file: .tool-versions
+          version-type: strict
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ runner.os }}-${{ hashFiles('.tool-versions') }}-${{ hashFiles('mix.lock') }}
+          restore-keys: mix-${{ runner.os }}-${{ hashFiles('.tool-versions') }}-
+
+      - run: mix deps.get --check-locked
+      - run: mix ci
+        env:
+          # The one that is set has a short name in it, RUNNER~1. Windows says where a link leads with the
+          # long one, so the licence notices would take a link inside a package for one that leads out.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}

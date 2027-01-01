@@ -3,6 +3,7 @@ defmodule HobDev.Release.BuildTest do
   use ExUnit.Case, async: false
 
   import HobDev.Release.TestSupport, only: [write_tree!: 2]
+  import HobDev.TestSupport.Files, only: [no_links: 0]
 
   alias HobDev.Release.Build
 
@@ -41,6 +42,7 @@ defmodule HobDev.Release.BuildTest do
     File.cd!(root, fn -> Build.run(project, Path.join(root, "release")) end)
   end
 
+  @tag skip: no_links()
   test "a link where production is built is refused, and what it leads to stays",
        %{tmp_dir: root} do
     precious = Path.join(root, "elsewhere/lib/notes/precious")

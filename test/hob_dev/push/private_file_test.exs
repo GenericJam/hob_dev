@@ -6,19 +6,29 @@ defmodule HobDev.Push.PrivateFileTest do
   alias HobDev.Push.PrivateFile
   alias HobDev.TestSupport.Files
 
+  @no_modes match?({:win32, _name}, :os.type()) && "Windows has no modes"
+
   setup do
     %{dir: Files.temp_dir()}
   end
 
-  test "makes a missing directory and the file for the owner alone", %{dir: dir} do
+  test "makes a missing directory and the file", %{dir: dir} do
     path = Path.join([dir, "new", "key"])
 
     assert PrivateFile.write(path, "secret") == :ok
     assert File.read!(path) == "secret"
+  end
+
+  @tag skip: @no_modes
+  test "what it makes is for the owner alone", %{dir: dir} do
+    path = Path.join([dir, "new", "key"])
+
+    assert PrivateFile.write(path, "secret") == :ok
     assert Files.mode(path) == 0o600
     assert Files.mode(Path.dirname(path)) == 0o700
   end
 
+  @tag skip: @no_modes
   test "leaves the mode of a directory that was there", %{dir: dir} do
     File.chmod!(dir, 0o755)
     assert PrivateFile.write(Path.join(dir, "key"), "secret") == :ok
@@ -40,14 +50,15 @@ defmodule HobDev.Push.PrivateFileTest do
   test "a write that fails leaves the old file", %{dir: dir} do
     path = Path.join(dir, "key")
     :ok = PrivateFile.write(path, "old")
-    File.chmod!(dir, 0o500)
 
-    assert PrivateFile.write(path, "new") == {:error, :eacces}
-    File.chmod!(dir, 0o700)
+    assert Files.while_unwritable(dir, fn -> PrivateFile.write(path, "new") end) ==
+             {:error, :eacces}
+
     assert File.read!(path) == "old"
   end
 
   # Looks as another user could, all through a write long enough to be caught in the middle of.
+  @tag skip: @no_modes
   test "nobody else can open the file while it is being written", %{dir: dir} do
     File.chmod!(dir, 0o755)
     writer = Task.async(fn -> PrivateFile.write(Path.join(dir, "key"), large()) end)

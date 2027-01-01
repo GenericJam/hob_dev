@@ -281,10 +281,16 @@ defmodule Hob.DevServer.Launcher.App do
 
   # Only this is rescued: `ErlangError` also catches a mistake such as a failed match.
   defp open_port(executable, options) do
-    defaults = [:binary, :exit_status, :stderr_to_stdout, :use_stdio, :hide]
-    {:ok, Port.open({:spawn_executable, executable}, defaults ++ options)}
+    defaults = [:binary, :exit_status, :stderr_to_stdout, :use_stdio]
+    {:ok, Port.open({:spawn_executable, executable}, hide(executable) ++ defaults ++ options)}
   rescue
     error in ErlangError -> {:error, "can't start #{executable}: #{inspect(error.original)}"}
+  end
+
+  # On Windows `:hide` keeps a batch file's console off the screen. It hides the first window of the
+  # program itself, and `erl.exe` is the application, which needs no console.
+  defp hide(executable) do
+    if executable |> Path.basename() |> String.downcase() == "erl.exe", do: [], else: [:hide]
   end
 
   defp opened(state, port) do

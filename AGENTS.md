@@ -69,6 +69,10 @@ Know which one to edit before you change anything.
 - Tests that need one system's tools skip on the others (`@moduletag skip:`). Those of the Linux
   packager and of `mix hob.release` need `dpkg-dev`, `binutils` and a C compiler. What stands in for
   Apple's and Windows' tools is in `test/support/release_stand_ins.ex`.
+- **`mix ci` passes on Windows too**, and CI runs it there. Few users may make links on Windows: a test that
+  needs one has `@tag skip: Files.no_links()`, and makes a relative one with `Files.link!/2`. Windows has no
+  modes: put what a test says of them in a test of its own and skip that there. For a folder that can't be
+  written to, use `Files.while_unwritable/2`, which works on every system.
 
 ### End-to-end tests
 
@@ -92,9 +96,10 @@ HOB_CHECKOUT=../hob XDG_RUNTIME_DIR=$(mktemp -d) LIBGL_ALWAYS_SOFTWARE=1 \
   env -u WAYLAND_DISPLAY xvfb-run -a dbus-run-session -- mix test --only e2e
 ```
 
-The name of the `lvp_icd` file differs between distributions. The accessibility tests are for one system
-each: `os_a11y_atspi_e2e_test.exs` runs on Linux with `at-spi2-core`, `os_a11y_e2e_test.exs` on Windows.
-The rest is written for all three; hob ran it on Linux and macOS, never on Windows. Without `HOB_CHECKOUT` the tests fail; they don't skip.
+The name of the `lvp_icd` file differs between distributions. Three tests are for one system each:
+`os_a11y_atspi_e2e_test.exs` runs on Linux with `at-spi2-core`, `os_a11y_e2e_test.exs` and
+`visible_window_e2e_test.exs` on Windows. The rest is written for all three; hob ran it on Linux and macOS,
+never on Windows. Without `HOB_CHECKOUT` the tests fail; they don't skip.
 
 ### The hob dependency
 

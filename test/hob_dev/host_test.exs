@@ -18,6 +18,7 @@ defmodule HobDev.HostTest do
 
   # Only Linux has all of 127.0.0.0/8 without being told.
   @many_addresses if :os.type() == {:unix, :linux}, do: false, else: "needs 127.0.0.2 and more"
+  @no_modes match?({:win32, _name}, :os.type()) && "Windows has no modes"
 
   setup do
     %{dir: Files.temp_dir()}
@@ -172,6 +173,7 @@ defmodule HobDev.HostTest do
     end
 
     # Whoever can write there can make a file with a key of their own.
+    @tag skip: @no_modes
     test "are refused in a directory that others can write to", %{dir: dir} do
       host = start(dir)
       :ok = GenServer.stop(host)
@@ -206,9 +208,11 @@ defmodule HobDev.HostTest do
       host = start(dir)
       words = Host.open_pairing(host)
       trusted = Path.join(dir, "trusted")
-      File.chmod!(trusted, 0o500)
-      {result, log} = with_log(fn -> pair(host, words, Identity.generate()) end)
-      File.chmod!(trusted, 0o700)
+
+      {result, log} =
+        Files.while_unwritable(trusted, fn ->
+          with_log(fn -> pair(host, words, Identity.generate()) end)
+        end)
 
       assert result == {:error, {:not_paired, :not_saved}}
       assert log =~ "can't write down the new key: permission denied"
@@ -1077,10 +1081,14 @@ defmodule HobDev.HostTest do
     assert {:error, {:connect, :econnrefused}} = Push.connect(target, identity)
   end
 
+  test "the files are the key and the trusted machines, and nothing else", %{dir: dir} do
+    _paired = paired(start(dir))
+    assert Enum.sort(File.ls!(dir)) == ["identity.json", "trusted"]
+  end
+
+  @tag skip: @no_modes
   test "the files are the owner's alone", %{dir: dir} do
     _paired = paired(start(dir))
-
-    assert Enum.sort(File.ls!(dir)) == ["identity.json", "trusted"]
 
     for path <- Path.wildcard(dir <> "/**") do
       assert (File.stat!(path).mode &&& 0o077) == 0
