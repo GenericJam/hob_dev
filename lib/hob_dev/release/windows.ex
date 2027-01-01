@@ -47,8 +47,9 @@ defmodule HobDev.Release.Windows do
 
     * `:scope` - `:user` (the default) installs for one person without an administrator,
       `:machine` for everyone.
-    * `:sign` - a command that signs a file, as a list with `"{file}"` where its path goes. It is
-      run on the two programs named after the app and on the installer.
+    * `:sign` - a command that signs, as a list with `"{file}"` where the path goes, or `"{files}"`
+      as an argument of its own if it takes several. It is run on each program and library that isn't
+      signed yet, and Inno Setup runs it on the installer and the uninstaller.
     * `:tools` - where a tool is, when it isn't found: `%{rcedit: "C:/tools/rcedit-x64.exe"}`.
     * `:warn` - a function that is called with each sentence about what the licence notices lack.
       They are logged as warnings unless given.
@@ -75,10 +76,9 @@ defmodule HobDev.Release.Windows do
            {:ok, launcher} <- build_launcher(app, build, tools),
            :ok <- stage(app, folder, launcher, crt, opts[:warn]),
            :ok <- brand(app, folder, tools),
-           :ok <- sign_all(programs(app, folder), opts[:sign]),
+           :ok <- if(opts[:sign], do: sign(unsigned(folder), opts[:sign]), else: :ok),
            {:ok, zip} <- zip(folder, folder <> "-windows-x64.zip"),
-           {:ok, installer} <- build_installer(app, folder, opts[:scope], tools),
-           :ok <- sign_all([installer], opts[:sign]) do
+           {:ok, installer} <- build_installer(app, folder, opts[:scope], tools, opts[:sign]) do
         {:ok, %{folder: folder, zip: zip, installer: installer}}
       end
     after
@@ -114,11 +114,6 @@ defmodule HobDev.Release.Windows do
         [vc_runtime(tools) | signer]
 
     for {:error, sentence} <- found, do: sentence
-  end
-
-  defp programs(app, folder) do
-    {:ok, erts, _version} = start_erl(folder)
-    [Path.join(folder, Files.file_name(app) <> ".exe"), running_program(app, folder, erts)]
   end
 
   defp running_program(app, folder, erts),
@@ -445,10 +440,13 @@ defmodule HobDev.Release.Windows do
     end
   end
 
-  @doc "Makes `<name>-Setup.exe` beside `folder`, which `stage/4` filled."
-  @spec build_installer(App.t(), Path.t(), :user | :machine, tools()) ::
+  @doc """
+  Makes `<name>-Setup.exe` beside `folder`, which `stage/4` filled. With `sign`, a command as for
+  `package/3`, the installer is signed, and the uninstaller it brings.
+  """
+  @spec build_installer(App.t(), Path.t(), :user | :machine, tools(), [String.t()] | nil) ::
           {:ok, Path.t()} | {:error, String.t()}
-  def build_installer(%App{} = app, folder, scope, tools \\ %{}) do
+  def build_installer(%App{} = app, folder, scope, tools \\ %{}, sign \\ nil) do
     folder = Path.expand(folder)
     output_dir = Path.dirname(folder)
     script = Path.join(output_dir, "installer.iss")
@@ -456,47 +454,105 @@ defmodule HobDev.Release.Windows do
 
     with :ok <- Files.check(app),
          {:ok, iscc} <- find_tool(:iscc, tools),
-         :ok <- File.write!(script, Files.inno_script(app, folder, scope)),
-         :ok <- produce(installer, iscc, ["/Q", script]) do
+         {:ok, signing} <- inno_signing(sign),
+         :ok <- File.write!(script, Files.inno_script(app, folder, scope, signing != [])),
+         :ok <- produce(installer, iscc, ["/Q"] ++ signing ++ [script]),
+         :ok <- if(sign, do: check_signed([installer], sign), else: :ok) do
       {:ok, installer}
     end
   end
 
-  @doc """
-  Runs `command`, a list with `"{file}"` where the path goes, to sign `file`. No shell is
-  involved. For a program, the signature has to be there afterwards.
-  """
-  @spec sign(Path.t(), [String.t()]) :: :ok | {:error, String.t()}
-  def sign(file, command) do
+  # Not in the script, which stays in the folder: the command can hold a password.
+  defp inno_signing(nil), do: {:ok, []}
+
+  defp inno_signing(command) do
     with :ok <- check_command(command),
          [program | args] = command,
-         :ok <- find_signer(program),
-         {:ok, _output} <- run(program, Enum.map(args, &String.replace(&1, "{file}", file))) do
-      if Path.extname(file) != ".exe" or signed?(file),
-        do: :ok,
-        else: {:error, "#{program} reported success, but #{file} is not signed."}
+         {:ok, program} <- find_signer(program),
+         do: {:ok, ["/S#{Files.inno_sign_tool()}=" <> Files.inno_command([program | args])]}
+  end
+
+  @doc """
+  Runs `command` to sign a file or several, as the option of `package/3` describes it. No shell is
+  involved. Programs and libraries have to be signed afterwards.
+  """
+  @spec sign(Path.t() | [Path.t()], [String.t()]) :: :ok | {:error, String.t()}
+  def sign(files, command) do
+    files = List.wrap(files)
+
+    with :ok <- check_command(command),
+         [program | args] = command,
+         {:ok, program} <- find_signer(program),
+         :ok <- run_each(program, signing_calls(args, files)),
+         do: check_signed(files, command)
+  end
+
+  defp run_each(program, calls) do
+    Enum.find_value(calls, :ok, fn args ->
+      with {:ok, _output} <- run(program, args), do: nil
+    end)
+  end
+
+  defp signing_calls(args, files) do
+    if "{files}" in args do
+      for some <- batches(files), do: Enum.flat_map(args, &if(&1 == "{files}", do: some, else: [&1]))
+    else
+      for file <- files, do: Enum.map(args, &String.replace(&1, "{file}", file))
+    end
+  end
+
+  # Windows takes 32,767 characters in a command.
+  @batch 20_000
+
+  defp batches(files) do
+    Enum.chunk_while(
+      files,
+      {[], 0},
+      fn file, {some, length} ->
+        # With quotes and a space.
+        longer = length + utf16_length(file) + 3
+
+        if some != [] and longer > @batch,
+          do: {:cont, Enum.reverse(some), {[file], longer - length}},
+          else: {:cont, {[file | some], longer}}
+      end,
+      fn
+        {[], _length} -> {:cont, nil}
+        {some, _length} -> {:cont, Enum.reverse(some), nil}
+      end
+    )
+  end
+
+  defp check_signed(files, [program | _args]) do
+    case Enum.filter(files, &unsigned?/1) do
+      [] -> :ok
+      left -> {:error, "#{program} reported success, but not signed: #{Enum.join(left, ", ")}."}
     end
   end
 
   # Without the command, which can hold a password.
   defp check_command(command) do
-    if command |> Enum.drop(1) |> Enum.any?(&String.contains?(&1, "{file}")),
+    args = Enum.drop(command, 1)
+
+    if "{files}" in args or Enum.any?(args, &String.contains?(&1, "{file}")),
       do: :ok,
       else: {:error, "The signing command has no {file}, which stands for the file to sign."}
   end
 
   defp find_signer(program) do
-    if System.find_executable(program),
-      do: :ok,
-      else: {:error, "The signing command #{program} was not found."}
+    case System.find_executable(program) do
+      nil -> {:error, "The signing command #{program} was not found."}
+      found -> {:ok, found}
+    end
   end
 
-  defp sign_all(_files, nil), do: :ok
+  # What is signed already, by Microsoft or whoever built Erlang, keeps that signature.
+  defp unsigned(folder),
+    do: folder |> files() |> Enum.map(&Path.join(folder, &1)) |> Enum.filter(&unsigned?/1)
 
-  defp sign_all(files, command) do
-    Enum.find_value(files, :ok, fn file ->
-      with :ok <- sign(file, command), do: nil
-    end)
+  # By its first bytes, as Windows goes by them: a library can be called .dll, .node or .pyd.
+  defp unsigned?(file) do
+    File.open!(file, [:read, :binary], &IO.binread(&1, 2)) == "MZ" and not signed?(file)
   end
 
   # Whether a program's header points at a signature: the fifth entry of the data directory,

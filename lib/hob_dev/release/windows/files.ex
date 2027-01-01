@@ -224,10 +224,11 @@ defmodule HobDev.Release.Windows.Files do
   The Inno Setup 6.3 script that makes `<name>-Setup.exe` in the script's own folder from
   `staged`, a folder `HobDev.Release.Windows.stage/4` filled.
 
-  `scope` is `:user`, which asks for no administrator, or `:machine`.
+  `scope` is `:user`, which asks for no administrator, or `:machine`. With `signed?`, Inno Setup
+  signs the installer and the uninstaller, with the command it was given as `inno_sign_tool/0`.
   """
-  @spec inno_script(App.t(), Path.t(), :user | :machine) :: String.t()
-  def inno_script(%App{} = app, staged, scope) do
+  @spec inno_script(App.t(), Path.t(), :user | :machine, boolean()) :: String.t()
+  def inno_script(%App{} = app, staged, scope, signed? \\ false) do
     name = file_name(app)
     {:ok, version} = version(app.version)
     text = &inno_text/1
@@ -254,6 +255,7 @@ defmodule HobDev.Release.Windows.Files do
     UninstallDisplayName="#{text.(app.name)}"
     AppPublisher="#{text.(app.publisher)}"
     #{if app.homepage, do: ~s(AppPublisherURL="#{text.(app.homepage)}")}
+    #{if signed?, do: "SignTool=#{inno_sign_tool()}\nSignedUninstaller=yes"}
     DefaultDirName="#{programs}\\#{name}"
     ; A fixed place: with no folder to choose, nobody installs into one with other things in it.
     DisableDirPage=yes
@@ -304,6 +306,40 @@ defmodule HobDev.Release.Windows.Files do
 
     [Code]
     """ <> inno_code(app, name)
+  end
+
+  @doc "The name under which Inno Setup knows the command that signs."
+  @spec inno_sign_tool() :: String.t()
+  def inno_sign_tool, do: "hob"
+
+  @doc """
+  A command for signing, as the option `:sign` of `HobDev.Release.Windows.package/3`, in the form
+  that Inno Setup takes: one line, in which `$f` is the file in quotes, `$q` a quote and `$$` a
+  dollar sign.
+  """
+  @spec inno_command([String.t()]) :: String.t()
+  def inno_command(command), do: Enum.map_join(command, " ", &inno_argument/1)
+
+  defp inno_argument("{files}"), do: "$f"
+  defp inno_argument(""), do: "$q$q"
+
+  # Quotes may begin and end within an argument, so those around the file are no harm.
+  defp inno_argument(argument) do
+    argument
+    |> String.split("{file}")
+    |> Enum.map_join("$f", fn
+      "" -> ""
+      text -> "$q" <> inno_literal(text) <> "$q"
+    end)
+  end
+
+  # Programs take backslashes before a quote for escapes, and only those.
+  defp inno_literal(text) do
+    text
+    |> String.replace(~r/(\\*)"/, ~S(\1\1\"))
+    |> String.replace(~r/(\\+)\z/, ~S(\1\1))
+    |> String.replace("$", "$$")
+    |> String.replace("\"", "$q")
   end
 
   defp inno_code(app, name) do
