@@ -8,11 +8,13 @@ defmodule HobDev.Release.NativeLibraryTest do
 
   @hob "lib/hob_native-0.1.0"
   @variants ~w(vanilla gpui-component vanilla-inspect gpui-component-inspect)
+  # Windows has no name with a double quote.
+  @folder if match?({:win32, _name}, :os.type()), do: "rel {a}, 'b'", else: "rel {a}, \"b\""
 
   # A release whose hob_native answers `request`, as Hob.Native.NIF.Request does. The module is
   # compiled and written, never loaded here.
   defp release(dir, request, libraries) do
-    release = Path.join(dir, "rel {a}, \"b\" #{System.unique_integer([:positive])}")
+    release = Path.join(dir, "#{@folder} #{System.unique_integer([:positive])}")
     for sub <- ~w(ebin priv/native), do: File.mkdir_p!(Path.join([release, @hob, sub]))
 
     module = :"Elixir.Hob.Native.NIF.Request"

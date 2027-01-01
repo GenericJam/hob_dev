@@ -3,6 +3,7 @@ defmodule HobDev.Release.MachOTest do
   use ExUnitProperties
 
   import HobDev.Release.TestSupport
+  import HobDev.TestSupport.Files, only: [no_links: 0]
 
   alias HobDev.Release.MachO
 
@@ -161,6 +162,7 @@ defmodule HobDev.Release.MachOTest do
     end
   end
 
+  @tag skip: no_links()
   test "a symlink is not the file it points to", %{tmp_dir: dir} do
     write_tree!(dir, %{"real" => thin(:dylib), "link" => {:link, "real"}})
     assert {:ok, _info} = MachO.inspect_file(Path.join(dir, "real"))

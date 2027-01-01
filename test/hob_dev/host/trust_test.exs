@@ -6,6 +6,7 @@ defmodule HobDev.Host.TrustTest do
   alias HobDev.TestSupport.{Files, PushGenerators}
 
   @client String.duplicate("bb", 32)
+  @no_modes match?({:win32, _name}, :os.type()) && "Windows has no modes"
 
   setup do
     dir = Path.join(Files.temp_dir(), "trusted")
@@ -13,8 +14,12 @@ defmodule HobDev.Host.TrustTest do
     %{dir: dir}
   end
 
-  test "makes its directory for the owner alone, and has nobody in it", %{dir: dir} do
+  @tag skip: @no_modes
+  test "makes its directory for the owner alone", %{dir: dir} do
     assert Files.mode(dir) == 0o700
+  end
+
+  test "has nobody in it at first", %{dir: dir} do
     assert Trust.peers(dir) == {:ok, %{}}
     refute Trust.trusted?(dir, @client)
   end
@@ -69,14 +74,14 @@ defmodule HobDev.Host.TrustTest do
 
   test "a key that can't be forgotten is an error, and still trusted", %{dir: dir} do
     :ok = Trust.add(dir, @client, "laptop")
-    File.chmod!(dir, 0o500)
-    result = Trust.forget(dir, @client)
-    File.chmod!(dir, 0o700)
 
-    assert result == {:error, :eacces}
+    assert Files.while_unwritable(dir, fn -> Trust.forget(dir, @client) end) ==
+             {:error, :eacces}
+
     assert Trust.trusted?(dir, @client)
   end
 
+  @tag skip: @no_modes
   test "a directory that others can write to is refused", %{dir: dir} do
     for mode <- [0o720, 0o702, 0o777] do
       File.chmod!(dir, mode)
@@ -89,6 +94,7 @@ defmodule HobDev.Host.TrustTest do
   end
 
   # Whoever can write there could put a directory of their own in the place of this one.
+  @tag skip: @no_modes
   test "a directory inside one that others can write to is refused", %{dir: dir} do
     parent = Path.dirname(dir)
     deeper = Path.join([dir, "one", "two"])
