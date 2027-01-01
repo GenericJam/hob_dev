@@ -69,6 +69,10 @@ Know which one to edit before you change anything.
 - Tests that need one system's tools skip on the others (`@moduletag skip:`). Those of the Linux
   packager and of `mix hob.release` need `dpkg-dev`, `binutils` and a C compiler. What stands in for
   Apple's and Windows' tools is in `test/support/release_stand_ins.ex`.
+- **`mix ci` passes on Windows too**, and CI runs it there. Few users may make links on Windows: a test that
+  needs one has `@tag skip: Files.no_links()`, and makes a relative one with `Files.link!/2`. Windows has no
+  modes: put what a test says of them in a test of its own and skip that there. For a folder that can't be
+  written to, use `Files.while_unwritable/2`, which works on every system.
 
 ### End-to-end tests
 
