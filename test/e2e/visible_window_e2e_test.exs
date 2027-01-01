@@ -73,7 +73,8 @@ defmodule Hob.DevServer.VisibleWindowE2ETest do
   defp opened_since(before, endpoint) do
     for {handle, pid, class} = window <- on_screen(),
         window not in before,
-        pid == endpoint["os_pid"] or class in ~w(ConsoleWindowClass CASCADIA_HOSTING_WINDOW_CLASS),
+        pid == to_string(endpoint["os_pid"]) or
+          class in ~w(ConsoleWindowClass CASCADIA_HOSTING_WINDOW_CLASS),
         do: handle
   end
 
@@ -114,7 +115,7 @@ defmodule Hob.DevServer.VisibleWindowE2ETest do
 
     for line <- String.split(out, ["\r\n", "\n"], trim: true) do
       [handle, pid, class] = String.split(line, "\t")
-      {String.to_integer(handle), String.to_integer(pid), class}
+      {String.to_integer(handle), pid, class}
     end
   end
 end
