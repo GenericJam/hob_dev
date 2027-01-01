@@ -48,6 +48,11 @@ every target runs each module as it is here, and has the dependencies they need.
 **A push is in the memory of the running app only.** Start the app there again and it is the one that is
 built there. The next push sends what differs. So update the checkout there now and then.
 
+**Closing the app's last window doesn't end it there,** nor does its Quit. The next push that changes something
+opens its first windows again, so you needn't walk over. It does so too if the app is one that stays without a
+window, as with an icon in the tray. This needs the hob after 0.1.0-rc.2 and an app of `Hob.Windows`. An app
+that calls `System.stop/1` itself still ends, and `mix hob.host` with it.
+
 ## What is sent, and what isn't
 
 The modules of your app, and of its dependencies given as a `path:`. Not sent, so update the project on the

@@ -9,7 +9,8 @@ defmodule Mix.HobApp do
   # `hob_native` is the app's dependency and not this repository's.
   @request Hob.Native.NIF.Request
   @precompiled Hob.Native.Precompiled
-  @compile {:no_warn_undefined, [@request, @precompiled]}
+  # The hob on Hex has no `Hob.Windows.reopen/1` yet.
+  @compile {:no_warn_undefined, [@request, @precompiled, {Hob.Windows, :reopen, 1}]}
 
   @doc "Refuses to go on without a project, or in the root of an umbrella."
   @spec check_project!(String.t()) :: :ok
@@ -98,8 +99,21 @@ defmodule Mix.HobApp do
   end
 
   @doc """
+  Has hob keep this VM running when the app's last window is closed, or its Quit is used. `mix hob.host`
+  runs in the same VM, and somebody would have to go to that machine to start it again.
+
+  To be called before the app starts. It wins over the app's own config. A hob that doesn't know the setting
+  ignores it.
+  """
+  @spec stay_running() :: :ok
+  def stay_running, do: Application.put_env(:hob, :stay_running, true, persistent: true)
+
+  @doc """
   Has every window drawn again, with the modules that are there now. Returns what went wrong, as text: a
   window whose new code fails keeps what it showed.
+
+  An app of `Hob.Windows` that has no window open gets its first ones again. If one can't be opened, hob
+  logs it.
   """
   @spec draw_again() :: [String.t()]
   def draw_again do
@@ -109,7 +123,7 @@ defmodule Mix.HobApp do
   defp draw_again(runtime) do
     case Hob.Runtime.refresh(runtime) do
       {:ok, _snapshot} ->
-        nil
+        open_first_windows(runtime)
 
       {:error, {:render_failed, error, stack}} when is_exception(error) ->
         Exception.format(:error, error, stack)
@@ -120,5 +134,15 @@ defmodule Mix.HobApp do
   catch
     # It ended, or is busy for longer than the call waits. Neither may end the host.
     :exit, reason -> Exception.format_exit(reason)
+  end
+
+  # Not by the snapshot: a window that is still opening isn't in it, and then one that the person has closed
+  # would come back beside it. A `Hob.Runtime` can't be asked for its first windows.
+  defp open_first_windows(runtime) do
+    if match?({Hob.Windows, :init, _arity}, :proc_lib.translate_initial_call(runtime)) and
+         exported?(Hob.Windows, :reopen, 1) and Hob.Windows.list(runtime) == [],
+       do: Hob.Windows.reopen(runtime)
+
+    nil
   end
 end
