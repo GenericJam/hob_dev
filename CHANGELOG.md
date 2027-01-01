@@ -44,6 +44,8 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   hob 0.1.0-rc.1 and a secret is also a word of its report, such as `failure`. With the secret `warning`,
   a logged warning now fails the flow there. (#30)
 - `mix hob.smoke` refuses a `--secret` without a value. (#30)
+- On Windows an app started without `headless` is on the screen. It ran with a window that nobody could see,
+  so `mix hob.record` had nothing to click in. (GenericJam/hob#28)
 
 ## [0.1.0-rc.1] - 2026-12-31
 

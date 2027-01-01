@@ -1,8 +1,6 @@
 defmodule Hob.DevServer.OSA11yE2ETest do
   # The controlled-form example's UI Automation tree, read over its inspector endpoint
-  # (`os_a11y`) and compared with aria_snapshot. Headless: a visible window the launcher
-  # started on Windows didn't draw here (the launcher starts apps with their console
-  # hidden), so the inspector's reads timed out.
+  # (`os_a11y`) and compared with aria_snapshot. Headless, so that it opens nothing on the screen.
   use ExUnit.Case, async: false
 
   alias Hob.DevServer.{Apps, Launcher}
