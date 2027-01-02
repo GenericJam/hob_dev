@@ -482,7 +482,7 @@ defmodule HobDev.Release.WindowsPackageTest do
 
   setup [:windows_release, :windows_tools]
 
-  test "package/3 signs what isn't signed before it is packed, and the installer last", context do
+  test "package/3 signs all unsigned programs before packing, and the installer last", context do
     %{app: app, out: out} = context
 
     write_tree!(app.release_dir, %{
