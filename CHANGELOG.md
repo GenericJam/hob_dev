@@ -5,6 +5,10 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0-rc.2] - 2027-01-01
+
+It needs hob 0.1.0-rc.2.
+
 ### Added
 
 - `mix hob.host`, `mix hob.pair` and `mix hob.push`: start the app on another machine, pair the two with three
@@ -100,5 +104,6 @@ The first version on Hex. It needs hob 0.1.0-rc.1.
 - `HobDev.Host` on macOS refused a trusted machine while a few other callers waited. 128 can wait
   now, instead of 5.
 
-[Unreleased]: https://github.com/GenericJam/hob_dev/compare/v0.1.0-rc.1...HEAD
+[Unreleased]: https://github.com/GenericJam/hob_dev/compare/v0.1.0-rc.2...HEAD
+[0.1.0-rc.2]: https://github.com/GenericJam/hob_dev/compare/v0.1.0-rc.1...v0.1.0-rc.2
 [0.1.0-rc.1]: https://github.com/GenericJam/hob_dev/releases/tag/v0.1.0-rc.1
