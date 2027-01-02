@@ -6,6 +6,7 @@ defmodule Hob.DevServer.Launcher.Output do
   alias Hob.Inspector.Flow
 
   @max_bytes 16_384
+  @ansi ~r/\e\[[0-9;?]*[ -\/]*[@-~]/
 
   @typedoc "A line or, before the rest of a long one, a part of it: the text, and whether the line ends."
   @type piece :: {String.t(), boolean()}
@@ -53,6 +54,10 @@ defmodule Hob.DevServer.Launcher.Output do
     end)
   end
 
+  @doc "`text` without colours and as UTF-8: every client gets that, and a program may print anything."
+  @spec printable(binary()) :: String.t()
+  def printable(text), do: text |> String.replace_invalid() |> String.replace(@ansi, "")
+
   @doc "`lines` with `secrets` masked."
   @spec mask([String.t()], [String.t()]) :: [String.t()]
   def mask([], _secrets), do: []
@@ -68,12 +73,7 @@ defmodule Hob.DevServer.Launcher.Output do
   """
   @spec scrub(String.t(), [String.t()]) :: String.t()
   def scrub(text, secrets) do
-    # `read/1` takes `\r\n` for the end of a line, as it does `\n`.
-    secrets =
-      secrets
-      |> Enum.flat_map(&[&1, String.replace(&1, "\r\n", "\n")])
-      |> Enum.uniq()
-      |> Enum.reject(&(&1 == ""))
+    secrets = secrets |> Enum.flat_map(&forms/1) |> Enum.uniq() |> Enum.reject(&(&1 == ""))
 
     places = for secret <- secrets, place <- :binary.matches(text, secret), do: place
 
@@ -81,6 +81,14 @@ defmodule Hob.DevServer.Launcher.Output do
     |> between(Enum.sort(places))
     |> Flow.scrub_values(secrets)
     |> Enum.join("[masked]")
+  end
+
+  # A secret as it was given, and as it is in lines that went through `read/1` and `printable/1`. One from
+  # a file often ends in a line end, which the last line of a text doesn't have, and a mask would take
+  # from any other. Spaces around it go too: `Crash` trims what it quotes.
+  defp forms(secret) do
+    read = String.replace(secret, "\r\n", "\n")
+    Enum.map([secret, read, printable(read)], &String.trim/1)
   end
 
   # The parts of `text` outside the places, which are sorted and may overlap.

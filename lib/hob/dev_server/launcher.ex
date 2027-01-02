@@ -142,8 +142,8 @@ defmodule Hob.DevServer.Launcher do
     :exit, {:noproc, _} -> {:error, "no launched app #{inspect(handle)}"}
   end
 
-  # In a function, the secrets can't be read in a log, a crash report or what `inspect/1` gives of
-  # the application, its supervisor or this call.
+  # In a function, the secrets and the environment (`run_spec/1`) can't be read in a log, a crash report
+  # or what `inspect/1` gives of the application, its supervisor or this call.
   defp start_app(handle, run, secrets) do
     name = {:via, Registry, {@registry, handle}}
     child = {App, handle: handle, run: run, secrets: fn -> secrets end, name: name}
@@ -151,6 +151,7 @@ defmodule Hob.DevServer.Launcher do
     case DynamicSupervisor.start_child(@apps, child) do
       {:ok, pid} -> {:ok, pid}
       {:error, {:already_started, _pid}} -> {:error, "an app named #{handle} is running"}
+      {:error, message} when is_binary(message) -> {:error, message}
       {:error, reason} -> {:error, "can't start #{handle}: #{inspect(reason)}"}
     end
   end
@@ -181,7 +182,7 @@ defmodule Hob.DevServer.Launcher do
          {:ok, env} <- env(spec["env"]),
          {:ok, env} <- headless(env, spec["headless"]) do
       {executable, args} = platform_command(executable, args, env)
-      {:ok, %{cwd: cwd, argv: argv, executable: executable, args: args, env: env}}
+      {:ok, %{cwd: cwd, argv: argv, executable: executable, args: args, env: fn -> env end}}
     end
   end
 

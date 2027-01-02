@@ -13,6 +13,13 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [Signing](https://github.com/GenericJam/hob_dev/blob/main/docs/release-windows.md#signing) has the one for
   Azure Artifact Signing. (#38)
 
+### Fixed
+
+- A secret of `mix hob.smoke` is masked in the app's output also if it ends in a line end or has colour codes in it.
+  One from a file often ends in a line end. (#34)
+- An app that can't be started because a value of its environment isn't UTF-8 no longer has the start of that value
+  in the error, and the error says what is wrong. (#34)
+
 ## [0.1.0-rc.2] - 2027-01-01
 
 It needs hob 0.1.0-rc.2.

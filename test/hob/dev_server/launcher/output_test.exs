@@ -68,7 +68,7 @@ defmodule Hob.DevServer.Launcher.OutputTest do
           ) do
       masked = Output.scrub(text, secrets)
       parts = String.split(masked, "[masked]")
-      secrets = secrets -- List.duplicate("", 4)
+      secrets = secrets |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
 
       for part <- parts, secret <- secrets, do: refute(part =~ secret)
       if not String.contains?(text, secrets), do: assert(masked == text)
@@ -79,11 +79,42 @@ defmodule Hob.DevServer.Launcher.OutputTest do
     end
   end
 
+  property "a secret is masked however a line shows it" do
+    part =
+      one_of([string([?p, ?w], min_length: 1), member_of(["\r", "\n", "é", "\e[1m", <<255>>])])
+
+    check all(
+            parts <- list_of(part, min_length: 1, max_length: 6),
+            secret = Enum.join(parts),
+            before <- member_of(["", "1", "1\n", "1\r\n", "\e[2m"]),
+            ended <- member_of(["", "1", "\n", "\r\n", "\e[0m\r\n1"])
+          ) do
+      {pieces, rest} = Output.read(before <> secret <> ended)
+      pieces = for {text, ends?} <- pieces ++ [{rest, false}], do: {Output.printable(text), ends?}
+      shown = pieces |> Output.tail(20, [secret]) |> Enum.join("\n")
+      refute String.replace(shown, "[masked]", "") =~ ~r/[pwé]/
+    end
+  end
+
+  test "a secret is masked without its line end, its colours and its bytes that aren't UTF-8" do
+    for secret <- ["pw\r", "pw\n", "pw\r\n", "\e[1mpw", <<"p", 255, "w\n">>, "pw \n"] do
+      assert Output.mask(["got " <> Output.printable(String.trim(secret))], [secret]) == [
+               "got [masked]"
+             ]
+    end
+  end
+
   test "an empty secret masks nothing, and a mask isn't masked again" do
     assert Output.mask(["hello world"], [""]) == ["hello world"]
     assert Output.mask(["cat"], ["a"]) == ["c[masked]t"]
     assert Output.mask(["ab", "secret2"], ["a", "ab", "ab"]) == ["[masked]", "secret2"]
     assert Output.mask(["abcde abc"], ["abc", "cde"]) == ["[masked] [masked]"]
+  end
+
+  test "a mask leaves the line end that a secret has" do
+    lines = [{"got pw", true}, {"and more", true}]
+    assert Output.tail(lines, 5, ["pw\n"]) == ["got [masked]", "and more"]
+    assert Output.tail(lines, 5, ["\n", "\e[0m\n"]) == ["got pw", "and more"]
   end
 
   test "secrets are masked before the last lines are taken" do
