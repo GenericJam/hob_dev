@@ -336,12 +336,14 @@ defmodule HobDev.Release.WindowsTest do
     end
 
     test "a failure shows what the tool said", context do
-      iscc = tool(context.tmp_dir, "iscc", "echo 'Error on line 7' >&2; exit 2")
+      tools = %{iscc: tool(context.tmp_dir, "iscc", "echo 'Error on line 7' >&2; exit 2")}
 
-      assert {:error, message} =
-               Windows.build_installer(context.app, context.folder, :user, %{iscc: iscc})
+      for sign <- [nil, ["true", "{file}"]] do
+        assert {:error, message} =
+                 Windows.build_installer(context.app, context.folder, :user, tools, sign)
 
-      assert message =~ "failed with 2" and message =~ "Error on line 7"
+        assert message =~ "failed with 2" and message =~ "Error on line 7"
+      end
     end
   end
 
@@ -358,7 +360,43 @@ defmodule HobDev.Release.WindowsTest do
 
       File.write!(file, program(@unsigned))
       assert {:error, message} = Windows.sign(file, ["true", "{file}"])
-      assert message =~ "is not signed"
+      assert message =~ "not signed: #{file}"
+
+      spoiler = tool(context.tmp_dir, "spoiler", ~s(echo "too many requests" > "$1"))
+      assert {:error, message} = Windows.sign(file, [spoiler, "{file}"])
+      assert message =~ "not signed: #{file}"
+    end
+
+    test "gives a command with {files} many at once, but no more than Windows takes", context do
+      %{tmp_dir: tmp} = context
+      File.write!(Path.join(tmp, "signed.exe"), program("signed", 64))
+
+      files =
+        for n <- 1..300 do
+          file = Path.join(tmp, "#{n} #{String.duplicate("x", 120)}.dll")
+          File.write!(file, program(@unsigned))
+          file
+        end
+
+      signer =
+        tool(tmp, "signer", """
+        echo "$*" | wc -m >> '#{tmp}/calls'
+        shift
+        for file; do cp '#{tmp}/signed.exe' "$file"; done
+        """)
+
+      # Each quote takes a backslash, which the signer doesn't see.
+      long = String.duplicate("a", 8_000) <> String.duplicate("\"", 5_000)
+      assert Windows.sign(files, [signer, long, "{files}", "{files}"]) == :ok
+
+      lengths =
+        Path.join(tmp, "calls")
+        |> File.read!()
+        |> String.split()
+        |> Enum.map(&String.to_integer/1)
+
+      assert Enum.count_until(lengths, 100) < 100
+      assert Enum.max(lengths) + 5_000 < 32_767
     end
 
     test "refuses a command that can't work" do
@@ -444,8 +482,15 @@ defmodule HobDev.Release.WindowsPackageTest do
 
   setup [:windows_release, :windows_tools]
 
-  test "package/3 signs each program before it is packed, and the installer last", context do
+  test "package/3 signs all unsigned programs before packing, and the installer last", context do
     %{app: app, out: out} = context
+
+    write_tree!(app.release_dir, %{
+      "lib/notes-1.2.3/priv/ours.node" => program("a library"),
+      "lib/notes-1.2.3/priv/cut_off.dll" => binary_slice(program("signed once", 64), 0..-2//1),
+      "lib/notes-1.2.3/priv/theirs.node" => program("signed by its maker", 64)
+    })
+
     before = contents(app.release_dir)
     folder = Path.join(out, "Café Notes")
 
@@ -460,7 +505,11 @@ defmodule HobDev.Release.WindowsPackageTest do
     assert context.log |> File.read!() |> String.split("\n", trim: true) == [
              "brand sample_notes.exe",
              "sign Café Notes.exe",
+             "sign erl.exe",
              "sign sample_notes.exe",
+             "sign cut_off.dll",
+             "sign ours.node",
+             "sign uninst-1.e32",
              "compile installer.iss",
              "sign Café Notes-Setup.exe"
            ]
@@ -471,12 +520,17 @@ defmodule HobDev.Release.WindowsPackageTest do
     assert zipped == contents(folder)
     assert zipped["Café Notes.exe"] == signed
     assert zipped["erts-17.0/bin/sample_notes.exe"] == signed
+    assert zipped["lib/notes-1.2.3/priv/ours.node"] == signed
+    assert zipped["lib/notes-1.2.3/priv/cut_off.dll"] == signed
+    assert zipped["lib/notes-1.2.3/priv/theirs.node"] == program("signed by its maker", 64)
     assert File.read!(folder <> "-Setup.exe") == signed
 
     assert out |> File.ls!() |> Enum.sort() ==
              ["Café Notes", "Café Notes-Setup.exe", "Café Notes-windows-x64.zip", "installer.iss"]
 
-    refute File.exists?(String.trim(File.read!(Path.join(context.tmp_dir, "build"))))
+    for temporary <- ["build", "uninstaller"],
+        do: refute(File.exists?(String.trim(File.read!(Path.join(context.tmp_dir, temporary)))))
+
     assert contents(app.release_dir) == before
   end
 

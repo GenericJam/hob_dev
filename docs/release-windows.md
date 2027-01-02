@@ -100,7 +100,61 @@ sign: ["C:/sdk/signtool.exe", "sign", "/n", "Example Co", "/fd", "SHA256",
        "/tr", "http://timestamp.digicert.com", "/td", "SHA256", "{file}"]
 ```
 
-It signs the launcher, the running program and the installer. The uninstaller stays unsigned.
+It is run on every program and library in the package that isn't signed yet, on the uninstaller and on
+the installer. What Microsoft or somebody else has signed keeps that signature. If one is
+still unsigned afterwards, there is no package. Batch files and the app's own code aren't signed.
+
+With `"{files}"` instead, as an argument of its own, the command gets many files at once. That is faster
+with `signtool`, which takes several.
+
+A new signature doesn't end the warning at once: Windows waits until enough people have downloaded what you
+sign. Always sign as the same publisher.
+
+### Azure Artifact Signing
+
+Microsoft's own service needs no certificate file and no hardware key. Its
+[quickstart](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart) says who can use it and what
+it costs, and how to make an account, have your identity checked and make a certificate profile. Nobody has
+tried this with hob yet; the commands are [Microsoft's](https://learn.microsoft.com/en-us/azure/artifact-signing/how-to-signing-integrations).
+
+1. Give yourself the role *Artifact Signing Certificate Profile Signer* on the account.
+2. `winget install -e --id Microsoft.Azure.ArtifactSigningClientTools`
+3. Save a `metadata.json`. It holds no secret. The endpoint is the one of your account's region:
+
+   ```json
+   {
+     "Endpoint": "https://eus.codesigning.azure.net",
+     "CodeSigningAccountName": "example-account",
+     "CertificateProfileName": "example-profile"
+   }
+   ```
+
+4. Put the command in `hob.exs`, with the folder of the client tools for `/dlib`:
+
+   ```elixir
+   sign: ["C:/sdk/x64/signtool.exe", "sign", "/fd", "SHA256",
+          "/tr", "http://timestamp.acs.microsoft.com", "/td", "SHA256",
+          "/dlib", "C:/client-tools/x64/Azure.CodeSigning.Dlib.dll", "/dmdf", "C:/keys/metadata.json",
+          "{files}"]
+   ```
+
+5. Sign in with `az login`, then run `mix hob.release`.
+
+Keep `/tr`: these certificates are valid for three days, and only the time stamp keeps a signature good after
+that.
+
+### Trying it without a certificate
+
+One you make yourself shows that everything gets signed. Windows trusts it nowhere, so never give such a
+package to anybody. In PowerShell:
+
+```powershell
+$c = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Only a try" -CertStoreLocation Cert:\CurrentUser\My
+$c.Thumbprint
+```
+
+Sign with `["C:/sdk/signtool.exe", "sign", "/sha1", "THE_THUMBPRINT", "/fd", "SHA256", "{files}"]`, and delete
+the certificate afterwards: `Remove-Item "Cert:\CurrentUser\My\$($c.Thumbprint)"`.
 
 ## MSIX and the Microsoft Store
 

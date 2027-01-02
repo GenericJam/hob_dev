@@ -313,7 +313,14 @@ defmodule HobDev.Release.Windows.FilesTest do
     body |> String.split("\n", trim: true) |> Enum.map_join(&(String.trim_leading(&1) <> "\n"))
   end
 
-  describe "inno_script/3" do
+  describe "inno_script/4" do
+    test "asks for a signed uninstaller only when there is something to sign with" do
+      script = &Files.inno_script(sample_app(), "/out/Sample Notes", :user, &1)
+      assert directive(script.("C:/a b"), "SignedUninstaller") == "yes"
+      assert directive(script.("C:/a b"), "SignedUninstallerDir") == ~S(C:\a b)
+      refute script.(nil) =~ "SignedUninstaller"
+    end
+
     test "installs for one user and finds the same app again" do
       script =
         Files.inno_script(
