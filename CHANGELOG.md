@@ -5,6 +5,14 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- With `sign` under `windows` in `hob.exs`, `mix hob.release` signs everything in a Windows package that isn't
+  signed yet: Erlang's programs and every library too, and the uninstaller. Smart App Control in Windows 11
+  can block an app for one unsigned library. A command can take several files at once, as `"{files}"`.
+  [Signing](https://github.com/GenericJam/hob_dev/blob/main/docs/release-windows.md#signing) has the one for
+  Azure Artifact Signing. (#38)
+
 ## [0.1.0-rc.2] - 2027-01-01
 
 It needs hob 0.1.0-rc.2.
@@ -22,11 +30,6 @@ It needs hob 0.1.0-rc.2.
 
 ### Changed
 
-- With `sign` under `windows` in `hob.exs`, `mix hob.release` signs everything in a Windows package that isn't
-  signed yet: Erlang's programs and every library too, and the uninstaller. Smart App Control in Windows 11
-  can block an app for one unsigned library. A command can take several files at once, as `"{files}"`.
-  [Signing](https://github.com/GenericJam/hob_dev/blob/main/docs/release-windows.md#signing) has the one for
-  Azure Artifact Signing. (#38)
 - `HobDev.Host` lets a push replace modules of the app's own build, if it is given that as `:build`. That option
   takes the place of `:native`, and `HobDev.Push.connect/3` takes a `HobDev.Push.Build` instead of the
   native library. `HobDev.Push.pair/4` also returns the target's system. Both machines need this version:
