@@ -304,6 +304,7 @@ defmodule Hob.DevServer.LauncherTest do
     everything = silent |> :sys.get_state() |> Map.from_struct() |> inspect(limit: :infinity)
     assert everything =~ "got hunter2"
     refute everything =~ "other-secret"
+    refute inspect(:sys.get_state(silent).run, limit: :infinity) =~ "hunter2"
     refute inspect(:sys.get_status(quiet), limit: :infinity) =~ "hunter2"
 
     # A call it doesn't know ends it, with its state as an argument in the stack trace.
@@ -318,6 +319,22 @@ defmodule Hob.DevServer.LauncherTest do
 
     assert log =~ "terminating"
     refute log =~ "hunter2"
+  end
+
+  test "the environment an app can't be started with isn't in the error, nor in a log" do
+    for value <- ["hunter2\0", "hunter2" <> <<255>>] do
+      spec = %{@print | "env" => %{"PW" => value}}
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, message} = Launcher.launch(spec)
+          assert message =~ ~r/\Acan't start elixir with this environment/
+          refute message =~ "hunter2"
+          Logger.flush()
+        end)
+
+      refute log =~ "hunter2"
+    end
   end
 
   test "the last line of an app that hangs is shown, also if it hasn't ended" do

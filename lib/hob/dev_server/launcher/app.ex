@@ -14,7 +14,6 @@ defmodule Hob.DevServer.Launcher.App do
   @poll_ms 200
   @stop_grace_ms 5_000
   @kill_grace_ms 3_000
-  @ansi ~r/\e\[[0-9;?]*[ -\/]*[@-~]/
 
   # What the application was started with and what it printed may have secrets in it. A stack trace
   # has the state as an argument, and is logged as `inspect/1` writes it.
@@ -266,25 +265,33 @@ defmodule Hob.DevServer.Launcher.App do
     # if it was launched with them.
     env =
       %{"HOB_DEV_TOKEN" => nil, "HOB_DEV_SERVER_FILE" => nil}
-      |> Map.merge(env)
+      |> Map.merge(env.())
       |> Map.put_new("HOB_CRASH_DIR", Crash.default_dir())
       |> Map.merge(%{"HOB_INSPECT" => "1", "HOB_INSPECT_FILE" => state.file})
-      |> Enum.map(fn {k, v} -> {String.to_charlist(k), v && String.to_charlist(v)} end)
-      |> Enum.map(fn
-        {k, nil} -> {k, false}
-        pair -> pair
-      end)
 
-    with {:ok, port} <- open_port(executable, args: args, cd: cwd, env: env),
+    with {:ok, port} <- open_port(executable, args, cwd, env, hd(state.run.argv)),
          do: {:ok, opened(state, port)}
   end
 
   # Only this is rescued: `ErlangError` also catches a mistake such as a failed match.
-  defp open_port(executable, options) do
+  defp open_port(executable, args, cwd, env, program) do
+    env =
+      Enum.map(env, fn {name, value} ->
+        {String.to_charlist(name), if(value, do: String.to_charlist(value), else: false)}
+      end)
+
     defaults = [:binary, :exit_status, :stderr_to_stdout, :use_stdio]
-    {:ok, Port.open({:spawn_executable, executable}, hide(executable) ++ defaults ++ options)}
+    options = defaults ++ [args: args, cd: cwd, env: env]
+    {:ok, Port.open({:spawn_executable, executable}, hide(executable) ++ options)}
   rescue
-    error in ErlangError -> {:error, "can't start #{executable}: #{inspect(error.original)}"}
+    # The error has a part of the value in it, or its stack trace the whole environment.
+    _error in [ArgumentError, UnicodeConversionError] ->
+      {:error,
+       "can't start #{program} with this environment. A name or a value in it has a NUL character, " <>
+         "bytes that aren't UTF-8, or a character that the system's locale doesn't have, or a name has a ="}
+
+    error in ErlangError ->
+      {:error, "can't start #{program}: #{inspect(error.original)}"}
   end
 
   # On Windows `:hide` keeps a batch file's console off the screen. It hides the first window of the
@@ -441,7 +448,7 @@ defmodule Hob.DevServer.Launcher.App do
         Enum.reject([state.os_pid, state.endpoint && state.endpoint["os_pid"]], &is_nil/1)
       )
 
-  defp crash_dir(state), do: state.run.env["HOB_CRASH_DIR"] || Crash.default_dir()
+  defp crash_dir(state), do: state.run.env.()["HOB_CRASH_DIR"] || Crash.default_dir()
 
   # A trace directory that can't be written again (gone, read-only) has no last step.
   defp crash_trace(pids) do
@@ -476,7 +483,7 @@ defmodule Hob.DevServer.Launcher.App do
 
   # With the line that hasn't ended: an application that hangs may have said why on it.
   defp pieces(state) do
-    unended = if state.partial == "", do: [], else: [{printable(state.partial), false}]
+    unended = if state.partial == "", do: [], else: [{Output.printable(state.partial), false}]
     for({_seq, text, ends?} <- :queue.to_list(state.lines), do: {text, ends?}) ++ unended
   end
 
@@ -485,12 +492,9 @@ defmodule Hob.DevServer.Launcher.App do
   # (`Hob.DevServer.Launcher.Signal`). Only reached when asking it to stop failed.
   defp kill(state), do: Signal.kill(app_pids(state))
 
-  # Every client gets the output as UTF-8, and a program may print anything.
-  defp printable(text), do: text |> String.replace_invalid() |> String.replace(@ansi, "")
-
   defp append(state, text, ends? \\ true) do
     seq = state.seq + 1
-    lines = :queue.in({seq, printable(text), ends?}, state.lines)
+    lines = :queue.in({seq, Output.printable(text), ends?}, state.lines)
 
     if state.count >= @max_lines,
       do: %{state | lines: :queue.drop(lines), seq: seq},
