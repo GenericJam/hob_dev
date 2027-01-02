@@ -52,14 +52,24 @@ defmodule HobDev.Release.StandIns do
      crt: Path.join(tmp, "crt")}
   end
 
-  @doc "A program's header as far as the entry that points at its signature, then `rest`."
+  @doc """
+  A program's header as far as the entry that points at its signature, then `rest`, and at the end a
+  signature of `signature_size` bytes.
+  """
   @spec program(binary(), non_neg_integer(), {integer(), integer()}) :: binary()
   def program(rest, signature_size \\ 0, {magic, directory} \\ {0x20B, 112}) do
     header = <<magic::little-16, 0::size(directory - 2)-unit(8), 0::32-unit(8)>>
     dos = <<"MZ", 0::58-unit(8), 80::little-32, 0::16-unit(8)>>
 
-    <<dos::binary, "PE", 0, 0, 0::20-unit(8), header::binary, 1::32, signature_size::little-32,
-      rest::binary>>
+    before = <<dos::binary, "PE", 0, 0, 0::20-unit(8), header::binary>>
+
+    signature =
+      if signature_size > 0,
+        do: <<signature_size::little-32, 0::size(signature_size - 4)-unit(8)>>,
+        else: ""
+
+    at = byte_size(before) + 8 + byte_size(rest)
+    <<before::binary, at::little-32, signature_size::little-32, rest::binary, signature::binary>>
   end
 
   @doc "Every file below `root`, by its path there."

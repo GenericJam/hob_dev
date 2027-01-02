@@ -105,7 +105,7 @@ defmodule HobDev.Release.Windows do
     erl =
       Path.join([:code.root_dir(), "erts-#{:erlang.system_info(:version)}", "bin/erl.exe"])
 
-    unsigning = if File.regular?(erl) and signed?(erl), do: [:signtool], else: []
+    unsigning = if File.regular?(erl) and signature(erl) != :none, do: [:signtool], else: []
 
     # An empty command is a problem of the options.
     signer = opts |> Keyword.get(:sign) |> List.wrap() |> Enum.take(1) |> Enum.map(&find_signer/1)
@@ -429,15 +429,15 @@ defmodule HobDev.Release.Windows do
   # pointing past the end of the file: a damaged program, which signtool refuses to sign, and
   # which the Store refuses inside a package.
   defp unsign(program, tools) do
-    if signed?(program) do
+    if signature(program) == :none do
+      :ok
+    else
       with {:ok, signtool} <- find_tool(:signtool, tools),
            {:ok, _output} <- run(signtool, ["remove", "/s", program]) do
-        if signed?(program),
-          do: {:error, "signtool reported success, but #{program} is still signed."},
-          else: :ok
+        if signature(program) == :none,
+          do: :ok,
+          else: {:error, "signtool reported success, but #{program} is still signed."}
       end
-    else
-      :ok
     end
   end
 
@@ -579,21 +579,33 @@ defmodule HobDev.Release.Windows do
   # By its first bytes, as Windows goes by them: a library can be called .dll, .node or .pyd.
   defp program?(file), do: File.open!(file, [:read, :binary], &IO.binread(&1, 2)) == "MZ"
 
-  # Whether a program's header points at a signature: the fifth entry of the data directory,
-  # which comes after 96 bytes in a 32-bit header and after 112 in a 64-bit one.
-  defp signed?(program) do
+  defp signed?(program), do: signature(program) == :whole
+
+  # What a program's header says of a signature: the fifth entry of the data directory, which comes
+  # after 96 bytes in a 32-bit header and after 112 in a 64-bit one. It points at the signature in
+  # the file, which begins with its own length; in a file that was cut off there is none.
+  defp signature(program) do
     image = File.read!(program)
 
     with <<"MZ", _dos::binary-58, start::little-32, _rest::binary>> <- image,
          <<_::binary-size(^start), "PE", 0, 0, _coff::binary-20, header::binary>> <- image,
          <<magic::little-16, _::binary>> when magic in [0x10B, 0x20B] <- header,
          before = if(magic == 0x20B, do: 112, else: 96) + 4 * 8,
-         <<_::binary-size(^before), _address::32, size::32, _::binary>> <- header do
-      size > 0
+         <<_::binary-size(^before), at::little-32, size::little-32, _::binary>> when size > 0 <-
+           header do
+      case image do
+        <<_::binary-size(^at), entry::binary-size(^size), _::binary>> -> whole(entry)
+        _cut_off -> :damaged
+      end
     else
-      _not_a_program -> false
+      _not_signed -> :none
     end
   end
+
+  defp whole(<<length::little-32, _::binary>> = entry) when length in 9..byte_size(entry)//1,
+    do: :whole
+
+  defp whole(_entry), do: :damaged
 
   # The file a tool makes is what counts, and one from an earlier run doesn't.
   defp produce(file, tool, args, opts \\ []) do

@@ -487,6 +487,7 @@ defmodule HobDev.Release.WindowsPackageTest do
 
     write_tree!(app.release_dir, %{
       "lib/notes-1.2.3/priv/ours.node" => program("a library"),
+      "lib/notes-1.2.3/priv/cut_off.dll" => binary_slice(program("signed once", 64), 0..-2//1),
       "lib/notes-1.2.3/priv/theirs.node" => program("signed by its maker", 64)
     })
 
@@ -506,6 +507,7 @@ defmodule HobDev.Release.WindowsPackageTest do
              "sign Café Notes.exe",
              "sign erl.exe",
              "sign sample_notes.exe",
+             "sign cut_off.dll",
              "sign ours.node",
              "sign uninst-1.e32",
              "compile installer.iss",
@@ -519,6 +521,7 @@ defmodule HobDev.Release.WindowsPackageTest do
     assert zipped["Café Notes.exe"] == signed
     assert zipped["erts-17.0/bin/sample_notes.exe"] == signed
     assert zipped["lib/notes-1.2.3/priv/ours.node"] == signed
+    assert zipped["lib/notes-1.2.3/priv/cut_off.dll"] == signed
     assert zipped["lib/notes-1.2.3/priv/theirs.node"] == program("signed by its maker", 64)
     assert File.read!(folder <> "-Setup.exe") == signed
 
